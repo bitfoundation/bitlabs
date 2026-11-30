@@ -1,0 +1,31 @@
+<Solution>
+  <Folder Name="/demo/">
+    <Project Path="demo/BlazorNativeSdk.Demo.Maui/BlazorNativeSdk.Demo.Maui.csproj" />
+    <Project Path="demo/BlazorNativeSdk.Demo.Server/BlazorNativeSdk.Demo.Server.csproj" />
+    <Project Path="demo/BlazorNativeSdk.Demo.Shared/BlazorNativeSdk.Demo.Shared.csproj" />
+    <Project Path="demo/BlazorNativeSdk.Demo.Wasm/BlazorNativeSdk.Demo.Wasm.csproj" />
+    <Project Path="demo/BlazorNativeSdk.Demo.Wpf/BlazorNativeSdk.Demo.Wpf.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/BlazorNativeSdk.Abstractions/BlazorNativeSdk.Abstractions.csproj" />
+    <Project Path="src/BlazorNativeSdk.Android/BlazorNativeSdk.Android.csproj" />
+    <Project Path="src/BlazorNativeSdk.Browser/BlazorNativeSdk.Browser.csproj" />
+    <Project Path="src/BlazorNativeSdk.Core/BlazorNativeSdk.Core.csproj" />
+    <Project Path="src/BlazorNativeSdk.Desktop/BlazorNativeSdk.Desktop.csproj" />
+    <Project Path="src/BlazorNativeSdk.iOS/BlazorNativeSdk.iOS.csproj" />
+    <Project Path="src/BlazorNativeSdk.Maui/BlazorNativeSdk.Maui.csproj" />
+    <Project Path="src/BlazorNativeSdk.Testing/BlazorNativeSdk.Testing.csproj" />
+    <Project Path="src/BlazorNativeSdk.Windows/BlazorNativeSdk.Windows.csproj" />
+    <Project Path="src/BlazorNativeSdk.Wpf/BlazorNativeSdk.Wpf.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/BlazorNativeSdk.Android.Tests/BlazorNativeSdk.Android.Tests.csproj" />
+    <Project Path="tests/BlazorNativeSdk.Browser.Tests/BlazorNativeSdk.Browser.Tests.csproj" />
+    <Project Path="tests/BlazorNativeSdk.Core.Tests/BlazorNativeSdk.Core.Tests.csproj" />
+    <Project Path="tests/BlazorNativeSdk.Desktop.Tests/BlazorNativeSdk.Desktop.Tests.csproj" />
+    <Project Path="tests/BlazorNativeSdk.iOS.Tests/BlazorNativeSdk.iOS.Tests.csproj" />
+    <Project Path="tests/BlazorNativeSdk.Maui.Tests/BlazorNativeSdk.Maui.Tests.csproj" />
+    <Project Path="tests/BlazorNativeSdk.Windows.Tests/BlazorNativeSdk.Windows.Tests.csproj" />
+    <Project Path="tests/BlazorNativeSdk.Wpf.Tests/BlazorNativeSdk.Wpf.Tests.csproj" />
+  </Folder>
+</Solution>

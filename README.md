@@ -10,6 +10,7 @@ Projects here are experimental: APIs, file formats, and features may change with
 | Project | Stack | Description |
 |---|---|---|
 | [BlazorAccessibilityToolkit](BlazorAccessibilityToolkit/README.md) | .NET 10, Blazor, bUnit, Playwright, Roslyn | An accessibility engineering toolkit for Razor components and Blazor apps: audits components and pages (axe-core, optionally IBM Equal Access), drives them with a real keyboard, checks focus, names, roles, states, live regions and WAI-ARIA patterns, checks `.razor` files at compile time with 38 analyzer rules and code fixes, and turns the results into CI-ready reports and gates through the `blazor-a11y` CLI, which also serves the toolkit to coding agents over MCP. |
+| [BlazorNativeSdk](BlazorNativeSdk/README.md) | .NET 10, Blazor, .NET MAUI, WPF, Android, iOS, Windows | One API for device, desktop and lifecycle features in every Blazor host (WebAssembly, Server, MAUI Blazor Hybrid on Android, iOS, Mac Catalyst and Windows, and WPF): camera, barcode, files, secure storage, share, biometrics, clipboard, permissions, notifications, deep links, background work, resumable transfers, windows, tray, hotkeys, menus, IPC and single instance. Each platform is a separate adapter package, and every call returns an honest result that says when a host can't do something. |
 | [BlazorProfiler](BlazorProfiler/README.md) | .NET 10, Blazor | A Blazor-specific performance profiler that collects, correlates, and explains performance problems across interactions, component rendering, HTTP, JS interop, runtime/GC, circuits, and browser-perceived latency. Ships a dashboard, 53 diagnostic rules, an MCP endpoint for coding agents, and a CLI for CI gating. |
 | [BlazorTestPlatform](BlazorTestPlatform/README.md) | .NET 10/11, Blazor, bUnit, Playwright | A quality platform for Blazor component libraries and apps: write a component story once and run it as a bUnit test, a real-browser interaction test, a visual snapshot, an accessibility audit, a render-performance check and a cross-hosting regression test, then browse it in a component workbench and review the results in a self-hosted test hub or the `btp` CLI. |
 | [DevDeck](DevDeck/README.md) | Rust, Win32 + GDI | A native, ultra-light Windows Git client modeled on the VS Code Source Control view, built to run many instances at once with almost no memory or CPU cost (~0.8 MB executable, ~3 MB private memory per window). |
@@ -28,6 +29,21 @@ Requires the .NET 10 SDK (see [`global.json`](BlazorAccessibilityToolkit/global.
 browsers, and the Blazor Hybrid tests run on Windows only (WebView2). Start with
 [getting started](BlazorAccessibilityToolkit/docs/getting-started.md); the guides are in [`BlazorAccessibilityToolkit/docs`](BlazorAccessibilityToolkit/docs).
 CI runs on every change under `BlazorAccessibilityToolkit/` through the [BlazorAccessibilityToolkit workflow](.github/workflows/blazoraccessibilitytoolkit.yml).
+
+### BlazorNativeSdk
+
+```
+cd BlazorNativeSdk
+dotnet build BlazorNativeSdk.slnx
+dotnet test --project tests/BlazorNativeSdk.Core.Tests
+dotnet run --project demo/BlazorNativeSdk.Demo.Wasm
+```
+
+Requires the .NET 10 SDK (see [`global.json`](BlazorNativeSdk/global.json)); the mobile adapters and the MAUI demo need
+the `android`, `ios`, `maccatalyst` and `maui` workloads, and the Windows adapter, the WPF host and their tests build on
+Windows only. Start with the [README](BlazorNativeSdk/README.md#getting-started) and the
+[architecture](BlazorNativeSdk/docs/architecture.md); the guides are in [`BlazorNativeSdk/docs`](BlazorNativeSdk/docs).
+CI runs on every change under `BlazorNativeSdk/` through the [BlazorNativeSdk workflow](.github/workflows/blazornativesdk.yml).
 
 ### BlazorProfiler
 

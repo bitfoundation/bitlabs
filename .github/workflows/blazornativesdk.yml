@@ -1,0 +1,129 @@
+name: BlazorNativeSdk
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'BlazorNativeSdk/**'
+      - '.github/workflows/blazornativesdk.yml'
+  pull_request:
+    paths:
+      - 'BlazorNativeSdk/**'
+      - '.github/workflows/blazornativesdk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: BlazorNativeSdk
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  portable:
+    name: Portable packages (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Paths of `uses:` steps are relative to the repository root, not to the default working directory.
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: BlazorNativeSdk/global.json
+
+      # bash on every OS: it stops at the first failing command, while pwsh (the Windows default) only reports the last one.
+      - name: Build
+        shell: bash
+        run: |
+          dotnet build src/BlazorNativeSdk.Testing -c Release
+          dotnet build src/BlazorNativeSdk.Browser -c Release
+          dotnet build src/BlazorNativeSdk.Desktop -c Release
+
+      - name: Test
+        shell: bash
+        run: |
+          dotnet test --project tests/BlazorNativeSdk.Core.Tests -c Release
+          dotnet test --project tests/BlazorNativeSdk.Desktop.Tests -c Release
+          dotnet test --project tests/BlazorNativeSdk.Browser.Tests -c Release
+          # Platform-mapping logic of the mobile adapters, compiled for net10.0 (no workloads or devices needed).
+          dotnet test --project tests/BlazorNativeSdk.Android.Tests -c Release
+          dotnet test --project tests/BlazorNativeSdk.iOS.Tests -c Release
+          dotnet test --project tests/BlazorNativeSdk.Maui.Tests -c Release
+
+  windows:
+    name: Full solution, Windows adapter and WPF host
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: BlazorNativeSdk/global.json
+
+      - name: Install workloads
+        run: dotnet workload install android ios maccatalyst maui
+
+      # Every package and demo app; the MAUI demo builds its Android and Windows targets here (Apple app targets need a Mac).
+      - name: Build
+        run: dotnet build BlazorNativeSdk.slnx -c Release
+
+      - name: Windows adapter tests
+        run: dotnet test --project tests/BlazorNativeSdk.Windows.Tests -c Release --no-build
+
+      - name: WPF host tests
+        run: dotnet test --project tests/BlazorNativeSdk.Wpf.Tests -c Release --no-build
+
+  mobile:
+    name: Android, iOS and MAUI
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: BlazorNativeSdk/global.json
+
+      - name: Install workloads
+        run: dotnet workload install android ios maccatalyst maui
+
+      - name: Build Android adapter
+        run: dotnet build src/BlazorNativeSdk.Android -c Release
+
+      - name: Build iOS and Mac Catalyst adapter
+        run: dotnet build src/BlazorNativeSdk.iOS -c Release
+
+      # Off Windows the project already targets Android, iOS and Mac Catalyst only.
+      - name: Build MAUI integration
+        run: dotnet build src/BlazorNativeSdk.Maui -c Release
+
+  pack:
+    name: Pack
+    needs: [portable, windows, mobile]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: BlazorNativeSdk/global.json
+
+      - name: Install workloads
+        run: dotnet workload install android ios maccatalyst maui
+
+      - name: Pack
+        run: dotnet pack BlazorNativeSdk.slnx -c Release -o artifacts
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blazornativesdk-packages
+          path: |
+            BlazorNativeSdk/artifacts/*.nupkg
+            BlazorNativeSdk/artifacts/*.snupkg
