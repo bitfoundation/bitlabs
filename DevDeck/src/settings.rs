@@ -200,7 +200,6 @@ impl Settings {
         }
         out += &format!("recent={}\n", recent.join("|"));
         out += &format!("recent_cmds={}\n", recent_cmds.join("|"));
-        *base = mine;
         // write a temporary file and rename it over the settings, so a window starting at the
         // same moment never reads a half-written file and falls back to the defaults
         let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
@@ -219,6 +218,9 @@ impl Settings {
             let _ = std::fs::remove_file(&tmp);
             return;
         }
+        // only once written: after a failed write the next save still sees this window's
+        // changes as changes, instead of writing the values on disk over them
+        *base = mine;
         // the file has this window's changes now: from here on the file is the list, so a
         // folder another window removes later stays removed, and newer folders it opened stay
         // above this window's older ones

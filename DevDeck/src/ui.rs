@@ -1028,7 +1028,8 @@ impl App {
         if self.ops.iter().any(|o| o == "Syncing" || o == "Pushing" || o == "Pulling" || o == "Publishing") {
             return ("Syncing Changes...".into(), false, 1);
         }
-        if s.branch.is_some() && s.upstream.is_none() {
+        // a branch without commits (a new repository) has nothing to publish yet
+        if s.branch.is_some() && s.upstream.is_none() && s.head.is_some() {
             return ("\u{2601} Publish Branch".into(), true, 2);
         }
         if s.upstream.is_some() && (s.ahead > 0 || s.behind > 0) {
@@ -1178,7 +1179,7 @@ impl App {
                     g.icon(&xywh(x0, y, self.s(16), rh22), I_DOC, self.fonts.icon_small, self.t.fg_dim);
                     let name = short_name(&f.path).to_string();
                     // the folder is shown by the tree itself; list view shows it after the name
-                    let dir = if tree { String::new() } else { f.path.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default() };
+                    let dir = if tree { String::new() } else { f.path.trim_end_matches('/').rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default() };
                     let nx = x0 + self.s(22);
                     let letter_w = self.s(28);
                     let acts: Vec<(char, u8)> = if hovered || selected {
@@ -1814,8 +1815,9 @@ impl App {
             }
             self.hits.push((rect(body.left, y, body.right - self.s(12), y + rows_h), Hit::DiffRow(i)));
             if let Some(b) = row.block {
-                if Some(b) == hover_block && (i == 0 || d.rows[i - 1].block != Some(b)) {
-                    block_btns.push((b, y));
+                // on the block's first row, or on the top row when that one is scrolled away
+                if Some(b) == hover_block && (i == 0 || i == first || d.rows[i - 1].block != Some(b)) {
+                    block_btns.push((b, y.max(body.top)));
                 }
             }
         }
@@ -2136,7 +2138,7 @@ impl App {
             if s.upstream.is_some() {
                 let spin = if self.ops.iter().any(|o| o == "Syncing" || o == "Pushing" || o == "Pulling" || o == "Fetching") { ["\u{25D0}", "\u{25D3}", "\u{25D1}", "\u{25D2}"][(self.spin % 4) as usize] } else { "\u{21BB}" };
                 left.push((format!("{spin} {}\u{2193} {}\u{2191}", s.behind, s.ahead), Some(Hit::StatusSync)));
-            } else if s.branch.is_some() {
+            } else if s.branch.is_some() && s.head.is_some() {
                 left.push(("\u{2601} Publish".into(), Some(Hit::Cmd(Cmd::Publish))));
             }
             if let Some((what, _)) = crate::app::op_in_progress(s) {
@@ -3911,7 +3913,8 @@ impl App {
                     v.push(m.it(&format!("Delete Tag {}", d.name), move |a| a.git_op("Delete Tag", vec!["tag".into(), "-d".into(), n])));
                 }
                 for d in c.refs.iter().filter(|d| d.kind == RefKind::Head && Some(&d.name) != branch.as_ref()) {
-                    let (n1, n2) = (d.name.clone(), d.name.clone());
+                    let n1 = crate::branches::ref_arg(self.repo.as_ref().map(|r| r.refs.as_slice()).unwrap_or(&[]), RefKind::Head, &d.name);
+                    let n2 = d.name.clone();
                     v.push(m.it(&format!("Merge {} into Current Branch", d.name), move |a| a.git_op("Merge", vec!["merge".into(), n1])));
                     v.push(m.it(&format!("Delete Branch {}", d.name), move |a| a.delete_branch(Some(n2))));
                 }
@@ -3965,7 +3968,7 @@ impl App {
 
     pub fn checkout_side(&mut self, files: Vec<git::FileChange>, side: &'static str) {
         let files: Vec<(String, String)> = files.iter().map(|f| (f.path.clone(), f.xy.clone())).collect();
-        self.op("Resolve", move |root| crate::app::resolve_side(root, &files, side), None, None);
+        self.op("Resolve", move |root| crate::app::accept_all(root, &files, side), None, None);
     }
 
     /// How far the diff scrolls sideways: until its longest line is in view, roughly (the

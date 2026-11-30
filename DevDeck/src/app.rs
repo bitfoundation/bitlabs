@@ -156,6 +156,9 @@ pub struct DiffView {
     pub tsel: Option<TextSel>,
     /// Identifies the diff for word wrap's visual rows.
     pub uid: crate::editor::Uid,
+    /// The file isn't all UTF-8: its other bytes are kept as `git::RAW_BASE` characters, and
+    /// patches of its lines are written back as bytes.
+    pub raw: git::Raw,
 }
 
 /// A text selection in a diff: `side` 0 is the original (or the inline column), 1 the
@@ -179,8 +182,16 @@ impl DiffView {
     pub fn selected_text(&self) -> Option<String> {
         let t = self.tsel.filter(|t| t.anchor != t.cur)?;
         let (a, b) = (t.anchor.min(t.cur), t.anchor.max(t.cur));
+        let last = b.0.min(self.rows.len().saturating_sub(1));
+        // inline, deleted lines are shown between the new ones but aren't part of the new text
+        // (VS Code's view zones): they're copied only when nothing else is selected
+        let is_del = |row: usize| self.inline && self.side_line(row, 0).is_some_and(|l| l.kind == diff::LK::Del);
+        let skip_del = (a.0..=last).any(|r| self.side_line(r, t.side).is_some() && !is_del(r));
         let mut parts = Vec::new();
-        for row in a.0..=b.0.min(self.rows.len().saturating_sub(1)) {
+        for row in a.0..=last {
+            if skip_del && is_del(row) {
+                continue;
+            }
             let Some(l) = self.side_line(row, t.side) else { continue };
             let chars: Vec<char> = l.text.trim_end_matches('\r').chars().collect();
             let from = if row == a.0 { a.1.min(chars.len()) } else { 0 };
@@ -1406,7 +1417,7 @@ impl App {
             if tree {
                 let mut node = DirNode::default();
                 for i in idx {
-                    node.insert(&repo.status.files[i].path, i);
+                    node.insert(repo.status.files[i].path.trim_end_matches('/'), i);
                 }
                 node.emit(g, "", 0, &repo.status.files, &self.collapsed_dirs, &mut rows, &mut depths, &mut dirs);
             } else {
@@ -1770,12 +1781,22 @@ impl App {
             let out = git::run(&root, &a, None, false);
             let text = out.text();
             let mut view = diff_view_from(&text, &file, DiffKind::Commit, inline, &format!("{} ({})", short_name(&file.path), &sha[..8]));
+            // a file without a text diff (binary, empty, a rename or mode change only) keeps the
+            // commit shown and says why nothing opened
+            let mut note = None;
             if let MainView::Diff(d) = &mut view {
                 d.back = Some(back);
             } else {
+                if let MainView::Message(t, m) = &view {
+                    note = Some(format!("{t}: {m}"));
+                }
                 view = *back;
             }
             let _ = tx.send(JobResult::View { gen, view, keep_scroll: false });
+            if let Some(m) = note {
+                let then: Then = Box::new(move |app: &mut App| app.info(m));
+                let _ = tx.send(JobResult::Op { title: String::new(), root: None, result: Ok(String::new()), then: Some(then), on_err: None });
+            }
             post(hwnd);
         });
         self.invalidate();
@@ -1799,6 +1820,9 @@ impl App {
             d.blocks = blocks;
             d.inline = inline;
             d.sel = None;
+            // rows are numbered differently in the other layout
+            d.tsel = None;
+            d.nav = None;
             d.uid = Default::default();
         }
     }
@@ -1833,6 +1857,31 @@ impl App {
 
     pub fn stage(&mut self, files: Vec<FileChange>) {
         if files.is_empty() {
+            return;
+        }
+        // a file deleted on one side and changed on the other: staging it as it is would keep
+        // it without a word, so (like VS Code) the user picks keeping it or deleting it
+        if let Some(k) = files.iter().position(|f| f.group == Group::Merge && matches!(f.xy.as_str(), "DU" | "UD")) {
+            let mut rest = files;
+            let f = rest.remove(k);
+            let (by, keep, side) = if f.xy == "DU" { ("us", "Keep Their Version", "--theirs") } else { ("them", "Keep Our Version", "--ours") };
+            let name = short_name(&f.path).to_string();
+            self.confirm(&format!("File '{name}' was deleted by {by} and modified by the other side.\n\nWhat would you like to do?"), "",&[keep, "Delete File"], move |app, i| {
+                let (path, xy) = (f.path.clone(), f.xy.clone());
+                app.op(
+                    "Stage",
+                    move |root| {
+                        if i == 0 {
+                            resolve_side(root, &[(path, xy)], side)
+                        } else {
+                            git::exec(root, &["--literal-pathspecs", "rm", "-q", "--", &path])
+                        }
+                    },
+                    None,
+                    None,
+                );
+                app.stage(rest);
+            });
             return;
         }
         let conflicted: Vec<String> = files.iter().filter(|f| f.group == Group::Merge).map(|f| f.path.clone()).collect();
@@ -1887,11 +1936,14 @@ impl App {
             return;
         }
         // an intent-to-add file (`git add -N`) has an empty blob in the index: checking it out
-        // would empty the file for good, so it's discarded like an untracked file
-        let ita: Vec<String> = files.iter().filter(|f| f.xy == ".A").map(|f| f.path.clone()).collect();
-        let new = |f: &FileChange| f.kind == Kind::Untracked || f.xy == ".A";
+        // would empty the file for good, so it's discarded like an untracked file. git shows one
+        // that looks like a moved tracked file as a rename (`.R`): the deleted file comes back too.
+        let ita_file = |f: &FileChange| f.xy == ".A" || f.xy == ".R";
+        let ita: Vec<String> = files.iter().filter(|f| ita_file(f)).map(|f| f.path.clone()).collect();
+        let new = |f: &FileChange| f.kind == Kind::Untracked || ita_file(f);
         let untracked: Vec<String> = files.iter().filter(|f| new(f)).map(|f| f.path.clone()).collect();
         let tracked: Vec<String> = files.iter().filter(|f| !new(f)).map(|f| f.path.clone()).collect();
+        let restore: Vec<String> = files.iter().filter(|f| f.xy == ".R").filter_map(|f| f.orig.clone()).collect();
         let (msg, btn) = if untracked.is_empty() {
             if tracked.len() == 1 {
                 (format!("Are you sure you want to discard changes in '{}'?", short_name(&tracked[0])), "Discard File".to_string())
@@ -1899,7 +1951,10 @@ impl App {
                 (format!("Are you sure you want to discard changes in {} files?", tracked.len()), format!("Discard {} Files", tracked.len()))
             }
         } else if tracked.is_empty() {
-            if untracked.len() == 1 {
+            if untracked.len() == 1 && untracked[0].ends_with('/') {
+                // git lists a repository inside the folder as one entry: its own history goes too
+                (format!("Are you sure you want to DELETE the untracked repository '{}', with its history?", short_name(&untracked[0])), "Delete Repository".to_string())
+            } else if untracked.len() == 1 {
                 (format!("Are you sure you want to DELETE the following untracked file: '{}'?", short_name(&untracked[0])), "Delete File".to_string())
             } else {
                 (format!("Are you sure you want to DELETE {} untracked files?", untracked.len()), format!("Delete {} Files", untracked.len()))
@@ -1921,7 +1976,9 @@ impl App {
                         a.extend(chunk.iter().map(|s| s.as_str()));
                         git::exec(root, &a)?;
                     }
-                    r
+                    r?;
+                    // the tracked files those renames came from
+                    discard_paths(root, &restore, &[])
                 },
                 None,
                 None,
@@ -2022,8 +2079,13 @@ impl App {
             }
             return;
         }
+        if d.raw == git::Raw::Ambiguous {
+            self.info("Lines of this file can't be staged or reverted one by one: it isn't UTF-8 text. Stage or discard the whole file.");
+            return;
+        }
         let reverse = action != 0;
         let Some(patch) = diff::build_patch(&d.fd, &lines, reverse) else { return };
+        let patch = if d.raw == git::Raw::Escaped { git::raw_bytes(&patch) } else { patch.into_bytes() };
         let args: Vec<&'static str> = match (action, kind) {
             (0, DiffKind::WorkingTree) | (0, DiffKind::Untracked) => vec!["apply", "--cached", "--whitespace=nowarn", "--recount", "-"],
             (1, DiffKind::Index) => vec!["apply", "--cached", "-R", "--whitespace=nowarn", "--recount", "-"],
@@ -2032,7 +2094,7 @@ impl App {
         };
         let title = ["Stage", "Unstage", "Revert"][action as usize];
         let run = move |app: &mut App| {
-            app.op(title, move |root| git::exec_input(root, &args, Some(patch.as_bytes())), None, None);
+            app.op(title, move |root| git::exec_input(root, &args, Some(&patch)), None, None);
         };
         if action == 2 {
             self.confirm("Are you sure you want to revert the selected changes?", "This is IRREVERSIBLE!", &["Revert"], move |app, _| run(app));
@@ -2091,11 +2153,26 @@ impl App {
             return;
         }
         if s.rebasing && !amend {
-            self.op("Continue Rebase", |root| git::exec(root, &["-c", "core.editor=true", "rebase", "--continue"]), Some(Box::new(|app: &mut App| win::set_text(app.commit_edit, ""))), None);
+            // Commit All stages the changes first, like VS Code
+            self.op(
+                "Continue Rebase",
+                move |root| {
+                    if all {
+                        git::exec(root, &["add", "-A", "--", "."])?;
+                    }
+                    git::exec(root, &["-c", "core.editor=true", "rebase", "--continue"])
+                },
+                Some(Box::new(|app: &mut App| win::set_text(app.commit_edit, ""))),
+                None,
+            );
             return;
         }
         let staged = s.count(Group::Staged);
         let changes = s.count(Group::Changes);
+        if all && staged == 0 && changes == 0 && !amend && !s.merging {
+            self.info("There are no changes to commit.");
+            return;
+        }
         let mut all = all;
         // staging everything because nothing looked staged: checked again when the commit runs,
         // since a Stage still queued before it makes the status above stale
@@ -2248,7 +2325,7 @@ impl App {
             "detached" => {
                 let items = app.ref_items(true, true, true, false);
                 app.pick("Select a branch to checkout in detached mode", items, |app, it| {
-                    let name = it.data[2..].to_string();
+                    let name = crate::branches::ref_arg_of(app.repo.as_ref().map(|r| r.refs.as_slice()).unwrap_or(&[]), &it.data);
                     app.checkout(format!("D:{name}"));
                 });
             }
@@ -2272,6 +2349,8 @@ impl App {
                     None => vec!["checkout".into(), "-q".into(), "--track".into(), name.clone()],
                 }
             }
+            // a tag by its full name: git would check out a branch of the same name instead
+            "T:" => vec!["checkout".into(), "-q".into(), "--detach".into(), format!("refs/tags/{name}"), "--".into()],
             _ => vec!["checkout".into(), "-q".into(), "--detach".into(), name.clone(), "--".into()],
         };
         let args2 = args.clone();
@@ -2329,7 +2408,7 @@ impl App {
         let mut items = vec![pi("HEAD", "Current", 'B', "HEAD")];
         items.extend(self.ref_items(true, true, true, false));
         self.pick("Select a ref to create the branch from", items, |app, it| {
-            let r = if it.data == "HEAD" { "HEAD".to_string() } else { it.data[2..].to_string() };
+            let r = if it.data == "HEAD" { "HEAD".to_string() } else { crate::branches::ref_arg_of(app.repo.as_ref().map(|r| r.refs.as_slice()).unwrap_or(&[]), &it.data) };
             app.create_branch(Some(r));
         });
     }
@@ -2687,7 +2766,9 @@ impl App {
                 return;
             }
             let Some(parent) = win::pick_folder(app.hwnd, "Choose a folder to clone the repository into") else { return };
-            let name = url.trim_end_matches('/').trim_end_matches(".git").rsplit(['/', '\\', ':']).next().unwrap_or("repo").to_string();
+            // a local path may end with a backslash (C:\repos\foo\): without one, the name would
+            // be empty and the clone would go into the chosen folder itself
+            let name = url.trim_end_matches(['/', '\\']).trim_end_matches(".git").rsplit(['/', '\\', ':']).next().filter(|n| !n.is_empty()).unwrap_or("repo").to_string();
             let target = PathBuf::from(&parent).join(&name);
             let tgt = target.clone();
             let tx = app.tx.clone();
@@ -3099,7 +3180,9 @@ impl App {
 }
 
 pub fn short_name(p: &str) -> &str {
-    p.rsplit('/').next().unwrap_or(p)
+    // an untracked nested repository is listed as its folder, with a trailing '/'
+    let t = p.strip_suffix('/').unwrap_or(p);
+    t.rsplit('/').next().unwrap_or(t)
 }
 
 pub fn sanitize_branch(s: &str) -> String {
@@ -3149,6 +3232,45 @@ pub fn stash_restore(root: &Path, verb: &str, r: Option<&str>) -> GitResult<Stri
 
 /// Resolves conflicted files to one side ("--ours"/"--theirs"). When that side deleted the file
 /// (no stage for it, so checkout would fail) the resolution is the deletion.
+/// Accept All Current / Incoming: like VS Code, a text file with conflict markers keeps one
+/// side of every conflict block and keeps the changes that merged cleanly (checking out a whole
+/// side would drop the other side's clean changes); the file stays to be staged. Files without
+/// markers (binary, deleted on one side) take that side as a whole and are staged.
+pub fn accept_all(root: &Path, files: &[(String, String)], side: &str) -> GitResult<String> {
+    let acc = if side == "--ours" { diff::Accept::Current } else { diff::Accept::Incoming };
+    let mut whole = Vec::new();
+    for (p, xy) in files {
+        let path = root.join(p);
+        let bytes = match std::fs::read(&path) {
+            Ok(b) if matches!(xy.as_str(), "UU" | "AA") && !git::is_binary(&b) => b,
+            _ => {
+                whole.push((p.clone(), xy.clone()));
+                continue;
+            }
+        };
+        // byte for byte when the file isn't UTF-8, as for a single block
+        let (mut text, raw) = match String::from_utf8(bytes) {
+            Ok(t) => (t, false),
+            Err(e) => (e.into_bytes().iter().map(|&b| b as char).collect::<String>(), true),
+        };
+        let starts = |t: &str| {
+            let lines: Vec<&str> = t.split('\n').collect();
+            diff::parse_conflicts(&lines).into_iter().map(|c| c.start).collect::<Vec<usize>>()
+        };
+        if starts(&text).is_empty() {
+            whole.push((p.clone(), xy.clone()));
+            continue;
+        }
+        // the last block first: the blocks before it keep their line numbers
+        for start in starts(&text).into_iter().rev() {
+            text = diff::resolve_conflict(&text, start, acc);
+        }
+        let out: Vec<u8> = if raw { text.chars().map(|c| c as u8).collect() } else { text.into_bytes() };
+        std::fs::write(&path, out).map_err(|e| GitError::new(format!("Unable to write '{p}': {e}")))?;
+    }
+    resolve_side(root, &whole, side)
+}
+
 pub fn resolve_side(root: &Path, files: &[(String, String)], side: &str) -> GitResult<String> {
     for (p, xy) in files {
         // per git's unmerged codes: these lack stage 2 (ours) / stage 3 (theirs)
@@ -3203,7 +3325,15 @@ pub fn pull_with_tags(root: &Path, rebase: bool) -> GitResult<String> {
 }
 
 pub fn discard_paths(root: &Path, tracked: &[String], untracked: &[String]) -> GitResult<String> {
-    for chunk in path_chunks(tracked) {
+    // a submodule (a folder with its own .git) is reset to the commit the repository records:
+    // `checkout` would do nothing for it and still succeed
+    let (subs, tracked): (Vec<String>, Vec<String>) = tracked.iter().cloned().partition(|p| root.join(p).join(".git").exists());
+    for chunk in path_chunks(&subs) {
+        let mut a = vec!["submodule", "update", "--init", "--"];
+        a.extend(chunk.iter().map(|s| s.as_str()));
+        git::exec(root, &a)?;
+    }
+    for chunk in path_chunks(&tracked) {
         // literal: a file named app/[id]/x must not also match app/i/x
         let mut a = vec!["--literal-pathspecs", "checkout", "-q", "--"];
         a.extend(chunk.iter().map(|s| s.as_str()));
@@ -3319,7 +3449,18 @@ pub fn diff_view_from(text: &str, f: &FileChange, kind: DiffKind, inline: bool, 
     }
     let (rows, blocks) = diff::build_rows(&fd, inline);
     let max_cols = fd.hunks.iter().flat_map(|h| h.lines.iter()).map(|l| l.text.chars().count() + l.text.matches('\t').count() * 3).max().unwrap_or(0);
-    MainView::Diff(DiffView { title: title.into(), desc: f.path.clone(), path: f.path.clone(), kind, change: Some(f.clone()), fd, rows, blocks, sel: None, back: None, max_cols, inline, nav: None, tsel: None, uid: Default::default() })
+    MainView::Diff(DiffView { title: title.into(), desc: f.path.clone(), path: f.path.clone(), kind, change: Some(f.clone()), fd, rows, blocks, sel: None, back: None, max_cols, inline, nav: None, tsel: None, uid: Default::default(), raw: git::Raw::Utf8 })
+}
+
+/// The diff view of git's output `o`, keeping bytes that aren't UTF-8 so its lines can be
+/// staged, unstaged and reverted byte for byte.
+fn diff_view_raw(o: &git::Output, f: &FileChange, kind: DiffKind, inline: bool, title: &str) -> MainView {
+    let (text, raw) = o.text_raw();
+    let mut v = diff_view_from(&text, f, kind, inline, title);
+    if let MainView::Diff(d) = &mut v {
+        d.raw = raw;
+    }
+    v
 }
 
 pub fn build_change_view(root: &Path, f: &FileChange, ctx: &str, inline: bool) -> MainView {
@@ -3344,12 +3485,12 @@ pub fn build_change_view(root: &Path, f: &FileChange, ctx: &str, inline: bool) -
         }
         (Group::Changes, Kind::Untracked) => {
             let o = git::run(root, &["--literal-pathspecs", "diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", ctx, "--", "/dev/null", &f.path], None, false);
-            diff_view_from(&o.text(), f, DiffKind::Untracked, inline, &format!("{name} (Untracked)"))
+            diff_view_raw(&o, f, DiffKind::Untracked, inline, &format!("{name} (Untracked)"))
         }
         (Group::Changes, _) => {
             let o = git::run(root, &["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv", ctx, "--", &f.path], None, false);
             let suffix = if f.kind == Kind::Deleted { "Deleted" } else { "Working Tree" };
-            diff_view_from(&o.text(), f, DiffKind::WorkingTree, inline, &format!("{name} ({suffix})"))
+            diff_view_raw(&o, f, DiffKind::WorkingTree, inline, &format!("{name} ({suffix})"))
         }
         (Group::Staged, _) => {
             let mut a = vec!["--literal-pathspecs", "diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "-M", ctx, "--"];
@@ -3358,7 +3499,7 @@ pub fn build_change_view(root: &Path, f: &FileChange, ctx: &str, inline: bool) -
             }
             a.push(&f.path);
             let o = git::run(root, &a, None, false);
-            diff_view_from(&o.text(), f, DiffKind::Index, inline, &format!("{name} (Index)"))
+            diff_view_raw(&o, f, DiffKind::Index, inline, &format!("{name} (Index)"))
         }
     }
 }
@@ -3376,7 +3517,7 @@ mod tree_tests {
         let files: Vec<FileChange> = paths.iter().map(|p| change(p)).collect();
         let mut node = DirNode::default();
         for (i, f) in files.iter().enumerate() {
-            node.insert(&f.path, i);
+            node.insert(f.path.trim_end_matches('/'), i);
         }
         let collapsed: HashSet<(u8, String)> = collapsed.iter().map(|p| (group_id(Group::Changes), p.to_string())).collect();
         let (mut r, mut d, mut dirs) = (Vec::new(), Vec::new(), Vec::new());

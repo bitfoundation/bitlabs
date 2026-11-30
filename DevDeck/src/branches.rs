@@ -61,6 +61,17 @@ pub fn split_remote(remotes: &[String], name: &str) -> (String, String) {
     }
 }
 
+/// The remote and branch of upstream `up` for push and fetch: "." (this repository) when it is
+/// a local branch (`git branch --track loc main`), which `%(upstream:short)` shows without a
+/// remote.
+fn upstream_target(remotes: &[String], refs: &[RefInfo], up: &str) -> (String, String) {
+    let on_remote = remotes.iter().any(|r| up.len() > r.len() && up.starts_with(r.as_str()) && up.as_bytes()[r.len()] == b'/');
+    if !on_remote && refs.iter().any(|r| r.kind == RefKind::Head && r.name == up) {
+        return (".".into(), up.to_string());
+    }
+    split_remote(remotes, up)
+}
+
 fn push_group(rows: &mut Vec<BRow>, collapsed: &HashSet<String>, key: String, label: String, idx: Vec<usize>) {
     let open = !collapsed.contains(&key);
     rows.push(BRow::Group { key, label, count: idx.len() });
@@ -341,7 +352,7 @@ impl App {
         }
         match &rf.upstream {
             Some(up) => {
-                let (remote, b) = split_remote(&remotes, up);
+                let (remote, b) = upstream_target(&remotes, self.repo.as_ref().map(|r| r.refs.as_slice()).unwrap_or(&[]), up);
                 self.git_op("Pushing", vec!["push".into(), remote, format!("refs/heads/{}:refs/heads/{b}", rf.name)]);
             }
             None => self.publish_branch(rf.name),
@@ -362,8 +373,8 @@ impl App {
     /// Fast-forwards a local branch that isn't checked out from its upstream (`git fetch remote b:name`).
     pub fn fast_forward_branch(&mut self, rf: RefInfo) {
         let Some(up) = rf.upstream.clone() else { return };
-        let (remote, b) = split_remote(&self.remotes(), &up);
-        self.git_op("Fetching", vec!["fetch".into(), remote, format!("{b}:{}", rf.name)]);
+        let (remote, b) = upstream_target(&self.remotes(), self.repo.as_ref().map(|r| r.refs.as_slice()).unwrap_or(&[]), &up);
+        self.git_op("Fetching", vec!["fetch".into(), remote, format!("refs/heads/{b}:refs/heads/{}", rf.name)]);
     }
 
     pub fn set_upstream(&mut self, name: String) {
@@ -668,12 +679,14 @@ impl App {
                 let n = || name.clone();
                 let spec = format!("{}{}", kind_prefix(rf.kind), rf.name);
                 v.push(m.it_if("Checkout\tEnter", !is_cur, move |a| a.checkout(spec)));
-                let nn = n();
+                // the full name when a ref of another kind has the same name (a tag and a branch)
+                let arg = ref_arg(self.repo.as_ref().map(|r| r.refs.as_slice()).unwrap_or(&[]), rf.kind, &rf.name);
+                let nn = arg.clone();
                 v.push(m.it("Checkout (Detached)", move |a| a.checkout(format!("D:{nn}"))));
                 v.push(MenuItem::Sep);
-                let nn = n();
+                let nn = arg.clone();
                 v.push(m.it("Create Branch From...", move |a| a.create_branch(Some(nn))));
-                let nn = n();
+                let nn = arg;
                 v.push(m.it("Create Tag...", move |a| a.create_tag(Some(nn))));
                 v.push(MenuItem::Sep);
                 let target = cur.clone().unwrap_or_else(|| "HEAD".into());

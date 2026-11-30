@@ -398,6 +398,13 @@ pub fn validate_name(input: &str, nested: bool) -> Result<String, String> {
 }
 
 /// Replaces the `old` prefix of path `p` (the path itself or something inside it) with `new`.
+/// An entry spelled exactly like the last component of `p` exists in its folder (a check
+/// by path alone ignores case on Windows).
+fn exact_entry_exists(p: &Path) -> bool {
+    let (Some(dir), Some(name)) = (p.parent(), p.file_name()) else { return false };
+    std::fs::read_dir(dir).map(|it| it.flatten().any(|e| e.file_name() == name)).unwrap_or(false)
+}
+
 fn rebase_path(p: &str, old: &str, new: &str) -> Option<String> {
     if p == old {
         Some(new.to_string())
@@ -523,8 +530,11 @@ impl App {
             if new == old {
                 return;
             }
-            // a case-only rename is allowed (the same file on Windows)
-            if new.to_lowercase() != old.to_lowercase() && std::fs::symlink_metadata(root.join(&new)).is_ok() {
+            // a case-only rename is allowed when the name is the same file (Windows folders
+            // ignore case); in a case-sensitive folder (made by WSL) another file can have that
+            // name, and renaming over it would replace it
+            let same_file = new.to_lowercase() == old.to_lowercase() && !exact_entry_exists(&root.join(&new));
+            if !same_file && std::fs::symlink_metadata(root.join(&new)).is_ok() {
                 return a.error(format!("A file or folder '{name}' already exists at this location. Choose a different name."));
             }
             if let Err(e) = std::fs::rename(root.join(&old), root.join(&new)) {
@@ -577,7 +587,15 @@ impl App {
     pub fn explorer_delete(&mut self, i: usize) {
         let Some(r) = self.ex.rows.get(i).cloned() else { return };
         let message = if r.dir { format!("Are you sure you want to delete '{}' and its contents?", r.name) } else { format!("Are you sure you want to delete '{}'?", r.name) };
-        let detail = if r.dir { "You can restore this folder from the Recycle Bin." } else { "You can restore this file from the Recycle Bin." };
+        // like VS Code, unsaved edits of the files deleted are mentioned (their tabs stay open)
+        let unsaved = (0..self.tabs.len()).filter(|&k| self.tab_dirty(k) && self.tabs[k].key.strip_prefix("file:").is_some_and(|p| rebase_path(p, &r.path, "").is_some())).count();
+        let restore = if r.dir { "You can restore this folder from the Recycle Bin." } else { "You can restore this file from the Recycle Bin." };
+        let detail = match unsaved {
+            0 => restore.to_string(),
+            1 => format!("{restore} You are deleting a file with unsaved changes. Its tab keeps them."),
+            n => format!("{restore} You are deleting {n} files with unsaved changes. Their tabs keep them."),
+        };
+        let detail = detail.as_str();
         self.confirm(&message, detail, &["Move to Recycle Bin"], move |a, _| {
             let Some(root) = a.folder() else { return };
             let abs = root.join(&r.path);

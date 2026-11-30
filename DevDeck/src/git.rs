@@ -70,6 +70,56 @@ impl Output {
     pub fn text(&self) -> String {
         String::from_utf8_lossy(&self.stdout).into_owned()
     }
+
+    /// The output as text that keeps every byte: bytes that aren't UTF-8 (a Latin-1 or
+    /// Windows-1252 file in a diff) become the characters `RAW_BASE + byte`, which `raw_bytes`
+    /// turns back, so a patch built from it writes the file's own bytes. `Raw::Ambiguous` when
+    /// the output also holds such characters itself and the two can't be told apart.
+    pub fn text_raw(&self) -> (String, Raw) {
+        if let Ok(s) = std::str::from_utf8(&self.stdout) {
+            return (s.to_string(), Raw::Utf8);
+        }
+        let mut out = String::with_capacity(self.stdout.len() + 16);
+        let mut raw = Raw::Escaped;
+        for chunk in self.stdout.utf8_chunks() {
+            let valid = chunk.valid();
+            if valid.chars().any(|c| (RAW_BASE + 0x80..=RAW_BASE + 0xFF).contains(&(c as u32))) {
+                raw = Raw::Ambiguous;
+            }
+            out.push_str(valid);
+            for &b in chunk.invalid() {
+                out.push(char::from_u32(RAW_BASE + b as u32).unwrap_or('\u{FFFD}'));
+            }
+        }
+        (out, raw)
+    }
+}
+
+/// First of the characters standing for bytes that aren't UTF-8 (private use, U+F780..U+F7FF).
+pub const RAW_BASE: u32 = 0xF700;
+
+/// How `Output::text_raw` decoded its bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Raw {
+    #[default]
+    Utf8,
+    Escaped,
+    Ambiguous,
+}
+
+/// The bytes of text from `Output::text_raw` (`Raw::Escaped`).
+pub fn raw_bytes(s: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut buf = [0u8; 4];
+    for c in s.chars() {
+        let u = c as u32;
+        if (RAW_BASE + 0x80..=RAW_BASE + 0xFF).contains(&u) {
+            out.push((u - RAW_BASE) as u8);
+        } else {
+            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone)]
@@ -93,7 +143,7 @@ pub fn run(cwd: &Path, args: &[&str], input: Option<&[u8]>, quiet: bool) -> Outp
     let mut cmd = Command::new("git");
     cmd.current_dir(cwd)
         // user settings that would change the output DevDeck parses or the patches it applies
-        .args(["-c", "core.quotepath=false", "-c", "color.ui=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "-c", "diff.srcPrefix=a/", "-c", "diff.dstPrefix=b/", "-c", "diff.relative=false", "-c", "diff.suppressBlankEmpty=false", "-c", "log.showSignature=false"])
+        .args(["-c", "core.quotepath=false", "-c", "color.ui=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "-c", "diff.srcPrefix=a/", "-c", "diff.dstPrefix=b/", "-c", "diff.relative=false", "-c", "diff.suppressBlankEmpty=false", "-c", "log.showSignature=false", "-c", "i18n.logOutputEncoding=UTF-8"])
         .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("LC_ALL", "C")
@@ -197,7 +247,11 @@ fn friendly_error(all: &str) -> Option<String> {
     // only a push behind its remote branch is fixed by pulling: not a push a server hook or a
     // protected branch refused (" ! [remote rejected]")
     if s.contains(" ! [rejected]") && (s.contains("non-fast-forward") || s.contains("fetch first") || s.contains("stale info")) {
-        return Some("Can't push refs to remote. Try running \"Pull\" first to integrate your changes.".into());
+        if s.contains("failed to push") {
+            return Some("Can't push refs to remote. Try running \"Pull\" first to integrate your changes.".into());
+        }
+        // a fetch into a local branch (Fast-Forward of a branch that isn't checked out)
+        return Some("The branch can't be fast-forwarded: it has commits that its upstream doesn't have.".into());
     }
     // git >= 2.33 refuses to pull diverged branches until pull.rebase is chosen
     if s.contains("divergent branches") {
@@ -220,6 +274,11 @@ fn friendly_error(all: &str) -> Option<String> {
     }
     if s.contains("Another git process seems to be running") {
         return Some("Another git process seems to be running in this repository (index.lock).".into());
+    }
+    // `git commit` says so on stdout (a submodule's own changes aren't committed by -a either);
+    // last, since other commands print a status with the same words after their own error
+    if (s.contains("nothing to commit") || s.contains("no changes added to commit")) && !s.contains("error:") && !s.contains("fatal:") {
+        return Some("There are no changes to commit.".into());
     }
     None
 }
@@ -410,7 +469,10 @@ pub fn parse_status(out: &str) -> Status {
                 }
                 if y != '.' {
                     let k = if y == 'A' { Kind::Added } else { kind_from(y) };
-                    s.files.push(FileChange { path, orig: None, kind: k, group: Group::Changes, xy: xy.to_string() });
+                    // a rename in the work tree is an intent-to-add file (`git add -N`) paired with
+                    // a deleted one: discarding it needs the deleted file's path
+                    let orig = if y == 'R' { orig } else { None };
+                    s.files.push(FileChange { path, orig, kind: k, group: Group::Changes, xy: xy.to_string() });
                 }
             }
             b'u' => {

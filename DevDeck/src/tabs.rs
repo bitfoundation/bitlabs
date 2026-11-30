@@ -21,6 +21,15 @@ pub struct EditorTab {
     pub hscroll: i32,
     /// `view_gen` of the load that fills this tab (results for other tabs are routed by it).
     pub gen: u64,
+    /// When the tab was last made active (`next_use`): closing the active tab activates the
+    /// most recently used one.
+    pub used: u64,
+}
+
+/// A number that grows each time a tab is made active.
+fn next_use() -> u64 {
+    static USE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    USE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// (title, description) shown for a view.
@@ -86,7 +95,7 @@ impl App {
             }
             // new tabs go after the active one, but never among the pinned tabs
             let at = if self.tabs.is_empty() { 0 } else { (self.tab_active + 1).max(self.pinned_count()) };
-            self.tabs.insert(at, EditorTab { view: MainView::Empty, key, preview: !pin, pinned: false, scroll: 0, hscroll: 0, gen: 0 });
+            self.tabs.insert(at, EditorTab { view: MainView::Empty, key, preview: !pin, pinned: false, scroll: 0, hscroll: 0, gen: 0, used: next_use() });
             self.tab_active = at;
         }
         self.scroll[Area::Main as usize] = 0;
@@ -132,6 +141,7 @@ impl App {
         }
         self.tab_active = i;
         let t = &mut self.tabs[i];
+        t.used = next_use();
         self.view = std::mem::replace(&mut t.view, MainView::Empty);
         self.scroll[Area::Main as usize] = t.scroll;
         self.hscroll = t.hscroll;
@@ -170,8 +180,39 @@ impl App {
         self.reload_text_view_if_changed();
     }
 
-    /// Closes tab `i`, asking first when its file has unsaved changes.
+    /// Tab `i` is a terminal whose shell or coding agent still runs.
+    fn tab_term_running(&self, i: usize) -> bool {
+        match self.tabs.get(i).map(|_| self.tab_view(i)) {
+            Some(MainView::Terminal(id)) => self.term_index(*id).is_some_and(|k| self.terms[k].exited.is_none()),
+            _ => false,
+        }
+    }
+
+    /// Like VS Code (`terminal.integrated.confirmOnKill: editor`), closing terminal tabs whose
+    /// process still runs asks first: Ctrl+W is also "delete word" in many prompts, and closing
+    /// kills a coding agent's session. False when it asked (`then` runs on Terminate).
+    fn confirm_kill(&mut self, keys: &[String], then: impl FnOnce(&mut App) + 'static) -> bool {
+        let n = keys.iter().filter(|k| self.tabs.iter().position(|t| &t.key == *k).is_some_and(|i| self.tab_term_running(i))).count();
+        if n == 0 {
+            return true;
+        }
+        let msg = if n == 1 { "Do you want to terminate the terminal session?".to_string() } else { format!("Do you want to terminate {n} terminal sessions?") };
+        self.confirm(&msg, "Its running process is killed.", &["Terminate"], move |a, _| then(a));
+        false
+    }
+
+    /// Closes tab `i`, asking first when its file has unsaved changes or its terminal runs.
     pub fn close_tab(&mut self, i: usize) {
+        if let Some(key) = self.tabs.get(i).map(|t| t.key.clone()) {
+            let k = key.clone();
+            if !self.confirm_kill(&[key], move |a| {
+                if let Some(i) = a.tabs.iter().position(|t| t.key == k) {
+                    a.close_tab_now(i);
+                }
+            }) {
+                return;
+            }
+        }
         if self.tab_dirty(i) {
             let key = self.tabs[i].key.clone();
             self.confirm_unsaved(vec![key.clone()], move |a| {
@@ -202,9 +243,11 @@ impl App {
                 self.scroll[Area::Main as usize] = 0;
                 self.hscroll = 0;
             } else {
-                // like VS Code: the tab to the right takes over, else the one to the left
-                let n = i.min(self.tabs.len() - 1);
+                // like VS Code (workbench.editor.focusRecentEditorAfterClose): the most
+                // recently used tab takes over
+                let n = (0..self.tabs.len()).max_by_key(|&k| self.tabs[k].used).unwrap_or(0);
                 let t = &mut self.tabs[n];
+                t.used = next_use();
                 self.view = std::mem::replace(&mut t.view, MainView::Empty);
                 self.scroll[Area::Main as usize] = t.scroll;
                 self.hscroll = t.hscroll;
@@ -235,6 +278,14 @@ impl App {
 
     /// Closes the tabs with the given keys (asking first when some have unsaved changes).
     fn close_keys(&mut self, keys: Vec<String>) {
+        let k = keys.clone();
+        if !self.confirm_kill(&keys, move |a| a.close_keys_unsaved(k)) {
+            return;
+        }
+        self.close_keys_unsaved(keys);
+    }
+
+    fn close_keys_unsaved(&mut self, keys: Vec<String>) {
         let dirty: Vec<String> = keys.iter().filter(|k| self.tabs.iter().position(|t| &t.key == *k).map(|i| self.tab_dirty(i)).unwrap_or(false)).cloned().collect();
         if !dirty.is_empty() {
             self.confirm_unsaved(dirty, move |a| a.close_keys_now(&keys));

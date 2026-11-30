@@ -308,7 +308,7 @@ impl App {
             let key = term_key(t.id);
             // the session is a panel terminal now, so closing the tab keeps it running
             if let Some(ti) = self.tabs.iter().position(|t| t.key == key) {
-                self.close_tab(ti);
+                self.close_tab_now(ti);
             }
         }
         self.term_active = i;
@@ -425,7 +425,7 @@ impl App {
         if t.editor {
             let key = term_key(t.id);
             if let Some(ti) = self.tabs.iter().position(|t| t.key == key) {
-                self.close_tab(ti); // removes the session too
+                self.close_tab_now(ti); // removes the session too (an explicit kill: not asked)
                 return;
             }
         }
@@ -674,13 +674,8 @@ impl App {
         if s == e {
             return None;
         }
-        let mut out = Vec::new();
-        for line in s.0..=e.0 {
-            let from = if line == s.0 { s.1 } else { 0 };
-            let to = if line == e.0 { e.1 } else { t.screen.cols };
-            out.push(t.screen.line_text(line, from, to).trim_end().to_string());
-        }
-        Some(out.join("\r\n"))
+        // lines the terminal wrapped copy as one
+        Some(t.screen.text(s, e))
     }
 
     pub fn term_copy(&mut self) -> bool {
@@ -945,11 +940,21 @@ impl App {
                 let start = c;
                 while c < sc.cols {
                     let cc = line.get(c).copied().unwrap_or_default();
-                    if cc.fg != cell.fg || cc.bg != cell.bg || cc.flags != cell.flags || in_sel(c) != selected {
+                    if cc.fg != cell.fg || cc.bg != cell.bg || cc.flags != cell.flags || in_sel(c) != selected || (c > start && cc.mark != 0) {
                         break;
                     }
                     run.push(cc.ch);
                     c += 1;
+                    // a char with combining marks is drawn on its own, followed by them, so text
+                    // shaping places them on it; they draw in its cells
+                    if cc.mark != 0 {
+                        if line.get(c).is_some_and(|n| n.ch == '\0') {
+                            run.push('\0');
+                            c += 1;
+                        }
+                        run.extend(sc.mark(&cc).chars());
+                        break;
+                    }
                 }
                 let (mut fg, mut bg) = (self.term_color(cell.fg, true, cell.flags, bg_default), self.term_color(cell.bg, false, cell.flags, bg_default));
                 if cell.flags & INVERSE != 0 {
@@ -962,7 +967,7 @@ impl App {
                     bg = sel_bg;
                 }
                 let x = r.left + start as i32 * cw;
-                let run_rect = rect(x, y, x + run.len() as i32 * cw, y + chh);
+                let run_rect = rect(x, y, r.left + c as i32 * cw, y + chh);
                 if bg != bg_default {
                     g.fill(&run_rect, bg);
                 }
@@ -974,9 +979,13 @@ impl App {
                 }
             }
         }
-        // the link under the pointer while Ctrl is held
-        if let Some(l) = self.link.filter(|l| l.at == crate::link::At::Term(t.id) && l.line >= top && l.line < top + sc.rows) {
-            g.hline(r.left + l.s as i32 * cw, r.left + l.e as i32 * cw, r.top + (l.line - top) as i32 * chh + chh - 2, self.t.fg);
+        // the link under the pointer while Ctrl is held, on each row of a link the terminal wrapped
+        if let Some(l) = self.link.filter(|l| l.at == crate::link::At::Term(t.id)) {
+            for li in l.line.max(top)..=l.end.min(top + sc.rows - 1) {
+                let s = if li == l.line { l.s } else { 0 };
+                let e = if li == l.end { l.e } else { sc.line(li).map_or(0, |x| x.len()) };
+                g.hline(r.left + s as i32 * cw, r.left + e as i32 * cw, r.top + (li - top) as i32 * chh + chh - 2, self.t.fg);
+            }
         }
         // cursor
         if sc.cursor_visible && scroll == 0 && t.exited.is_none() {
@@ -988,8 +997,9 @@ impl App {
             if focused {
                 let cell = sc.lines[sc.cy].get(sc.cx).copied().unwrap_or_default();
                 g.fill(&cr, self.t.fg);
-                if cell.ch != ' ' {
-                    g.text_cells(x, y, &[cell.ch], cw, self.fonts.mono, bg_default, &cr);
+                if cell.ch != ' ' || cell.mark != 0 {
+                    let chars: Vec<char> = std::iter::once(cell.ch).chain(sc.mark(&cell).chars()).collect();
+                    g.text_cells(x, y, &chars, cw, self.fonts.mono, bg_default, &cr);
                 }
             } else {
                 g.frame(&cr, self.t.fg);

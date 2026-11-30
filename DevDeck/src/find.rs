@@ -419,7 +419,7 @@ impl Parser {
         if matches!(self.peek(), Some('*' | '+' | '?')) || self.braces().is_some() {
             return Err("Nothing to repeat".into());
         }
-        // `\r?` (an empty node: lines have no carriage returns) stays empty
+        // `\r?` before `\n` (an empty node: lines have no carriage returns) stays empty
         if matches!(atom, Node::Empty) {
             return Ok(Node::Empty);
         }
@@ -555,8 +555,11 @@ impl Parser {
             's' | 'S' => self.class(false, vec![Item::Space(c == 'S')]),
             'b' => Node::Look(Look::Word),
             'B' => Node::Look(Look::NotWord),
-            // lines have no carriage returns: `\r\n` matches a line break of any file
-            'r' => Node::Empty,
+            // lines have no carriage returns: `\r\n` (or `\r?\n`) matches a line break of any file;
+            // any other `\r` is a char no line has, so it finds nothing, like VS Code (an empty
+            // node would match everywhere)
+            'r' if self.starts("\\n") || self.starts("?\\n") => Node::Empty,
+            'r' => Node::Char('\r'),
             '1'..='9' => return Err("Backreferences are not supported".into()),
             _ => {
                 Self::unsupported_escape(c)?;
@@ -1028,14 +1031,10 @@ fn re_scan(vm: &mut Vm, prog: &Prog, word: bool, lines: &[String], mut p: P, sin
         if !skip && !f(s, e, &vm.found) {
             return false;
         }
-        p = if e == s {
-            match char_at(lines, s, single) {
-                Some((_, np)) => np,
-                None => return true,
-            }
-        } else {
-            e
-        };
+        // a match (even one skipped by whole word) that ends where the text ends is the last one,
+        // like VS Code's Searcher: otherwise `.*` or `a*` would match again, empty, after it
+        let Some((_, next)) = char_at(lines, e, single) else { return true };
+        p = if e == s { next } else { e };
     }
 }
 
@@ -1439,8 +1438,9 @@ pub struct Find {
     pub regex: bool,
     pub preserve: bool,
     pub query: String,
-    /// Find in Selection: the document's id and the range searched.
-    pub scope: Option<(u64, Range)>,
+    /// Find in Selection: the id of the document searched; the range is its `ed.find_scope`,
+    /// which the edits move along.
+    pub scope: Option<u64>,
     /// Why the regular expression is invalid.
     pub error: Option<String>,
     search: Option<Search>,
@@ -1622,10 +1622,10 @@ impl App {
     fn find_scope(&self) -> Option<Range> {
         let (uid, _) = self.find_doc()?;
         let MainView::File(f) = &self.view else { return None };
-        let (u, (a, b)) = self.find.scope?;
-        if u != uid {
+        if self.find.scope != Some(uid) {
             return None;
         }
+        let (a, b) = f.ed.find_scope?;
         let clamp = |p: Pos| {
             let l = p.0.min(f.lines.len() - 1);
             (l, p.1.min(char_len(&f.lines[l])))
@@ -1750,6 +1750,9 @@ impl App {
         }
         self.find.open = false;
         self.find.scope = None;
+        if let MainView::File(f) = &mut self.view {
+            f.ed.find_scope = None;
+        }
         self.find.cur = None;
         self.find_place();
         self.focus = Focus::Main;
@@ -1972,6 +1975,9 @@ impl App {
     fn find_toggle_scope(&mut self) {
         if self.find_scope().is_some() {
             self.find.scope = None;
+            if let MainView::File(f) = &mut self.view {
+                f.ed.find_scope = None;
+            }
         } else {
             let MainView::File(f) = &self.view else { return };
             if !f.ed.editable {
@@ -1985,9 +1991,10 @@ impl App {
             if a > b {
                 a = b;
             }
-            self.find.scope = Some((f.ed.uid.0, (a, b)));
+            self.find.scope = Some(f.ed.uid.0);
             // the selection becomes the scope: the caret goes to its start
             if let MainView::File(f) = &mut self.view {
+                f.ed.find_scope = Some((a, b));
                 f.move_to(a, false);
             }
         }
@@ -2028,7 +2035,6 @@ impl App {
         self.find.remember();
         let rep = self.find_rep_text();
         let preserve = self.find.preserve;
-        let (uid, _) = self.find_doc().unwrap_or((0, 0));
         // the selection, or the caret on an empty match (`^`, `$`...)
         let cur = self.find_current_now();
         let MainView::File(f) = &mut self.view else { return };
@@ -2050,12 +2056,8 @@ impl App {
             return;
         };
         let new_end = crate::editor::end_of(a, &text);
+        // the edit moves the scope along
         f.edit_range(a, b, &text);
-        if let Some((u, sc)) = self.find.scope.as_mut() {
-            if *u == uid {
-                sc.1 = shift(sc.1, b, new_end);
-            }
-        }
         self.after_find_edit();
         // the next match after the replaced text; after an empty one, not an empty match right
         // there (`$` or `\b` match again after the new text), so replacing goes on
@@ -2076,13 +2078,12 @@ impl App {
         let rep = self.find_rep_text();
         let preserve = self.find.preserve;
         let scope = self.find_scope();
-        let (uid, _) = self.find_doc().unwrap_or((0, 0));
         let MainView::File(f) = &mut self.view else { return };
         let Some(search) = self.find.search.as_mut() else { return };
         let regex = search.is_regex();
         let (from, end) = (scope.map_or((0, 0), |s| s.0), scope.map(|s| s.1));
         let mut out = String::new();
-        let mut first: Option<usize> = None;
+        let mut first: Option<P> = None;
         let mut last = P::default();
         let mut count = 0usize;
         let lines = &f.lines;
@@ -2095,14 +2096,11 @@ impl App {
                     return true;
                 }
             }
-            let copy_from = match first {
-                None => {
-                    first = Some(s.l);
-                    P { l: s.l, c: 0, b: 0 }
-                }
-                Some(_) => last,
-            };
-            push_text(&mut out, lines, copy_from, s);
+            if first.is_none() {
+                first = Some(s);
+            } else {
+                push_text(&mut out, lines, last, s);
+            }
             out.push_str(&replacement(&rep, regex, lines, s, e, caps, preserve));
             last = e;
             count += 1;
@@ -2112,12 +2110,12 @@ impl App {
             self.info("No results to replace.");
             return;
         };
-        let line_end = P { l: last.l, c: char_len(&f.lines[last.l]), b: f.lines[last.l].len() };
-        push_text(&mut out, &f.lines, last, line_end);
+        // the edit spans the first match to the last one only, so the text around them (and the
+        // Find in Selection scope, which the edit moves along) keeps its place
         let (cur, anchor) = (f.ed.cur, f.ed.anchor);
-        let old_end = line_end.pos();
-        let new_end = crate::editor::end_of((first, 0), &out);
-        f.edit_range((first, 0), old_end, &out);
+        let old_end = last.pos();
+        let new_end = crate::editor::end_of(first.pos(), &out);
+        f.edit_range(first.pos(), old_end, &out);
         // the caret stays where it was (moved along when it was after the replaced text)
         let clamp = |f: &crate::app::FileView, p: Pos| {
             let p = shift(p, old_end, new_end);
@@ -2127,11 +2125,6 @@ impl App {
         let (c, a) = (clamp(f, cur), clamp(f, anchor));
         f.move_to(a, false);
         f.move_to(c, true);
-        if let Some((u, sc)) = self.find.scope.as_mut() {
-            if *u == uid {
-                sc.1 = shift(sc.1, old_end, new_end);
-            }
-        }
         self.after_find_edit();
         self.info(format!("Replaced {count} occurrence{}.", if count == 1 { "" } else { "s" }));
         self.invalidate();
@@ -2868,6 +2861,77 @@ mod tests {
         assert_eq!(f.lines.join("\n"), "x bar x\nx");
         f.undo();
         assert_eq!(f.lines.join("\n"), "foo bar foo\nfoo");
+    }
+
+    #[test]
+    fn no_empty_match_after_one_ending_the_text() {
+        let replaced = |q: &str, text: &str, rep: &str| {
+            let l = lines(text);
+            let mut s = Search::new(q, true, false, true).unwrap().unwrap();
+            let (first, end, new, n) = replace_lines(&mut s, &l, rep, false, &mut |_, _| true).unwrap();
+            let mut l = l;
+            crate::editor::replace(&mut l, (first, 0), end, &new);
+            (l.join("\n"), n)
+        };
+        // like VS Code's Searcher: a match that ends a line (single-line mode) is its last one
+        assert_eq!(re(".*", "abc"), ["abc"]);
+        assert_eq!(replaced(".*", "abc", "\"$&\""), ("\"abc\"".to_string(), 1));
+        assert_eq!(replaced("a*", "baaa", "X"), ("XbX".to_string(), 2));
+        // an empty line still has its one empty match
+        assert_eq!(re(".*", "abc\n\nx"), ["abc", "", "x"]);
+        assert_eq!(re("^$", "a\n\nb"), [""]);
+        assert_eq!(re("$", "ab\ncd").len(), 2);
+        // in multi-line mode only the end of the whole text stops the search
+        assert_eq!(re(r"\n*", "a\n"), ["", "\n"]);
+        assert_eq!(re(r"\n*", "a\nb"), ["", "\n", "", ""]);
+    }
+
+    #[test]
+    fn lone_carriage_return_finds_nothing() {
+        // lines have no carriage returns: `\r` alone matches nothing (not every position)
+        assert!(re(r"\r", "abc").is_empty());
+        assert!(re(r"\r?", "ab").iter().all(|m| m.is_empty()));
+        assert_eq!(re(r"a\r?", "ab"), ["a"]);
+        assert!(re(r"a\rb", "ab").is_empty());
+        let l = lines("abc");
+        let mut s = Search::new(r"\r", true, false, true).unwrap().unwrap();
+        assert!(replace_lines(&mut s, &l, "X", false, &mut |_, _| true).is_none());
+        // `\r\n` and `\r?\n` still match the line break of any file
+        assert_eq!(re(r"a\r\nb", "a\nb"), ["a\nb"]);
+        assert_eq!(re(r"a\r?\nb", "a\nb"), ["a\nb"]);
+    }
+
+    #[test]
+    fn find_in_selection_follows_editor_edits() {
+        let mut app = App::new(null_mut(), 96, crate::settings::Settings::default());
+        app.view = MainView::File(crate::editor::tests::view("x a\na a\na"));
+        app.find.query = "a".into();
+        app.find.open = true;
+        app.find.compiled = false;
+        fn fv(app: &mut App) -> &mut crate::app::FileView {
+            match &mut app.view {
+                MainView::File(f) => f,
+                _ => unreachable!(),
+            }
+        }
+        fv(&mut app).move_to((1, 0), false);
+        fv(&mut app).move_to((1, 3), true);
+        app.find_toggle_scope();
+        assert_eq!(app.find.matches, [((1, 0), (1, 1)), ((1, 2), (1, 3))]);
+        // a line typed above the scope moves it down; undo and redo move it along too
+        fv(&mut app).move_to((0, 0), false);
+        fv(&mut app).type_text("\n");
+        app.find_update();
+        assert_eq!(app.find.matches, [((2, 0), (2, 1)), ((2, 2), (2, 3))]);
+        fv(&mut app).undo();
+        app.find_update();
+        assert_eq!(app.find.matches, [((1, 0), (1, 1)), ((1, 2), (1, 3))]);
+        fv(&mut app).redo();
+        app.find_update();
+        assert_eq!(app.find.matches, [((2, 0), (2, 1)), ((2, 2), (2, 3))]);
+        // Replace All (with "": no replace box here) replaces in the scope only
+        app.find_replace_all();
+        assert_eq!(fv(&mut app).lines.join("\n"), "\nx a\n \na");
     }
 
     #[test]

@@ -2,6 +2,87 @@
 
 ## Unreleased
 
+Fixes from a review of every feature against the latest VS Code.
+
+### Data loss
+
+- Staging, unstaging or reverting some lines of a replaced block (one row of `a b` -> `A B`) put the lines in the
+  wrong order (`b A` instead of `A b`), in the index or, for Revert, in the file itself. Each deleted line and the
+  added line beside it are now kept together, as in VS Code.
+- Staging or reverting lines of a file that isn't UTF-8 (Latin-1, Windows-1252) wrote U+FFFD bytes into the index or
+  the file. The file's own bytes are now kept.
+- Discarding a moved file added with `git add -N` (shown as a rename) emptied it for good. It now goes to the Recycle
+  Bin and the file it was moved from comes back.
+- *Accept All Current / Incoming* on a file with conflicts dropped the other side's changes that had merged cleanly,
+  and staged the file at once. Like VS Code, it now resolves each conflict block and keeps the rest of the merge.
+- Replace in Files: after a single replace, the matches you had dismissed came back (and Replace All then replaced
+  them), and replacing in a file changed since the search could replace the wrong matches. Dismissed matches now stay
+  dismissed, and a file whose matches no longer fit the results is left alone with a message to refresh. A clean tab
+  whose file changed on disk is no longer edited with its old text.
+- Renaming `a.rs` to `A.rs` in a case-sensitive folder (made by WSL) replaced another file named `A.rs`.
+- Ctrl+W (also "delete word" in many prompts) and Close All killed a running terminal tab, such as a coding agent
+  session, without asking. Like VS Code, closing a terminal tab whose process runs asks first.
+
+### Security
+
+- Network paths written with mixed slashes (`\/host/share`, `/\host\share`), device and verbatim paths were looked up
+  when holding Ctrl over them, freezing the window and sending your credentials to that server. They are no longer
+  links.
+
+### Source Control
+
+- Discarding a submodule change did nothing and reported success; the submodule is now reset to the recorded commit.
+- Staging (Mark Resolved) a file deleted on one side and changed on the other kept it without asking. Like VS Code,
+  you now pick *Keep Our / Their Version* or *Delete File*.
+- Commit All with nothing to commit showed "Git: On branch main"; it now says there are no changes to commit.
+- Commit All during a rebase now stages the changes before continuing.
+- *Publish Branch* is no longer offered in a repository without commits, where it failed.
+- A repository inside the folder (untracked) showed as a row without a name; its discard prompt now says that the
+  repository and its history are deleted.
+
+### Diff and merge
+
+- Switching between inline and side-by-side kept the text selection on other lines, so Ctrl+C copied the wrong text.
+- Copying a selection in the inline view included the deleted lines; like VS Code, only the new text is copied.
+- Opening a binary, empty or rename-only file of a commit did nothing; it now says why there is no diff.
+- The Stage / Unstage / Revert Block buttons were missing when the block's first line was scrolled away.
+
+### Branches and Graph
+
+- A tag and a branch with the same name: checking out the tag, creating a branch or a tag from either, and merging
+  from the Graph used the other ref.
+- Push and Fast-Forward of a branch that tracks a local branch (`git branch --track loc main`) failed.
+- A failed Fast-Forward of a branch that isn't checked out showed a push error.
+- Cloning a local path ending with `\` cloned into the chosen folder itself.
+- Commit messages were garbled when `i18n.logOutputEncoding` isn't UTF-8.
+
+### Editor and find
+
+- A regular expression that can match empty (`.*`, `a*`) matched again, empty, at the end of each line: Replace All
+  with `.*` -> `"$&"` gave `"abc"""`, and match counts were doubled.
+- A regular expression with a lone `\r` matched everywhere; it now matches only a stray carriage return.
+- *Find in Selection* didn't follow edits, undo or redo made while the widget was open.
+- Tab / Shift+Tab on several lines move the indentation to the next / previous tab stop, also for mixed tabs and
+  spaces, and rebuild it in the file's indentation style, like VS Code.
+- Ctrl+Backspace / Ctrl+Delete next to a run of whitespace delete just the whitespace, like VS Code.
+- Up / Down with a selection start from its start / end, like VS Code.
+
+### Terminal and links
+
+- URLs lost their query string (`?code=...`) when opened or hovered.
+- A long URL or path that the terminal wrapped over two lines is copied and opened as one.
+- `grep -n` / `git grep -n` output whose match starts the line (`src/a.rs:12:fn`) is a link.
+- Combining accents (`e` + U+0301) were dropped, and some emoji (🟢, 🟥, 🀄) took one cell instead of two, which shifted
+  the rest of the line.
+
+### Workbench
+
+- Closing the active tab activates the most recently used tab, not the one to its right
+  (`workbench.editor.focusRecentEditorAfterClose`).
+- Quick Open lists recently opened files that are gitignored (such as `.env`), so `Ctrl+P`, `P` switches back to them.
+- Deleting files with unsaved changes in the Explorer says so in the confirmation.
+- A settings change was lost when writing the settings file failed once (for example while antivirus held it).
+
 ## 0.24.0
 
 - Push and Commit & Push of a branch without a remote branch: the question whether to publish it has an **Always**

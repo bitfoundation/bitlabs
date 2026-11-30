@@ -453,3 +453,45 @@ fn pull_survives_a_moved_remote_tag() {
     assert_eq!(head(&b), head(&a));
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn line_operations_keep_bytes_that_are_not_utf8() {
+    let r = TempRepo::new("latin1");
+    // "caf\xE9" (Latin-1) on two lines
+    std::fs::write(r.root().join("l.txt"), b"x\ncaf\xE9 1\ny\ncaf\xE9 2\n").unwrap();
+    git::exec(r.root(), &["add", "."]).unwrap();
+    git::exec(r.root(), &["commit", "-q", "-m", "base"]).unwrap();
+    std::fs::write(r.root().join("l.txt"), b"x\ncafe 1\ny\ncafe 2\n").unwrap();
+    let s = git::status(r.root()).unwrap();
+    let f = s.files.iter().find(|f| f.path == "l.txt").unwrap().clone();
+    let d = match build_change_view(r.root(), &f, "-U3", false) {
+        MainView::Diff(d) => d,
+        _ => panic!("expected diff view"),
+    };
+    assert_eq!(d.raw, git::Raw::Escaped);
+    // revert the first change in the working tree: the old line comes back byte for byte
+    let sel = select(&d.fd, |t| t.ends_with(" 1"));
+    let patch = git::raw_bytes(&diff::build_patch(&d.fd, &sel, true).unwrap());
+    git::exec_input(r.root(), &["apply", "-R", "--recount", "-"], Some(&patch)).unwrap();
+    assert_eq!(std::fs::read(r.root().join("l.txt")).unwrap(), b"x\ncaf\xE9 1\ny\ncafe 2\n");
+}
+
+#[test]
+fn staging_one_row_of_a_replaced_block_keeps_line_order() {
+    let r = TempRepo::new("pairs");
+    r.write("p.txt", "x\na\nb\ny\n");
+    git::exec(r.root(), &["add", "."]).unwrap();
+    git::exec(r.root(), &["commit", "-q", "-m", "base"]).unwrap();
+    r.write("p.txt", "x\nA\nB\ny\n");
+    let s = git::status(r.root()).unwrap();
+    let f = s.files.iter().find(|f| f.path == "p.txt").unwrap().clone();
+    let fd = diff_of(r.root(), &f);
+    let patch = diff::build_patch(&fd, &select(&fd, |t| t == "a" || t == "A"), false).unwrap();
+    git::exec_input(r.root(), &["apply", "--cached", "--recount", "-"], Some(patch.as_bytes())).unwrap();
+    assert_eq!(index_content(r.root(), "p.txt"), "x\nA\nb\ny\n");
+    // revert the second row in the working tree
+    let fd = diff_of(r.root(), &f);
+    let patch = diff::build_patch(&fd, &select(&fd, |t| t == "b" || t == "B"), true).unwrap();
+    git::exec_input(r.root(), &["apply", "-R", "--recount", "-"], Some(patch.as_bytes())).unwrap();
+    assert_eq!(r.read("p.txt"), "x\nA\nb\ny\n");
+}

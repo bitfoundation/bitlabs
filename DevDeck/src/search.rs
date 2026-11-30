@@ -55,13 +55,26 @@ pub struct SMatch {
     pub preview: String,
     /// The match inside `preview` (char columns).
     pub hl: (usize, usize),
+    /// Dismissed: hidden from the results and left alone by Replace. It is kept to tell which
+    /// match is which when the file changes.
+    pub dismissed: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct SFile {
     /// Relative to the folder, '/' separated.
     pub path: String,
+    /// Every match found in the file, in order (dismissed ones too).
     pub matches: Vec<SMatch>,
+    /// All of the file's matches are listed (false when the result limit cut it short).
+    pub complete: bool,
+}
+
+impl SFile {
+    /// The number of matches shown (not dismissed).
+    pub fn shown(&self) -> usize {
+        self.matches.iter().filter(|m| !m.dismissed).count()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -142,15 +155,18 @@ impl Default for SearchView {
 
 impl SearchView {
     fn match_count(&self) -> usize {
-        self.files.iter().map(|f| f.matches.len()).sum()
+        self.files.iter().map(|f| f.shown()).sum()
     }
 
     fn rebuild_rows(&mut self) {
         self.rows.clear();
         for (fi, f) in self.files.iter().enumerate() {
+            if f.shown() == 0 {
+                continue;
+            }
             self.rows.push(SRow::File(fi));
             if !self.collapsed.contains(&f.path) {
-                self.rows.extend((0..f.matches.len()).map(|mi| SRow::Match(fi, mi)));
+                self.rows.extend(f.matches.iter().enumerate().filter(|(_, m)| !m.dismissed).map(|(mi, _)| SRow::Match(fi, mi)));
             }
         }
         if let Some(s) = self.sel {
@@ -192,7 +208,7 @@ fn file_matches(search: &mut find::Search, lines: &[String], limit: usize) -> (V
             let line = &lines[a.0];
             let end = if b.0 == a.0 { b.1 } else { char_len(line) };
             let (preview, hl) = preview(line, a.1, end);
-            SMatch { range: (a, b), preview, hl }
+            SMatch { range: (a, b), preview, hl, dismissed: false }
         })
         .collect();
     (v, capped)
@@ -250,7 +266,7 @@ fn run(root: &Path, repo: bool, q: &SQuery, buffers: &HashMap<String, Vec<String
                         }
                         if !matches.is_empty() {
                             total.fetch_add(matches.len(), Ordering::Relaxed);
-                            out.push((i, SFile { path: rel.clone(), matches }));
+                            out.push((i, SFile { path: rel.clone(), matches, complete: !more }));
                         }
                     }
                     out
@@ -268,6 +284,7 @@ fn run(root: &Path, repo: bool, q: &SQuery, buffers: &HashMap<String, Vec<String
         if f.matches.len() > left {
             capped = true;
             f.matches.truncate(left);
+            f.complete = false;
         }
         if f.matches.is_empty() {
             break;
@@ -772,16 +789,8 @@ impl App {
     fn search_dismiss(&mut self, i: usize) {
         let Some(row) = self.srch.rows.get(i).copied() else { return };
         match row {
-            SRow::File(fi) => {
-                self.srch.files.remove(fi);
-            }
-            SRow::Match(fi, mi) => {
-                let f = &mut self.srch.files[fi];
-                f.matches.remove(mi);
-                if f.matches.is_empty() {
-                    self.srch.files.remove(fi);
-                }
-            }
+            SRow::File(fi) => self.srch.files[fi].matches.iter_mut().for_each(|m| m.dismissed = true),
+            SRow::Match(fi, mi) => self.srch.files[fi].matches[mi].dismissed = true,
         }
         self.srch.rebuild_rows();
         self.clamp_scroll(Area::Search);
@@ -810,15 +819,19 @@ impl App {
             self.info("The search is not finished yet. Try again when it is done.");
             return;
         }
-        let mut todo: Vec<(String, HashSet<Range>)> = Vec::new();
+        // per file, which of its matches (in order) to replace
+        let mut todo: Vec<(String, Vec<bool>)> = Vec::new();
         for (fi, f) in self.srch.files.iter().enumerate() {
-            match target {
+            let keep: Vec<bool> = match target {
                 Some((t, _)) if t != fi => continue,
-                Some((_, Some(mi))) => todo.push((f.path.clone(), f.matches.get(mi).map(|m| m.range).into_iter().collect())),
-                _ => todo.push((f.path.clone(), f.matches.iter().map(|m| m.range).collect())),
+                Some((_, Some(mi))) => (0..f.matches.len()).map(|k| k == mi).collect(),
+                _ => f.matches.iter().map(|m| !m.dismissed).collect(),
+            };
+            if keep.contains(&true) {
+                todo.push((f.path.clone(), keep));
             }
         }
-        let n: usize = todo.iter().map(|(_, s)| s.len()).sum();
+        let n: usize = todo.iter().map(|(_, k)| k.iter().filter(|&&x| x).count()).sum();
         if n == 0 {
             self.info("No results to replace.");
             return;
@@ -837,7 +850,7 @@ impl App {
         self.confirm(&msg, "Files open in a tab are changed in the tab (and saved when they had no unsaved changes).", &["Replace"], move |a, _| a.search_do_replace(todo));
     }
 
-    fn search_do_replace(&mut self, todo: Vec<(String, HashSet<Range>)>) {
+    fn search_do_replace(&mut self, todo: Vec<(String, Vec<bool>)>) {
         let Some(root) = self.folder() else { return };
         let q = self.srch.query();
         let Ok(Some(mut search)) = find::Search::new(&q.text, q.case, q.word, q.regex) else { return };
@@ -845,13 +858,49 @@ impl App {
         let preserve = self.srch.preserve;
         let (mut count, mut files) = (0usize, 0usize);
         let mut errors = Vec::new();
+        let mut stale = Vec::new();
+        let mut reload_active = false;
         for (path, keep) in todo {
-            let mut keep_fn = |a: Pos, b: Pos| keep.contains(&(a, b));
+            let Some(fi) = self.srch.files.iter().position(|f| f.path == path) else { continue };
+            let (old, complete) = {
+                let f = &self.srch.files[fi];
+                (f.matches.iter().map(|m| m.dismissed).collect::<Vec<bool>>(), f.complete)
+            };
+            if old.len() != keep.len() {
+                stale.push(path);
+                continue;
+            }
+            // The file may have changed since the search ran. Its matches are told apart by
+            // their order, which is only safe while the file still has as many of them.
+            let fresh = |search: &mut find::Search, lines: &[String]| {
+                let now = search.all(lines, None, usize::MAX).0.len();
+                if complete {
+                    now == old.len()
+                } else {
+                    now >= old.len()
+                }
+            };
+            let mut k = 0usize;
+            let mut keep_fn = |_: Pos, _: Pos| {
+                let r = keep.get(k).copied().unwrap_or(false);
+                k += 1;
+                r
+            };
             let key = format!("file:{path}");
-            let tab = self.tabs.iter().position(|t| t.key == key).filter(|&i| self.tab_file(i).is_some_and(|f| f.ed.editable));
-            if let Some(i) = tab {
+            // a tab without unsaved changes whose file changed on disk holds old text: the file
+            // is replaced on disk, and the tab reloads it
+            let tab = self
+                .tabs
+                .iter()
+                .position(|t| t.key == key)
+                .filter(|&i| self.tab_file(i).is_some_and(|f| f.ed.editable && (f.ed.dirty() || !crate::editor::changed_on_disk(&root, f))));
+            let new_lines = if let Some(i) = tab {
                 let was_dirty = self.tab_dirty(i);
                 let Some(f) = self.tab_file_mut(i) else { continue };
+                if !fresh(&mut search, &f.lines) {
+                    stale.push(path);
+                    continue;
+                }
                 let Some((first, old_end, text, n)) = find::replace_lines(&mut search, &f.lines, &rep, preserve, &mut keep_fn) else { continue };
                 let (cur, anchor) = (f.ed.cur, f.ed.anchor);
                 f.edit_range((first, 0), old_end, &text);
@@ -862,6 +911,7 @@ impl App {
                 let (c, a) = (clamp(f, cur), clamp(f, anchor));
                 f.move_to(a, false);
                 f.move_to(c, true);
+                let lines = f.lines.clone();
                 if let Some(t) = self.tabs.get_mut(i) {
                     t.preview = false;
                 }
@@ -870,27 +920,64 @@ impl App {
                 if !was_dirty {
                     self.save_tab(i, false);
                 }
-                continue;
-            }
-            match replace_on_disk(&root, &path, &mut search, &rep, preserve, &mut keep_fn) {
-                Ok(0) => {}
-                Ok(n) => {
-                    count += n;
-                    files += 1;
+                lines
+            } else {
+                match replace_on_disk(&root, &path, &mut search, &rep, preserve, &mut keep_fn, &mut |s, l| fresh(s, l)) {
+                    Ok(Some((n, lines))) => {
+                        if n > 0 {
+                            count += n;
+                            files += 1;
+                            reload_active |= self.tabs.get(self.tab_active).is_some_and(|t| t.key == key);
+                        }
+                        lines
+                    }
+                    Ok(None) => {
+                        stale.push(path);
+                        continue;
+                    }
+                    Err(e) => {
+                        errors.push(e);
+                        continue;
+                    }
                 }
-                Err(e) => errors.push(e),
+            };
+            // The results follow the file without searching again, so dismissed matches stay
+            // dismissed: the matches left are the ones not replaced, in the same order (unless
+            // the replacement text itself matches; then they all show again).
+            let left: Vec<bool> = old.iter().zip(&keep).filter(|(_, &r)| !r).map(|(&d, _)| d).collect();
+            let (mut matches, more) = file_matches(&mut search, &new_lines, MAX_RESULTS);
+            if !complete {
+                matches.truncate(left.len());
+            }
+            if matches.len() == left.len() {
+                for (m, &d) in matches.iter_mut().zip(&left) {
+                    m.dismissed = d;
+                }
+            }
+            if let Some(f) = self.srch.files.get_mut(fi) {
+                f.matches = matches;
+                f.complete = complete && !more;
             }
         }
         if let Some(e) = errors.first() {
             let more = if errors.len() > 1 { format!(" (and {} more)", errors.len() - 1) } else { String::new() };
             self.error(format!("{e}{more}"));
         }
+        if !stale.is_empty() {
+            let names = stale.iter().take(3).map(|p| format!("'{p}'")).collect::<Vec<_>>().join(", ");
+            let more = if stale.len() > 3 { format!(" and {} more", stale.len() - 3) } else { String::new() };
+            let was = if stale.len() == 1 { "was" } else { "were" };
+            self.error(format!("{names}{more} changed since the search and {was} not replaced. Refresh the search and try again."));
+        }
         if count > 0 {
             self.info(format!("Replaced {count} occurrence{} across {files} file{}.", if count == 1 { "" } else { "s" }, if files == 1 { "" } else { "s" }));
         }
+        if reload_active {
+            self.reload_text_view_if_changed();
+        }
         self.refresh();
-        // the results follow the files
-        self.search_start();
+        self.srch.rebuild_rows();
+        self.clamp_scroll(Area::Search);
         self.invalidate();
     }
 
@@ -1221,7 +1308,7 @@ impl App {
                     g.icon(&xywh(x0, y, self.s(16), rh22), if open { '\u{E70D}' } else { '\u{E76C}' }, self.fonts.icon_small, t.fg);
                     g.icon(&xywh(x0 + self.s(18), y, self.s(16), rh22), '\u{E8A5}', self.fonts.icon_small, t.fg_dim);
                     // the match count badge, then the name and the folder (dimmed)
-                    let count = f.matches.len().to_string();
+                    let count = f.shown().to_string();
                     let cw = g.text_w(&count, self.fonts.cap).max(self.s(8)) + self.s(10);
                     let badge_right = if acts.is_empty() { rr.right - self.s(10) } else { acts_left - self.s(4) };
                     let b = rect(badge_right - cw, y + self.s(3), badge_right, y + rh22 - self.s(3));
@@ -1331,18 +1418,32 @@ impl App {
     }
 }
 
-/// Replaces the kept matches of file `rel` on disk; the number replaced.
-fn replace_on_disk(root: &Path, rel: &str, search: &mut find::Search, rep: &str, preserve: bool, keep: &mut dyn FnMut(Pos, Pos) -> bool) -> Result<usize, String> {
+/// Replaces the kept matches of file `rel` on disk: the number replaced and the file's new
+/// lines, or None (nothing written) when `fresh` says the file no longer fits the results.
+#[allow(clippy::type_complexity)]
+fn replace_on_disk(
+    root: &Path,
+    rel: &str,
+    search: &mut find::Search,
+    rep: &str,
+    preserve: bool,
+    keep: &mut dyn FnMut(Pos, Pos) -> bool,
+    fresh: &mut dyn FnMut(&mut find::Search, &[String]) -> bool,
+) -> Result<Option<(usize, Vec<String>)>, String> {
     let p = root.join(rel);
     let bytes = std::fs::read(&p).map_err(|e| format!("Failed to read '{rel}': {e}"))?;
-    let Some((text, enc, lossless)) = editor::decode(&bytes) else { return Ok(0) };
+    let Some((text, enc, lossless)) = editor::decode(&bytes) else { return Ok(None) };
     if !lossless {
         return Err(format!("'{rel}' was not changed: it has invalid UTF-8 / UTF-16 that saving would change."));
     }
     let (lines, crlf) = crate::explorer::split_lines(&text);
-    let Some((first, old_end, new, n)) = find::replace_lines(search, &lines, rep, preserve, keep) else { return Ok(0) };
-    std::fs::write(&p, editor::encode_text(&with_line_ends(&text, &lines, first, old_end.0, &new, crlf), enc)).map_err(|e| format!("Failed to save '{rel}': {e}"))?;
-    Ok(n)
+    if !fresh(search, &lines) {
+        return Ok(None);
+    }
+    let Some((first, old_end, new, n)) = find::replace_lines(search, &lines, rep, preserve, keep) else { return Ok(Some((0, lines))) };
+    let out = with_line_ends(&text, &lines, first, old_end.0, &new, crlf);
+    std::fs::write(&p, editor::encode_text(&out, enc)).map_err(|e| format!("Failed to save '{rel}': {e}"))?;
+    Ok(Some((n, crate::explorer::split_lines(&out).0)))
 }
 
 /// The text of a file whose lines `first..=last` (of `lines`, from `split_lines(text)`) become
@@ -1387,7 +1488,7 @@ mod tests {
         let run = |text: &str, q: &str, rep: &str, regex: bool| {
             std::fs::write(root.join("m.txt"), text).unwrap();
             let mut s = find::Search::new(q, true, false, regex).unwrap().unwrap();
-            replace_on_disk(&root, "m.txt", &mut s, rep, false, &mut |_, _| true).unwrap();
+            replace_on_disk(&root, "m.txt", &mut s, rep, false, &mut |_, _| true, &mut |_, _| true).unwrap();
             String::from_utf8(std::fs::read(root.join("m.txt")).unwrap()).unwrap()
         };
         // matches on lines far apart: the lines between keep their endings
@@ -1440,12 +1541,12 @@ mod tests {
         let a = files.iter().find(|f| f.path == "a.txt").unwrap();
         let keep: HashSet<Range> = [a.matches[0].range, a.matches[2].range].into();
         let mut search = find::Search::new("foo", false, false, false).unwrap().unwrap();
-        let n = replace_on_disk(&root, "a.txt", &mut search, "baz", true, &mut |s, e| keep.contains(&(s, e))).unwrap();
+        let n = replace_on_disk(&root, "a.txt", &mut search, "baz", true, &mut |s, e| keep.contains(&(s, e)), &mut |_, _| true).unwrap().unwrap().0;
         assert_eq!(n, 2);
         assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "Baz foo\r\nbar BAZ\r\n");
         // regular expression with a group
         let mut search = find::Search::new(r"fn (\w+)", true, false, true).unwrap().unwrap();
-        let n = replace_on_disk(&root, "src/b.rs", &mut search, "pub fn $1", false, &mut |_, _| true).unwrap();
+        let n = replace_on_disk(&root, "src/b.rs", &mut search, "pub fn $1", false, &mut |_, _| true, &mut |_, _| true).unwrap().unwrap().0;
         assert_eq!(n, 1);
         assert_eq!(std::fs::read_to_string(root.join("src/b.rs")).unwrap(), "pub fn foo() {}\nfoobar\n");
         // an older search stops when a newer one starts

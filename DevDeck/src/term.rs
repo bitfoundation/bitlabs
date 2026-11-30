@@ -383,11 +383,14 @@ pub struct Cell {
     pub fg: Color,
     pub bg: Color,
     pub flags: u8,
+    /// The combining marks drawn on this cell's char (`e` + U+0301), 0 for none, else 1 + their
+    /// index in `Screen::marks`. It fits in the cell's padding: a cell stays 16 bytes.
+    pub mark: u16,
 }
 
 impl Default for Cell {
     fn default() -> Self {
-        Cell { ch: ' ', fg: Color::Default, bg: Color::Default, flags: 0 }
+        Cell { ch: ' ', fg: Color::Default, bg: Color::Default, flags: 0, mark: 0 }
     }
 }
 
@@ -414,26 +417,47 @@ enum State {
     OscEsc,
 }
 
-/// Cells a character takes: 0 for combining marks, 2 for East Asian wide and emoji.
-/// A small table of the common ranges, not full Unicode (a missed char takes one cell).
+/// Cells a character takes, like wcwidth (and xterm.js, and conhost behind ConPTY): 0 for
+/// nonspacing combining marks and format characters, 2 for East Asian Wide / Fullwidth (which
+/// covers Emoji_Presentation since Unicode 9), else 1. Spacing marks (Devanagari's vowel signs
+/// such as U+093E) take a cell, as they do there. The tables are sorted ranges, searched by
+/// halves; scripts left out of ZERO only draw their marks a cell apart.
 fn width(c: char) -> u8 {
     let c = c as u32;
     if c < 0x300 {
         return 1;
     }
-    const ZERO: &[(u32, u32)] = &[(0x300, 0x36F), (0x200B, 0x200F), (0x20D0, 0x20FF), (0xFE00, 0xFE0F)];
+    #[rustfmt::skip]
+    const ZERO: &[(u32, u32)] = &[
+        (0x0300, 0x036F), (0x0483, 0x0489), (0x0591, 0x05BD), (0x05BF, 0x05BF), (0x05C1, 0x05C2), (0x05C4, 0x05C5),
+        (0x05C7, 0x05C7), (0x0610, 0x061A), (0x061C, 0x061C), (0x064B, 0x065F), (0x0670, 0x0670), (0x06D6, 0x06DC),
+        (0x06DF, 0x06E4), (0x06E7, 0x06E8), (0x06EA, 0x06ED), (0x0900, 0x0902), (0x093A, 0x093A), (0x093C, 0x093C),
+        (0x0941, 0x0948), (0x094D, 0x094D), (0x0951, 0x0957), (0x0962, 0x0963), (0x0981, 0x0981), (0x09BC, 0x09BC),
+        (0x09C1, 0x09C4), (0x09CD, 0x09CD), (0x09E2, 0x09E3), (0x0E31, 0x0E31), (0x0E34, 0x0E3A), (0x0E47, 0x0E4E),
+        (0x0EB1, 0x0EB1), (0x0EB4, 0x0EBC), (0x0EC8, 0x0ECE), (0x1160, 0x11FF), (0x1AB0, 0x1AFF), (0x1DC0, 0x1DFF),
+        (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x2064), (0x20D0, 0x20FF), (0x3099, 0x309A), (0xFE00, 0xFE0F),
+        (0xFE20, 0xFE2F), (0xFEFF, 0xFEFF), (0xE0001, 0xE0001), (0xE0020, 0xE007F), (0xE0100, 0xE01EF),
+    ];
     #[rustfmt::skip]
     const WIDE: &[(u32, u32)] = &[
-        (0x1100, 0x115F), (0x231A, 0x231B), (0x23E9, 0x23EC), (0x23F0, 0x23F0), (0x23F3, 0x23F3), (0x25FD, 0x25FE),
-        (0x2614, 0x2615), (0x2648, 0x2653), (0x267F, 0x267F), (0x2693, 0x2693), (0x26A1, 0x26A1), (0x26AA, 0x26AB),
-        (0x26BD, 0x26BE), (0x26C4, 0x26C5), (0x26CE, 0x26CE), (0x26D4, 0x26D4), (0x26EA, 0x26EA), (0x26F2, 0x26F3),
-        (0x26F5, 0x26F5), (0x26FA, 0x26FA), (0x26FD, 0x26FD), (0x2705, 0x2705), (0x270A, 0x270B), (0x2728, 0x2728),
-        (0x274C, 0x274C), (0x274E, 0x274E), (0x2753, 0x2755), (0x2757, 0x2757), (0x2795, 0x2797), (0x27B0, 0x27B0),
-        (0x27BF, 0x27BF), (0x2B1B, 0x2B1C), (0x2B50, 0x2B50), (0x2B55, 0x2B55), (0x2E80, 0xA4CF), (0xAC00, 0xD7A3),
-        (0xF900, 0xFAFF), (0xFE30, 0xFE4F), (0xFF00, 0xFF60), (0xFFE0, 0xFFE6), (0x1F300, 0x1F64F), (0x1F680, 0x1F6FF),
-        (0x1F900, 0x1FAFF), (0x20000, 0x3FFFD),
+        (0x1100, 0x115F), (0x231A, 0x231B), (0x2329, 0x232A), (0x23E9, 0x23EC), (0x23F0, 0x23F0), (0x23F3, 0x23F3),
+        (0x25FD, 0x25FE), (0x2614, 0x2615), (0x2648, 0x2653), (0x267F, 0x267F), (0x2693, 0x2693), (0x26A1, 0x26A1),
+        (0x26AA, 0x26AB), (0x26BD, 0x26BE), (0x26C4, 0x26C5), (0x26CE, 0x26CE), (0x26D4, 0x26D4), (0x26EA, 0x26EA),
+        (0x26F2, 0x26F3), (0x26F5, 0x26F5), (0x26FA, 0x26FA), (0x26FD, 0x26FD), (0x2705, 0x2705), (0x270A, 0x270B),
+        (0x2728, 0x2728), (0x274C, 0x274C), (0x274E, 0x274E), (0x2753, 0x2755), (0x2757, 0x2757), (0x2795, 0x2797),
+        (0x27B0, 0x27B0), (0x27BF, 0x27BF), (0x2B1B, 0x2B1C), (0x2B50, 0x2B50), (0x2B55, 0x2B55), (0x2E80, 0x303E),
+        (0x3041, 0x3247), (0x3250, 0x4DBF), (0x4E00, 0xA4CF), (0xA960, 0xA97F), (0xAC00, 0xD7A3), (0xF900, 0xFAFF),
+        (0xFE10, 0xFE19), (0xFE30, 0xFE6F), (0xFF00, 0xFF60), (0xFFE0, 0xFFE6), (0x16FE0, 0x16FE4), (0x16FF0, 0x16FF1),
+        (0x17000, 0x18CD5), (0x18D00, 0x18D08), (0x1AFF0, 0x1B2FB), (0x1F004, 0x1F004), (0x1F0CF, 0x1F0CF), (0x1F18E, 0x1F18E),
+        (0x1F191, 0x1F19A), (0x1F200, 0x1F202), (0x1F210, 0x1F23B), (0x1F240, 0x1F248), (0x1F250, 0x1F251), (0x1F260, 0x1F265),
+        (0x1F300, 0x1F320), (0x1F32D, 0x1F335), (0x1F337, 0x1F37C), (0x1F37E, 0x1F393), (0x1F3A0, 0x1F3CA), (0x1F3CF, 0x1F3D3),
+        (0x1F3E0, 0x1F3F0), (0x1F3F4, 0x1F3F4), (0x1F3F8, 0x1F43E), (0x1F440, 0x1F440), (0x1F442, 0x1F4FC), (0x1F4FF, 0x1F53D),
+        (0x1F54B, 0x1F54E), (0x1F550, 0x1F567), (0x1F57A, 0x1F57A), (0x1F595, 0x1F596), (0x1F5A4, 0x1F5A4), (0x1F5FB, 0x1F64F),
+        (0x1F680, 0x1F6C5), (0x1F6CC, 0x1F6CC), (0x1F6D0, 0x1F6D2), (0x1F6D5, 0x1F6D7), (0x1F6DC, 0x1F6DF), (0x1F6EB, 0x1F6EC),
+        (0x1F6F4, 0x1F6FC), (0x1F7E0, 0x1F7EB), (0x1F7F0, 0x1F7F0), (0x1F90C, 0x1F93A), (0x1F93C, 0x1F945), (0x1F947, 0x1F9FF),
+        (0x1FA70, 0x1FAFF), (0x20000, 0x2FFFD), (0x30000, 0x3FFFD),
     ];
-    let has = |t: &[(u32, u32)]| t.iter().any(|&(a, b)| c >= a && c <= b);
+    let has = |t: &[(u32, u32)]| t.binary_search_by(|&(a, b)| if b < c { std::cmp::Ordering::Less } else if a > c { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Equal }).is_ok();
     if has(ZERO) {
         0
     } else if has(WIDE) {
@@ -443,13 +467,45 @@ fn width(c: char) -> u8 {
     }
 }
 
+/// Most combining marks kept on one cell; more (Zalgo text) are dropped.
+const MAX_MARKS: usize = 8;
+/// Most distinct mark sequences a screen keeps (`Screen::marks`); a new one past that is
+/// dropped, so output can't grow the table without bound.
+const MAX_MARK_TABLE: usize = 1024;
+
 /// VT100 DEC Special Graphics for '`'..='~' (line drawing, selected with ESC ( 0).
 const DEC_GRAPHICS: [char; 31] = [
     '\u{25C6}', '\u{2592}', '\u{2409}', '\u{240C}', '\u{240D}', '\u{240A}', '\u{B0}', '\u{B1}', '\u{2424}', '\u{240B}', '\u{2518}', '\u{2510}', '\u{250C}', '\u{2514}', '\u{253C}', '\u{23BA}',
     '\u{23BB}', '\u{2500}', '\u{23BC}', '\u{23BD}', '\u{251C}', '\u{2524}', '\u{2534}', '\u{252C}', '\u{2502}', '\u{2264}', '\u{2265}', '\u{3C0}', '\u{2260}', '\u{A3}', '\u{B7}',
 ];
 
-pub type Line = Vec<Cell>;
+/// A row of cells. It derefs to its cells, so it indexes and resizes like the `Vec` it wraps.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    cells: Vec<Cell>,
+    /// The text goes on in the next line: the terminal wrapped it there at the last column (the
+    /// program didn't end the line), so copying and link detection join the two, like VS Code.
+    pub wrapped: bool,
+}
+
+impl Line {
+    pub fn new(cols: usize, cell: Cell) -> Line {
+        Line { cells: vec![cell; cols], wrapped: false }
+    }
+}
+
+impl std::ops::Deref for Line {
+    type Target = Vec<Cell>;
+    fn deref(&self) -> &Vec<Cell> {
+        &self.cells
+    }
+}
+
+impl std::ops::DerefMut for Line {
+    fn deref_mut(&mut self) -> &mut Vec<Cell> {
+        &mut self.cells
+    }
+}
 
 /// A selection in a terminal: two (line, column) ends in the scrollback + screen lines.
 pub type Span = ((usize, usize), (usize, usize));
@@ -517,6 +573,9 @@ pub struct Screen {
     /// Incremented per line dropped from the front of the scrollback, which shifts every
     /// absolute line index down (selections follow it).
     pub trimmed: u64,
+    /// The distinct combining mark sequences on cells (`Cell::mark`), kept for the screen's
+    /// life: few in practice, and capped at `MAX_MARK_TABLE`.
+    marks: Vec<Box<str>>,
 }
 
 impl Screen {
@@ -526,7 +585,7 @@ impl Screen {
         Screen {
             cols,
             rows,
-            lines: vec![vec![Cell::default(); cols]; rows],
+            lines: vec![Line::new(cols, Cell::default()); rows],
             alt_saved: None,
             scrollback: VecDeque::new(),
             max_scrollback: 3000,
@@ -552,6 +611,7 @@ impl Screen {
             replies: Vec::new(),
             scrolled_total: 0,
             trimmed: 0,
+            marks: Vec::new(),
         }
     }
 
@@ -570,12 +630,13 @@ impl Screen {
             };
             if lost {
                 line[i].ch = ' ';
+                line[i].mark = 0;
             }
         }
     }
 
     fn blank(&self) -> Cell {
-        Cell { ch: ' ', fg: Color::Default, bg: self.pen.bg, flags: 0 }
+        Cell { ch: ' ', fg: Color::Default, bg: self.pen.bg, flags: 0, mark: 0 }
     }
 
     pub fn resize(&mut self, cols: usize, rows: usize) {
@@ -584,15 +645,19 @@ impl Screen {
         if cols == self.cols && rows == self.rows {
             return;
         }
+        // a line wrapped at the old width doesn't end at the new last column (ConPTY reflows and
+        // repaints the screen, wrapping it again where it now wraps); the history keeps its own
+        let rewrap = cols != self.cols;
         for l in self.lines.iter_mut() {
             l.resize(cols, Cell::default());
+            l.wrapped &= !rewrap;
         }
         // (on the alt screen its top lines are dropped: push_scrollback ignores them)
         for l in shrink_rows(&mut self.lines, &mut self.cy, rows) {
             self.push_scrollback(l);
         }
         while self.lines.len() < rows {
-            self.lines.push(vec![Cell::default(); cols]);
+            self.lines.push(Line::new(cols, Cell::default()));
         }
         self.cols = cols;
         self.rows = rows;
@@ -607,11 +672,12 @@ impl Screen {
         if let Some((mut saved, (sx, mut sy))) = self.alt_saved.take() {
             for l in saved.iter_mut() {
                 l.resize(cols, Cell::default());
+                l.wrapped &= !rewrap;
             }
             for l in shrink_rows(&mut saved, &mut sy, rows) {
                 self.push_scrollback(l);
             }
-            saved.resize(rows, vec![Cell::default(); cols]);
+            saved.resize(rows, Line::new(cols, Cell::default()));
             self.alt_saved = Some((saved, (sx, sy)));
         }
     }
@@ -648,9 +714,12 @@ impl Screen {
         if self.alt_saved.is_some() {
             return;
         }
-        // store history lines without their blank tail (most lines are short)
-        let keep = l.iter().rposition(|c| *c != Cell::default()).map(|i| i + 1).unwrap_or(0);
-        l.truncate(keep);
+        // store history lines without their blank tail (most lines are short); a wrapped line
+        // keeps it, since the next line goes on after its last column (`a ` + `b` is `a b`)
+        if !l.wrapped {
+            let keep = l.iter().rposition(|c| *c != Cell::default()).map(|i| i + 1).unwrap_or(0);
+            l.truncate(keep);
+        }
         l.shrink_to_fit();
         self.scrollback.push_back(l);
         self.scrolled_total += 1;
@@ -662,21 +731,92 @@ impl Screen {
 
     // counts are clamped to the region: more would only blank it again (CSI 99999999 S)
     fn scroll_up(&mut self, n: usize) {
+        // the line above a region that scrolls no longer goes on in the region's top line (the
+        // screen's top line goes to the history, still joined to the line after it)
+        if self.top > 0 {
+            self.unwrap_above(self.top);
+        }
         for _ in 0..n.min(self.bottom - self.top + 1) {
             let removed = self.lines.remove(self.top);
             if self.top == 0 {
                 self.push_scrollback(removed);
             }
             let b = self.blank();
-            self.lines.insert(self.bottom, vec![b; self.cols]);
+            self.lines.insert(self.bottom, Line::new(self.cols, b));
         }
     }
 
     fn scroll_down(&mut self, n: usize) {
+        self.unwrap_above(self.top);
         for _ in 0..n.min(self.bottom - self.top + 1) {
             self.lines.remove(self.bottom);
             let b = self.blank();
-            self.lines.insert(self.top, vec![b; self.cols]);
+            self.lines.insert(self.top, Line::new(self.cols, b));
+        }
+        // the region's last line went on in a line that scrolled out
+        self.lines[self.bottom].wrapped = false;
+    }
+
+    /// Line `y` of the screen no longer goes on from the line above it (it was erased from its
+    /// start, or lines were inserted or deleted there): that line is no longer wrapped. Above the
+    /// main screen's top line is the history's last line; above the alt screen's, nothing.
+    fn unwrap_above(&mut self, y: usize) {
+        if y > 0 {
+            self.lines[y - 1].wrapped = false;
+        } else if self.alt_saved.is_none() {
+            if let Some(l) = self.scrollback.back_mut() {
+                l.wrapped = false;
+            }
+        }
+    }
+
+    /// The deferred wrap at the last column: the cursor goes to the start of the next line,
+    /// which the line it leaves goes on in (unless the cursor is below the scroll region, at
+    /// the screen's last line, where it stays on the same line).
+    fn wrap_line(&mut self) {
+        if self.cy == self.bottom || self.cy + 1 < self.rows {
+            self.lines[self.cy].wrapped = true;
+        }
+        self.cx = 0;
+        self.line_feed();
+    }
+
+    /// A zero-width char: a combining mark (`e` + U+0301), a joiner or a variation selector. It
+    /// goes with the char before the cursor (the one just written while a wrap is pending),
+    /// drawn and copied with it; with none before it on the line, it is dropped.
+    fn combine(&mut self, ch: char) {
+        let mut x = if self.wrap_pending {
+            self.cx
+        } else if self.cx > 0 {
+            self.cx - 1
+        } else {
+            return;
+        };
+        let line = &self.lines[self.cy];
+        if line[x].ch == '\0' && x > 0 {
+            x -= 1;
+        }
+        let mut seq = self.mark(&line[x]).to_string();
+        if seq.chars().count() >= MAX_MARKS {
+            return;
+        }
+        seq.push(ch);
+        let id = match self.marks.iter().position(|m| **m == *seq) {
+            Some(i) => i,
+            None if self.marks.len() < MAX_MARK_TABLE => {
+                self.marks.push(seq.into_boxed_str());
+                self.marks.len() - 1
+            }
+            None => return,
+        };
+        self.lines[self.cy][x].mark = id as u16 + 1;
+    }
+
+    /// The combining marks drawn on cell `c` ("" for none).
+    pub fn mark(&self, c: &Cell) -> &str {
+        match c.mark {
+            0 => "",
+            m => self.marks.get(m as usize - 1).map_or("", |s| s),
         }
     }
 
@@ -691,30 +831,36 @@ impl Screen {
     fn put(&mut self, ch: char) {
         let w = width(ch) as usize;
         if w == 0 {
+            self.combine(ch);
             return;
         }
         let ch = if self.g0_graphics && ('`'..='~').contains(&ch) { DEC_GRAPHICS[ch as usize - 0x60] } else { ch };
         if self.wrap_pending {
             self.wrap_pending = false;
             if self.autowrap {
-                self.cx = 0;
-                self.line_feed();
+                self.wrap_line();
             }
         }
         // a wide char that does not fit in the last column goes to the next line
         if w == 2 && self.cx + 1 >= self.cols {
             if self.autowrap {
-                self.cx = 0;
-                self.line_feed();
+                // the last cell is left empty, a '\0' like a wide char's spacer, so the wrapped
+                // line copies without a space there (xterm.js leaves a null cell)
+                let (x, pad) = (self.cx, Cell { ch: '\0', ..self.blank() });
+                if self.lines[self.cy][x].ch != '\0' {
+                    self.lines[self.cy][x] = pad;
+                }
+                self.wrap_line();
             } else {
                 self.cx = self.cols - 2;
             }
         }
-        let cell = Cell { ch, fg: self.pen.fg, bg: self.pen.bg, flags: self.pen.flags };
+        let cell = Cell { ch, fg: self.pen.fg, bg: self.pen.bg, flags: self.pen.flags, mark: 0 };
         let (cx, line) = (self.cx, &mut self.lines[self.cy]);
         // overwriting half of a wide char blanks its other half
         if line[cx].ch == '\0' && cx > 0 && width(line[cx - 1].ch) == 2 {
             line[cx - 1].ch = ' ';
+            line[cx - 1].mark = 0;
         }
         if line.get(cx + w).is_some_and(|c| c.ch == '\0') {
             line[cx + w].ch = ' ';
@@ -841,9 +987,12 @@ impl Screen {
                     'c' => {
                         let (c, r) = (self.cols, self.rows);
                         let sb = std::mem::take(&mut self.scrollback);
+                        let marks = std::mem::take(&mut self.marks);
                         let (scrolled, trimmed) = (self.scrolled_total, self.trimmed);
                         *self = Screen::new(c, r);
                         self.scrollback = sb;
+                        // the history's cells still point into it
+                        self.marks = marks;
                         // counters only grow: the UI diffs them
                         (self.scrolled_total, self.trimmed) = (scrolled, trimmed);
                     }
@@ -987,26 +1136,33 @@ impl Screen {
             }
             'J' => {
                 let b = self.blank();
+                // erased lines no longer go on in the next one, nor from the one above
                 match ps.first().copied().unwrap_or(0) {
                     0 => {
+                        if self.cx == 0 {
+                            self.unwrap_above(self.cy);
+                        }
                         for c in self.cx..self.cols {
                             self.lines[self.cy][c] = b;
                         }
+                        self.lines[self.cy].wrapped = false;
                         for r in self.cy + 1..self.rows {
-                            self.lines[r] = vec![b; self.cols];
+                            self.lines[r] = Line::new(self.cols, b);
                         }
                     }
                     1 => {
+                        self.unwrap_above(0);
                         for r in 0..self.cy {
-                            self.lines[r] = vec![b; self.cols];
+                            self.lines[r] = Line::new(self.cols, b);
                         }
                         for c in 0..=self.cx.min(self.cols - 1) {
                             self.lines[self.cy][c] = b;
                         }
                     }
                     2 => {
+                        self.unwrap_above(0);
                         for r in 0..self.rows {
-                            self.lines[r] = vec![b; self.cols];
+                            self.lines[r] = Line::new(self.cols, b);
                         }
                     }
                     3 => {
@@ -1025,6 +1181,11 @@ impl Screen {
                     1 => (0, self.cx + 1),
                     _ => (0, self.cols),
                 };
+                // like xterm.js, a line erased from its start to its end (a shell redrawing its
+                // prompt) no longer goes on from the line above
+                if s == 0 && e >= self.cols {
+                    self.unwrap_above(self.cy);
+                }
                 for c in s..e.min(self.cols) {
                     self.lines[self.cy][c] = b;
                 }
@@ -1061,21 +1222,29 @@ impl Screen {
                 if self.cy >= self.top && self.cy <= self.bottom {
                     let n = p(0, 1).min(self.bottom - self.cy + 1);
                     self.cx = 0;
+                    self.unwrap_above(self.cy);
                     for _ in 0..n {
                         self.lines.remove(self.bottom);
                         let b = self.blank();
-                        self.lines.insert(self.cy, vec![b; self.cols]);
+                        self.lines.insert(self.cy, Line::new(self.cols, b));
                     }
+                    // the region's last line went on in a line pushed out of it
+                    self.lines[self.bottom].wrapped = false;
                 }
             }
             'M' => {
                 if self.cy >= self.top && self.cy <= self.bottom {
                     let n = p(0, 1).min(self.bottom - self.cy + 1);
                     self.cx = 0;
+                    self.unwrap_above(self.cy);
                     for _ in 0..n {
                         self.lines.remove(self.cy);
                         let b = self.blank();
-                        self.lines.insert(self.bottom, vec![b; self.cols]);
+                        self.lines.insert(self.bottom, Line::new(self.cols, b));
+                    }
+                    // the line now above the blank lines went on in a line that moved up
+                    if self.bottom >= n {
+                        self.lines[self.bottom - n].wrapped = false;
                     }
                 }
             }
@@ -1127,7 +1296,7 @@ impl Screen {
 
     fn set_alt(&mut self, on: bool) {
         if on && self.alt_saved.is_none() {
-            let main = std::mem::replace(&mut self.lines, vec![vec![Cell::default(); self.cols]; self.rows]);
+            let main = std::mem::replace(&mut self.lines, vec![Line::new(self.cols, Cell::default()); self.rows]);
             self.alt_saved = Some((main, (self.cx, self.cy)));
         } else if !on {
             if let Some((main, (x, y))) = self.alt_saved.take() {
@@ -1211,11 +1380,46 @@ impl Screen {
     }
 
     pub fn line_text(&self, i: usize, from: usize, to: usize) -> String {
-        match self.line(i) {
-            // '\0' is the second cell of a wide char
-            Some(l) => l[from.min(l.len())..to.min(l.len())].iter().map(|c| c.ch).filter(|&c| c != '\0').collect::<String>(),
-            None => String::new(),
+        let mut s = String::new();
+        if let Some(l) = self.line(i) {
+            for c in &l[from.min(l.len())..to.min(l.len())] {
+                // '\0' is the second cell of a wide char
+                if c.ch != '\0' {
+                    s.push(c.ch);
+                }
+                s.push_str(self.mark(c));
+            }
         }
+        s
+    }
+
+    /// Whether line `i` goes on in line `i + 1` (the terminal wrapped it there). The history's
+    /// last line never goes on in the alt screen's top line.
+    pub fn wraps(&self, i: usize) -> bool {
+        self.line(i).is_some_and(|l| l.wrapped) && i + 1 < self.total_lines() && !(self.in_alt_screen() && i + 1 == self.scrollback.len())
+    }
+
+    /// The text from absolute (line, col) `s` to `e`: lines end with CRLF and lose their
+    /// trailing blanks, except a wrapped line, which the next one continues as it is (a long
+    /// URL or path the terminal wrapped copies as one line, like VS Code).
+    pub fn text(&self, s: (usize, usize), e: (usize, usize)) -> String {
+        let mut out = String::new();
+        for line in s.0..=e.0 {
+            let from = if line == s.0 { s.1 } else { 0 };
+            let wrapped = line < e.0 && self.wraps(line);
+            // a wrapped history line is as wide as the screen it wrapped on
+            let to = if line == e.0 { e.1 } else if wrapped { usize::MAX } else { self.cols };
+            let t = self.line_text(line, from, to);
+            if wrapped {
+                out.push_str(&t);
+            } else {
+                out.push_str(t.trim_end());
+                if line < e.0 {
+                    out.push_str("\r\n");
+                }
+            }
+        }
+        out
     }
 }
 
@@ -1604,6 +1808,101 @@ mod tests {
         let sane = format!("\x1b[{}31mY", "0;".repeat(40));
         s.feed(sane.as_bytes());
         assert_eq!(s.lines[0][1].fg, Color::Idx(1));
+    }
+
+    /// The combining marks fit in the cell's padding: the history costs no more per cell.
+    #[test]
+    fn cell_stays_16_bytes() {
+        assert_eq!(std::mem::size_of::<Cell>(), 16);
+    }
+
+    #[test]
+    fn char_widths() {
+        let zero = ['\u{301}', '\u{94D}', '\u{941}', '\u{E31}', '\u{E48}', '\u{5B4}', '\u{64E}', '\u{670}', '\u{1AB0}', '\u{1DC4}', '\u{20D7}', '\u{FE21}', '\u{200D}', '\u{FE0F}', '\u{3099}'];
+        for c in zero {
+            assert_eq!(width(c), 0, "{:X}", c as u32);
+        }
+        let wide = ['\u{1F7E0}', '\u{1F7EB}', '\u{1F004}', '\u{1F0CF}', '\u{1F18E}', '\u{1F195}', '\u{1F201}', '\u{1F250}', '\u{4E2D}', '\u{AC00}', '\u{FF21}', '\u{3000}', '\u{1F600}', '\u{1F9E0}', '\u{1FAE0}', '\u{20BB7}'];
+        for c in wide {
+            assert_eq!(width(c), 2, "{:X}", c as u32);
+        }
+        // spacing marks, Yijing hexagrams and text-presentation emoji take one cell
+        for c in ['a', '\u{E9}', '\u{93E}', '\u{4DC0}', '\u{1F321}', '\u{1F5A5}', '\u{2500}', '\u{1F1E6}'] {
+            assert_eq!(width(c), 1, "{:X}", c as u32);
+        }
+    }
+
+    #[test]
+    fn combining_marks_kept_with_their_char() {
+        let mut s = Screen::new(6, 2);
+        s.feed("e\u{301}x\u{4E2D}\u{302}\u{303}".as_bytes());
+        assert_eq!((s.lines[0][1].ch, s.cx), ('x', 4));
+        assert_eq!(s.line_text(0, 0, 6).trim_end(), "e\u{301}x\u{4E2D}\u{302}\u{303}");
+        // at the last column, with a wrap pending, a mark goes with the char just written
+        let mut s = Screen::new(3, 2);
+        s.feed("abc\u{308}d".as_bytes());
+        assert_eq!(s.line_text(0, 0, 3), "abc\u{308}");
+        // overwriting the char drops its marks; a mark at the start of a line is dropped
+        s.feed("\x1b[1;3HZ\r\n\u{301}q".as_bytes());
+        assert_eq!((s.line_text(0, 0, 3), s.line_text(1, 0, 3).trim_end().to_string()), ("abZ".into(), "q".into()));
+        // a sequence is stored once
+        s.feed("\x1b[2;1Ha\u{308}b\u{308}".as_bytes());
+        assert_eq!(s.marks.len(), 1);
+        assert_eq!(s.text((1, 0), (1, 3)), "a\u{308}b\u{308}");
+    }
+
+    #[test]
+    fn wrapped_lines_copy_as_one() {
+        let mut s = Screen::new(5, 3);
+        s.feed(b"abcd efghi\r\nxy");
+        // the line that ends at the last column before CRLF isn't wrapped
+        assert!(s.lines[0].wrapped && !s.lines[1].wrapped && !s.lines[2].wrapped);
+        assert_eq!(s.text((0, 0), (2, 2)), "abcd efghi\r\nxy");
+        assert_eq!(s.text((0, 2), (1, 3)), "cd efg");
+        // the history keeps the flag, and the wrapped line's blank tail
+        s.feed(b"\r\n\r\n");
+        assert_eq!((s.scrollback.len(), s.scrollback[0].len()), (2, 5));
+        assert_eq!(s.text((0, 0), (1, 5)), "abcd efghi");
+        // a wide char that doesn't fit leaves no space at the wrap
+        let mut s = Screen::new(3, 2);
+        s.feed("ab\u{4E2D}".as_bytes());
+        assert_eq!(s.text((0, 0), (1, 2)), "ab\u{4E2D}");
+    }
+
+    #[test]
+    fn wrap_flag_cleared() {
+        // the next line erased from its start
+        let mut s = Screen::new(5, 3);
+        s.feed(b"abcdefg\x1b[2K");
+        assert!(!s.lines[0].wrapped);
+        let mut s = Screen::new(5, 3);
+        s.feed(b"abcdefg\r\x1b[K");
+        assert!(!s.lines[0].wrapped);
+        // but not erased only from the cursor on
+        let mut s = Screen::new(5, 3);
+        s.feed(b"abcdefg\x1b[D\x1b[K");
+        assert!(s.lines[0].wrapped);
+        // a line inserted after it
+        s.feed(b"\x1b[L");
+        assert!(!s.lines[0].wrapped);
+        // a width change; a height change keeps it
+        let mut s = Screen::new(5, 3);
+        s.feed(b"abcdefg");
+        s.resize(5, 4);
+        assert!(s.lines[0].wrapped);
+        s.resize(8, 4);
+        assert!(!s.lines[0].wrapped);
+        // the history's last line doesn't go on in the alt screen
+        let mut s = Screen::new(3, 2);
+        s.feed(b"abcdefgh");
+        assert!(s.scrollback[0].wrapped && s.wraps(0) && s.wraps(1));
+        s.feed(b"\x1b[?1049h");
+        assert!(!s.wraps(0));
+        s.feed(b"\x1b[?1049l");
+        assert!(s.wraps(0));
+        // a whole-screen erase cuts it off the history
+        s.feed(b"\x1b[2J");
+        assert!(!s.wraps(0));
     }
 }
 
