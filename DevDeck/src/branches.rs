@@ -16,6 +16,38 @@ pub enum BRow {
     Ref(usize),
 }
 
+/// The full ref name of a branch, remote branch or tag.
+pub fn full_ref(kind: RefKind, name: &str) -> String {
+    match kind {
+        RefKind::Head => format!("refs/heads/{name}"),
+        RefKind::Remote => format!("refs/remotes/{name}"),
+        RefKind::Tag => format!("refs/tags/{name}"),
+    }
+}
+
+/// The name to give git for a ref (merge, rebase): its short name, which git also writes into
+/// the merge message ("Merge branch 'x'"), or its full name when a ref of another kind has the
+/// same short name, which git would pick instead (a tag over a branch, a local branch named
+/// like `origin/x` over the remote branch).
+pub fn ref_arg(refs: &[RefInfo], kind: RefKind, name: &str) -> String {
+    if refs.iter().any(|r| r.kind != kind && r.name == name) {
+        full_ref(kind, name)
+    } else {
+        name.to_string()
+    }
+}
+
+/// `ref_arg` of a picker item's data ("H:name", "R:remote/name", "T:tag").
+pub fn ref_arg_of(refs: &[RefInfo], data: &str) -> String {
+    let name = data.get(2..).unwrap_or("");
+    match data.get(..2) {
+        Some("H:") => ref_arg(refs, RefKind::Head, name),
+        Some("R:") => ref_arg(refs, RefKind::Remote, name),
+        Some("T:") => ref_arg(refs, RefKind::Tag, name),
+        _ => name.to_string(),
+    }
+}
+
 /// Splits a remote ref name ("origin/feature/x") into (remote, branch), preferring the longest
 /// configured remote name that matches.
 pub fn split_remote(remotes: &[String], name: &str) -> (String, String) {
@@ -310,7 +342,7 @@ impl App {
         match &rf.upstream {
             Some(up) => {
                 let (remote, b) = split_remote(&remotes, up);
-                self.git_op("Pushing", vec!["push".into(), remote, format!("{}:{b}", rf.name)]);
+                self.git_op("Pushing", vec!["push".into(), remote, format!("refs/heads/{}:refs/heads/{b}", rf.name)]);
             }
             None => self.publish_branch(rf.name),
         }
@@ -318,7 +350,7 @@ impl App {
 
     pub fn publish_branch(&mut self, name: String) {
         let remotes = self.remotes();
-        let go = move |app: &mut App, remote: String| app.git_op("Publishing", vec!["push".into(), "-u".into(), remote, name.clone()]);
+        let go = move |app: &mut App, remote: String| app.git_op("Publishing", vec!["push".into(), "-u".into(), remote, format!("refs/heads/{name}:refs/heads/{name}")]);
         if remotes.len() == 1 {
             go(self, remotes[0].clone());
         } else {
@@ -432,7 +464,7 @@ impl App {
         let n = fulls.len();
         let msg = format!("Are you sure you want to delete {n} remote branch{}?", plural(n));
         self.confirm(&msg, &format!("{}\nThey will be deleted on the remote.", name_list(&fulls, 15)), &["Delete Remote Branches"], move |app, _| {
-            let cmds = by_remote.into_iter().map(|(r, bs)| [vec!["push".to_string(), r, "--delete".into()], bs].concat()).collect();
+            let cmds = by_remote.into_iter().map(|(r, bs)| [vec!["push".to_string(), r, "--delete".into()], bs.into_iter().map(|b| format!("refs/heads/{b}")).collect()].concat()).collect();
             app.git_ops("Delete Remote Branches", cmds);
         });
     }
@@ -468,7 +500,7 @@ impl App {
         for rf in &refs {
             let Some(up) = &rf.upstream else { continue };
             let (r, b) = split_remote(&remotes, up);
-            let spec = format!("{}:{b}", rf.name);
+            let spec = format!("refs/heads/{}:refs/heads/{b}", rf.name);
             match by_remote.iter_mut().find(|x| x.0 == r) {
                 Some(x) => x.1.push(spec),
                 None => by_remote.push((r, vec![spec])),
@@ -505,7 +537,7 @@ impl App {
     pub fn delete_remote_branch(&mut self, full: String) {
         let (remote, b) = split_remote(&self.remotes(), &full);
         self.confirm(&format!("Are you sure you want to delete the remote branch '{full}'?"), &format!("The branch '{b}' will be deleted on the remote '{remote}'."), &["Delete Remote Branch"], move |app, _| {
-            app.git_op("Delete Remote Branch", vec!["push".into(), remote.clone(), "--delete".into(), b.clone()]);
+            app.git_op("Delete Remote Branch", vec!["push".into(), remote.clone(), "--delete".into(), format!("refs/heads/{b}")]);
         });
     }
 
@@ -547,7 +579,8 @@ impl App {
         let names: Vec<String> = sel.iter().map(|r| r.name.clone()).collect();
         // merge them all into the current branch (an octopus merge)
         let target = cur.clone().unwrap_or_else(|| "HEAD".into());
-        let nn = names.clone();
+        let refs = self.repo.as_ref().map(|r| r.refs.clone()).unwrap_or_default();
+        let nn: Vec<String> = sel.iter().map(|r| ref_arg(&refs, r.kind, &r.name)).collect();
         v.push(m.it_if(&format!("Merge {} into '{target}'", sel.len()), !has_cur, move |a| a.git_op("Merge", [vec!["merge".to_string()], nn].concat())));
         if !heads.is_empty() {
             let k = heads.len();
@@ -644,10 +677,10 @@ impl App {
                 v.push(m.it("Create Tag...", move |a| a.create_tag(Some(nn))));
                 v.push(MenuItem::Sep);
                 let target = cur.clone().unwrap_or_else(|| "HEAD".into());
-                let nn = n();
+                let nn = ref_arg(self.repo.as_ref().map(|r| r.refs.as_slice()).unwrap_or(&[]), rf.kind, &rf.name);
                 v.push(m.it_if(&format!("Merge into '{target}'"), !is_cur, move |a| a.git_op("Merge", vec!["merge".into(), nn])));
                 if rf.kind != RefKind::Tag {
-                    let nn = n();
+                    let nn = ref_arg(self.repo.as_ref().map(|r| r.refs.as_slice()).unwrap_or(&[]), rf.kind, &rf.name);
                     v.push(m.it_if(&format!("Rebase '{target}' onto '{}'", rf.name), !is_cur && cur.is_some(), move |a| a.git_op("Rebase", vec!["rebase".into(), nn])));
                 }
                 match rf.kind {
@@ -736,6 +769,17 @@ mod tests {
         let collapsed: HashSet<String> = ["local".to_string(), "tags".to_string()].into();
         let rows = build_rows(&refs, &remotes, &collapsed);
         assert_eq!(rows.len(), 6);
+    }
+
+    #[test]
+    fn ref_args_are_short_unless_ambiguous() {
+        let refs = vec![r(RefKind::Head, "main"), r(RefKind::Tag, "main"), r(RefKind::Head, "feature"), r(RefKind::Head, "origin/x"), r(RefKind::Remote, "origin/x"), r(RefKind::Remote, "origin/y")];
+        assert_eq!(ref_arg(&refs, RefKind::Head, "feature"), "feature");
+        assert_eq!(ref_arg(&refs, RefKind::Head, "main"), "refs/heads/main");
+        assert_eq!(ref_arg(&refs, RefKind::Tag, "main"), "refs/tags/main");
+        assert_eq!(ref_arg(&refs, RefKind::Remote, "origin/x"), "refs/remotes/origin/x");
+        assert_eq!(ref_arg_of(&refs, "R:origin/y"), "origin/y");
+        assert_eq!(ref_arg_of(&refs, "T:main"), "refs/tags/main");
     }
 
     #[test]

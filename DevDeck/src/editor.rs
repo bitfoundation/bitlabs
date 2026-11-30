@@ -274,6 +274,11 @@ pub fn decode(bytes: &[u8]) -> Option<(String, Enc, bool)> {
         let ok = body.len() % 2 == 0 && char::decode_utf16(units.iter().copied()).all(|r| r.is_ok());
         (String::from_utf16_lossy(&units), ok)
     };
+    // UTF-32 (its BOM starts like UTF-16 LE's) is not decoded: shown as binary, so it is never
+    // edited and saved as UTF-16
+    if bytes.starts_with(&[0xFF, 0xFE, 0, 0]) || bytes.starts_with(&[0, 0, 0xFE, 0xFF]) {
+        return None;
+    }
     if bytes.starts_with(&[0xFF, 0xFE]) {
         let (s, ok) = utf16(false);
         return Some((s, Enc::Utf16Le, ok));
@@ -297,7 +302,12 @@ pub fn decode(bytes: &[u8]) -> Option<(String, Enc, bool)> {
 
 /// The bytes written when saving `lines`.
 pub fn encode(lines: &[String], enc: Enc, crlf: bool) -> Vec<u8> {
-    let text = lines.join(if crlf { "\r\n" } else { "\n" });
+    encode_text(&lines.join(if crlf { "\r\n" } else { "\n" }), enc)
+}
+
+/// The bytes of `text` (line breaks included) in encoding `enc`.
+pub fn encode_text(text: &str, enc: Enc) -> Vec<u8> {
+    let text = text.to_string();
     match enc {
         Enc::Utf8 => text.into_bytes(),
         Enc::Utf8Bom => {
@@ -554,6 +564,7 @@ impl FileView {
         self.ed.anchor = (0, 0);
         self.ed.cur = (last, char_len(&self.lines[last]));
         self.ed.seal = true;
+        self.ed.want_vcol = None;
     }
 
     /// Backspace (`word`: Ctrl+Backspace).
@@ -631,7 +642,9 @@ impl FileView {
             } else {
                 // spaces up to the next indentation stop
                 let n = self.ed.indent.len();
-                let v = vcol(&self.lines[self.ed.cur.0], self.ed.cur.1);
+                // from where the text goes: the start of a (part of a line) selection
+                let at = sel.map(|s| s.0).unwrap_or(self.ed.cur);
+                let v = vcol(&self.lines[at.0], at.1);
                 " ".repeat(n - v % n)
             };
             self.insert(&unit, EditKind::Other);
@@ -913,6 +926,7 @@ impl App {
     pub fn editor_key(&mut self, vk: u16, ctrl: bool, shift: bool) -> bool {
         let page = (rh(&self.l.main_body) / self.line_h()).max(2) as usize - 1;
         let cols = self.wrap_cols().filter(|_| self.wrap_map().is_some());
+        let hwnd = self.hwnd;
         let Some(f) = self.fv() else { return false };
         let cur = f.ed.cur;
         let last = f.lines.len() - 1;
@@ -1021,15 +1035,19 @@ impl App {
             (0x59, true) | (0x5A, true) => edited = f.redo(),
             (0x43, true) | (0x2D, true) if !shift => {
                 let (t, whole) = (f.copy_text(), f.sel().is_none());
-                win::set_clipboard(self.hwnd, &t);
-                set_line_clip(whole);
+                if win::try_set_clipboard(hwnd, &t) {
+                    set_line_clip(whole);
+                }
                 return true;
             }
             (0x58, true) | (0x2E, false) if vk == 0x58 || shift => {
+                // the text is only taken away once it is on the clipboard
                 let (t, whole) = (f.copy_text(), f.sel().is_none());
-                f.cut();
-                win::set_clipboard(self.hwnd, &t);
+                if !win::try_set_clipboard(hwnd, &t) {
+                    return true;
+                }
                 set_line_clip(whole);
+                f.cut();
                 edited = true;
             }
             (0x56, true) if !shift => return self.editor_paste(),
@@ -1207,10 +1225,30 @@ impl App {
 
     /// Discards the active file's changes and reloads it from disk.
     pub fn revert_file(&mut self) {
+        let Some(root) = self.folder() else { return };
         let Some(f) = self.fv() else { return };
-        f.mark_clean();
-        f.mtime = None;
-        self.reload_text_view_if_changed();
+        if f.change.is_some() {
+            return;
+        }
+        // read now, not on a thread: typing before a background reload arrived would drop it
+        // and leave the edits looking saved
+        let mut view = crate::explorer::load_text(&root, &f.path);
+        if let MainView::File(new) = &mut view {
+            if new.ed.editable && !new.lines.is_empty() {
+                // the caret stays where it was
+                let clamp = |p: Pos| {
+                    let l = p.0.min(new.lines.len() - 1);
+                    (l, p.1.min(char_len(&new.lines[l])))
+                };
+                new.ed.cur = clamp(f.ed.cur);
+                new.ed.anchor = clamp(f.ed.anchor);
+            }
+        }
+        // a load of this tab still running is older than this
+        self.view_gen += 1;
+        self.mark_tab_gen(self.view_gen);
+        self.view = view;
+        self.reveal_caret();
         self.invalidate();
     }
 

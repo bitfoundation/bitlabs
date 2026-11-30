@@ -510,6 +510,9 @@ cmds! {
     PushTags => "Git: Push Tags", "";
     Sync => "Git: Sync", "";
     Publish => "Git: Publish Branch...", "";
+    AskBeforePublish => "Git: Ask Before Publishing Branches Again", "";
+    AskBeforeSync => "Git: Ask Before Syncing Again", "";
+    AskBeforeSmartCommit => "Git: Ask About Smart Commit Again", "";
     AddRemote => "Git: Add Remote...", "";
     RemoveRemote => "Git: Remove Remote", "";
     Stash => "Git: Stash", "";
@@ -739,7 +742,8 @@ fn push_target(s: &Status) -> Vec<String> {
             if remote.is_empty() {
                 vec![]
             } else {
-                vec![remote, format!("{b}:{ub}")]
+                // full names: a tag with the branch's name makes a short one ambiguous
+                vec![remote, format!("refs/heads/{b}:refs/heads/{ub}")]
             }
         }
         _ => vec![],
@@ -900,6 +904,8 @@ impl App {
         if self.toasts.len() > 3 {
             self.toasts.remove(0);
         }
+        // the toasts moved: the hovered one is found again at the next paint
+        self.hover_stale = true;
         unsafe {
             SetTimer(self.hwnd, TIMER_TOAST, 500, None);
         }
@@ -936,6 +942,7 @@ impl App {
             }
         }
         if n != self.toasts.len() {
+            self.hover_stale = true;
             self.invalidate();
         }
     }
@@ -960,28 +967,12 @@ impl App {
             });
             return;
         }
-        let Some(root) = git::toplevel(folder) else {
-            let f = folder.display().to_string();
-            self.repo = None;
-            self.watcher.clear();
-            self.tabs.clear();
-            self.tab_active = 0;
-            self.prune_editor_terms();
-            self.sync_term_focus();
-            self.view = MainView::Message("Not a Git repository".into(), format!("The folder '{f}' doesn't have a git repository. Use 'Git: Initialize Repository' to create one."));
-            self.st.add_recent(&f);
-            self.st.save();
-            self.pending_init = Some(folder.to_path_buf());
-            // the folder still opens, like VS Code: the Explorer, editor and terminal work on
-            // it and Source Control offers to initialize a repository
-            self.ex = crate::explorer::Explorer::default();
-            self.watcher = Watcher::start(folder, self.hwnd, WM_FS, false).into_iter().collect();
-            self.st.side_view = 1;
-            self.st.sidebar_visible = true;
-            self.rebuild_explorer();
-            self.update_title();
-            self.invalidate();
-            return;
+        let root = match git::toplevel_or_err(folder) {
+            Ok(root) => root,
+            Err(why) => {
+                self.open_non_repo(folder, &why);
+                return;
+            }
         };
         self.pending_init = None;
         let name = root.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string());
@@ -991,16 +982,83 @@ impl App {
         self.watcher = Watcher::start(&root, self.hwnd, WM_FS, false).into_iter().collect();
         // `.git` is a file pointing elsewhere: index, HEAD and refs change there
         if let Some(d) = std::fs::read_to_string(root.join(".git")).ok().and_then(|t| t.trim().strip_prefix("gitdir:").map(|d| root.join(d.trim()))) {
-            if !d.starts_with(&root) {
+            // resolved: a submodule's `gitdir: ../.git/modules/sub` starts with the root as
+            // written, though it is outside it
+            let real = |p: &Path| std::fs::canonicalize(p).map(crate::cli::simplify).unwrap_or_else(|_| p.to_path_buf());
+            let (d, top) = (real(&d), real(&root));
+            if !d.starts_with(&top) {
                 self.watcher.extend(Watcher::start(&d, self.hwnd, WM_FS, true));
+            }
+            // a linked worktree keeps its branches, tags and remote refs in the main
+            // repository's git folder (`commondir`)
+            if let Some(c) = std::fs::read_to_string(d.join("commondir")).ok().map(|c| real(&d.join(c.trim()))) {
+                if c != d && !c.starts_with(&top) {
+                    self.watcher.extend(Watcher::start(&c, self.hwnd, WM_FS, true));
+                }
             }
         }
         self.repo = Some(Repo { root, name, status: Status::default(), refs: vec![], stashes: vec![], loaded: false });
+        self.reset_repo_state();
+        self.view = MainView::Empty;
+        self.refresh();
+        self.update_title();
+    }
+
+    /// Opens a folder that has no repository (`why`: git's message): like VS Code, the
+    /// Explorer, editor and terminal work on it and Source Control offers to initialize one.
+    /// A repository git refuses to use (owned by another user: "dubious ownership") or a
+    /// missing git say so instead, since initializing wouldn't help.
+    fn open_non_repo(&mut self, folder: &Path, why: &str) {
+        let f = folder.display().to_string();
+        self.repo = None;
+        self.watcher.clear();
+        // nothing of the previous repository may stay: its rows index into a status that is gone
+        self.reset_repo_state();
+        // the open folder (see `folder`)
+        self.pending_init = Some(folder.to_path_buf());
+        if why.contains("dubious ownership") {
+            // the repository git named (it may be a parent of the folder), quoted for a shell
+            let dir = why
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("git config --global --add safe.directory "))
+                .map(|d| d.trim().trim_matches('\'').to_string())
+                .unwrap_or_else(|| f.replace('\\', "/"));
+            let cmd = format!("git config --global --add safe.directory \"{dir}\"");
+            self.view = MainView::Message("Unsafe repository".into(), format!("Git doesn't use the repository in '{f}' because it is owned by another user. If you trust it, run this command, then open the folder again:\n\n{cmd}"));
+            self.push_toast(Toast {
+                kind: ToastKind::Warning,
+                message: "The repository is owned by another user, so git refuses to use it. To trust it, run:".into(),
+                expires: std::time::Instant::now(),
+                code: Some(cmd.clone()),
+                link: None,
+                actions: vec![ToastAction { label: "Copy Command".into(), act: ToastAct::Copy(cmd) }],
+                copied: None,
+            });
+        } else if why.starts_with("Unable to run git") {
+            self.view = MainView::Message("Git not found".into(), format!("{why}\n\nInstall Git for Windows (https://git-scm.com/download/win) and make sure git.exe is on PATH."));
+        } else {
+            self.view = MainView::Message("Not a Git repository".into(), format!("The folder '{f}' doesn't have a git repository. Use 'Git: Initialize Repository' to create one."));
+        }
+        self.st.add_recent(&f);
+        self.st.save();
+        self.ex = crate::explorer::Explorer::default();
+        self.watcher = Watcher::start(folder, self.hwnd, WM_FS, false).into_iter().collect();
+        self.st.side_view = 1;
+        self.st.sidebar_visible = true;
+        self.rebuild_explorer();
+        self.update_title();
+        self.invalidate();
+    }
+
+    /// Forgets everything that belonged to the previous repository (lists, selections, tabs,
+    /// the commit message) and makes the results of its background loads stale.
+    fn reset_repo_state(&mut self) {
         self.commits.clear();
         self.graph_rows.clear();
         self.log_key.clear();
         self.sel.clear();
-        self.crows.clear();
+        self.anchor_row = None;
+        self.focus_row = None;
         self.scroll = [0; 8];
         self.ex = crate::explorer::Explorer::default();
         self.brows.clear();
@@ -1008,21 +1066,19 @@ impl App {
         self.branch_multi.clear();
         self.branch_anchor = None;
         self.graph_sel = None;
-        self.view = MainView::Empty;
         self.tabs.clear();
         self.tab_active = 0;
         self.prune_editor_terms();
         self.sync_term_focus();
         win::set_text(self.commit_edit, "");
         self.merge_prefill = None;
+        self.rebuild_changes();
         // results of a status or log load still running for the previous repository are stale
         self.refresh_gen += 1;
         self.refreshing = false;
         self.refresh_pending = false;
         self.log_gen += 1;
         self.log_loading = false;
-        self.refresh();
-        self.update_title();
     }
 
     /// Opens a command line target (folder or file), like `code <path>`.
@@ -1192,21 +1248,16 @@ impl App {
                         self.scroll[Area::Main as usize] = 0;
                         self.hscroll = 0;
                     }
+                    // the selections are row numbers: they only mean the same lines in the very
+                    // same diff (a refresh that changed nothing). After staging lines, or in
+                    // compact mode, the rows hold other lines, which S / U / Revert would act on
+                    let same = matches!((&self.view, &view), (MainView::Diff(o), MainView::Diff(n)) if o.path == n.path && o.kind == n.kind && o.rows == n.rows && o.fd == n.fd);
                     let (prev_sel, prev_tsel) = if let MainView::Diff(d) = &self.view { (d.sel, d.tsel) } else { (None, None) };
                     self.view = view;
-                    if keep_scroll {
+                    if keep_scroll && same {
                         if let MainView::Diff(d) = &mut self.view {
-                            if let Some((a, b)) = prev_sel {
-                                if a < d.rows.len() && b < d.rows.len() {
-                                    d.sel = Some((a, b));
-                                }
-                            }
-                            // the same diff again (a refresh): a text selection stays
-                            if let Some(t) = prev_tsel {
-                                if t.anchor.0.max(t.cur.0) < d.rows.len() {
-                                    d.tsel = Some(t);
-                                }
-                            }
+                            d.sel = prev_sel;
+                            d.tsel = prev_tsel;
                         }
                     }
                     if let Some((l, c)) = goto {
@@ -1786,7 +1837,7 @@ impl App {
         }
         let conflicted: Vec<String> = files.iter().filter(|f| f.group == Group::Merge).map(|f| f.path.clone()).collect();
         let root = self.root().unwrap();
-        let still_marked: Vec<String> = conflicted.iter().filter(|p| std::fs::read_to_string(root.join(p)).map(|t| t.lines().any(|l| l.starts_with("<<<<<<<"))).unwrap_or(false)).cloned().collect();
+        let still_marked: Vec<String> = conflicted.iter().filter(|p| std::fs::read(root.join(p)).map(|t| t.split(|&b| b == b'\n').any(|l| l.starts_with(b"<<<<<<<"))).unwrap_or(false)).cloned().collect();
         let paths: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
         let run = move |app: &mut App| {
             app.op("Stage", move |root| {
@@ -1835,8 +1886,12 @@ impl App {
         if files.is_empty() {
             return;
         }
-        let untracked: Vec<String> = files.iter().filter(|f| f.kind == Kind::Untracked).map(|f| f.path.clone()).collect();
-        let tracked: Vec<String> = files.iter().filter(|f| f.kind != Kind::Untracked).map(|f| f.path.clone()).collect();
+        // an intent-to-add file (`git add -N`) has an empty blob in the index: checking it out
+        // would empty the file for good, so it's discarded like an untracked file
+        let ita: Vec<String> = files.iter().filter(|f| f.xy == ".A").map(|f| f.path.clone()).collect();
+        let new = |f: &FileChange| f.kind == Kind::Untracked || f.xy == ".A";
+        let untracked: Vec<String> = files.iter().filter(|f| new(f)).map(|f| f.path.clone()).collect();
+        let tracked: Vec<String> = files.iter().filter(|f| !new(f)).map(|f| f.path.clone()).collect();
         let (msg, btn) = if untracked.is_empty() {
             if tracked.len() == 1 {
                 (format!("Are you sure you want to discard changes in '{}'?", short_name(&tracked[0])), "Discard File".to_string())
@@ -1854,7 +1909,23 @@ impl App {
         };
         let detail = if untracked.is_empty() { "This is IRREVERSIBLE!" } else { "Untracked files are moved to the Recycle Bin. Tracked changes are IRREVERSIBLE!" };
         self.confirm(&msg, detail, &[&btn], move |app, _| {
-            app.op("Discard", move |root| discard_paths(root, &tracked, &untracked), None, None);
+            app.op(
+                "Discard",
+                move |root| {
+                    let r = discard_paths(root, &tracked, &untracked);
+                    // the intent-to-add files that went to the Recycle Bin leave the index too;
+                    // one that stayed (cancelled, in use) stays as it was
+                    let gone: Vec<String> = ita.iter().filter(|p| std::fs::symlink_metadata(root.join(p)).is_err()).cloned().collect();
+                    for chunk in path_chunks(&gone) {
+                        let mut a = vec!["--literal-pathspecs", "rm", "--cached", "-q", "--"];
+                        a.extend(chunk.iter().map(|s| s.as_str()));
+                        git::exec(root, &a)?;
+                    }
+                    r
+                },
+                None,
+                None,
+            );
         });
     }
 
@@ -1889,15 +1960,20 @@ impl App {
                 add.push('\n');
             }
             for x in paths {
-                // the path itself, not a pattern: app/[id]/x must not also ignore app/i/x
-                if x.starts_with(['#', '!']) {
-                    add.push('\\');
-                }
+                // the path itself, not a pattern: app/[id]/x must not also ignore app/i/x, and
+                // the leading slash ties it to its place (build.log at the top must not also
+                // ignore sub/build.log); it also keeps a leading # or ! from being special
+                add.push('/');
                 for ch in x.chars() {
                     if matches!(ch, '[' | '*' | '?' | '\\') {
                         add.push('\\');
                     }
                     add.push(ch);
+                }
+                // git drops trailing spaces unless escaped
+                if add.ends_with(' ') {
+                    add.pop();
+                    add.push_str("\\ ");
                 }
                 add.push('\n');
             }
@@ -1970,13 +2046,26 @@ impl App {
         let (fpath, change) = (f.path.clone(), f.change.clone());
         let Some(root) = self.root() else { return };
         let path = root.join(&fpath);
-        let Ok(text) = std::fs::read_to_string(&path) else { return };
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                self.error(format!("Unable to read file: {e}"));
+                return;
+            }
+        };
+        // a file that isn't UTF-8 (Latin-1, Windows-1252) is worked on byte for byte: each byte
+        // stands for one char, so every byte outside the conflict is written back unchanged
+        let (text, raw) = match String::from_utf8(bytes) {
+            Ok(t) => (t, false),
+            Err(e) => (e.into_bytes().iter().map(|&b| b as char).collect::<String>(), true),
+        };
         let acc = match which {
             0 => diff::Accept::Current,
             1 => diff::Accept::Incoming,
             _ => diff::Accept::Both,
         };
         let out = diff::resolve_conflict(&text, line, acc);
+        let out: Vec<u8> = if raw { out.chars().map(|c| c as u8).collect() } else { out.into_bytes() };
         if let Err(e) = std::fs::write(&path, out) {
             self.error(format!("Unable to write file: {e}"));
         }
@@ -2282,7 +2371,7 @@ impl App {
     pub fn merge_picker(&mut self) {
         let items = self.ref_items(true, true, true, true);
         self.pick("Select a branch or tag to merge from", items, |app, it| {
-            let n = it.data[2..].to_string();
+            let n = crate::branches::ref_arg_of(app.repo.as_ref().map(|r| r.refs.as_slice()).unwrap_or(&[]), &it.data);
             app.git_op("Merge", vec!["merge".into(), n]);
         });
     }
@@ -2291,7 +2380,7 @@ impl App {
         let items = self.ref_items(true, true, false, true);
         let cur = self.status().and_then(|s| s.branch.clone()).unwrap_or_default();
         self.pick(&format!("Select a branch to rebase '{cur}' onto"), items, |app, it| {
-            let n = it.data[2..].to_string();
+            let n = crate::branches::ref_arg_of(app.repo.as_ref().map(|r| r.refs.as_slice()).unwrap_or(&[]), &it.data);
             app.git_op("Rebase", vec!["rebase".into(), n]);
         });
     }
@@ -2336,11 +2425,7 @@ impl App {
             self.warn("The current branch has no upstream branch. Publish it first.");
             return;
         }
-        let mut a = vec!["pull".to_string(), "--tags".to_string()];
-        if rebase {
-            a.push("--rebase".into());
-        }
-        self.git_op("Pulling", a);
+        self.op("Pulling", move |root| pull_with_tags(root, rebase), None, None);
     }
 
     pub fn push(&mut self, force: bool) {
@@ -2354,7 +2439,18 @@ impl App {
             return;
         };
         if s.upstream.is_none() {
-            self.confirm(&format!("The branch \"{branch}\" has no remote branch. Would you like to publish this branch?"), "", &["OK"], |app, _| app.publish());
+            if !self.st.confirm_publish {
+                self.publish();
+                return;
+            }
+            // "Always": publishes from now on without asking
+            self.confirm(&format!("The branch \"{branch}\" has no remote branch. Would you like to publish this branch?"), "", &["OK", "Always"], |app, i| {
+                if i == 1 {
+                    app.st.confirm_publish = false;
+                    app.st.save();
+                }
+                app.publish();
+            });
             return;
         }
         let target = push_target(&s);
@@ -2378,7 +2474,7 @@ impl App {
             return;
         }
         let go = move |app: &mut App, remote: String| {
-            app.git_op("Publishing", vec!["push".into(), "-u".into(), remote, branch.clone()]);
+            app.git_op("Publishing", vec!["push".into(), "-u".into(), remote, format!("refs/heads/{branch}:refs/heads/{branch}")]);
         };
         if s.remotes.len() == 1 {
             go(self, s.remotes[0].clone());
@@ -2398,7 +2494,7 @@ impl App {
         let run = move |app: &mut App| {
             let target = target.clone();
             app.op("Syncing", move |root| {
-                git::exec(root, &["pull", "--tags"])?;
+                pull_with_tags(root, false)?;
                 let mut a = vec!["push"];
                 a.extend(target.iter().map(|x| x.as_str()));
                 git::exec(root, &a)
@@ -2687,7 +2783,7 @@ impl App {
     }
 
     pub fn exec(&mut self, c: Cmd) {
-        let needs_repo = !matches!(c, Cmd::Palette | Cmd::OpenFolder | Cmd::OpenRecent | Cmd::NewWindow | Cmd::Clone | Cmd::Init | Cmd::ToggleOutput | Cmd::CloseEditor | Cmd::CloseOtherEditors | Cmd::CloseAllEditors | Cmd::KeepEditor | Cmd::PinEditor | Cmd::UnpinEditor | Cmd::NextEditor | Cmd::PrevEditor | Cmd::TogglePanelMax | Cmd::PanelRestore | Cmd::PanelFullWidth | Cmd::PanelFullHeight | Cmd::PanelFullScreen | Cmd::ToggleGraphSection | Cmd::ToggleBranchesSection | Cmd::ToggleTheme | Cmd::ToggleSidebar | Cmd::ShowExplorer | Cmd::ShowScm | Cmd::ToggleSidebarPos | Cmd::ToggleTreeView | Cmd::About | Cmd::ClearOutput | Cmd::ToggleInline | Cmd::ToggleCompact | Cmd::NextChange | Cmd::PrevChange | Cmd::ConfigureUser | Cmd::ToggleTerminal | Cmd::NewTerminal | Cmd::NewTerminalEditor | Cmd::ToggleEditorTerminal | Cmd::MoveTerminalToEditor | Cmd::MoveTerminalToPanel | Cmd::KillTerminal | Cmd::FocusNextTerminal | Cmd::FocusPrevTerminal | Cmd::RenameTerminal | Cmd::SelectShell | Cmd::ClearTerminal | Cmd::Find | Cmd::Replace | Cmd::FindNext | Cmd::FindPrev | Cmd::FindNextSel | Cmd::FindPrevSel | Cmd::ReplaceAll | Cmd::ToggleWordWrap);
+        let needs_repo = !matches!(c, Cmd::Palette | Cmd::OpenFolder | Cmd::OpenRecent | Cmd::NewWindow | Cmd::Clone | Cmd::Init | Cmd::ToggleOutput | Cmd::CloseEditor | Cmd::CloseOtherEditors | Cmd::CloseAllEditors | Cmd::KeepEditor | Cmd::PinEditor | Cmd::UnpinEditor | Cmd::NextEditor | Cmd::PrevEditor | Cmd::TogglePanelMax | Cmd::PanelRestore | Cmd::PanelFullWidth | Cmd::PanelFullHeight | Cmd::PanelFullScreen | Cmd::ToggleGraphSection | Cmd::ToggleBranchesSection | Cmd::ToggleTheme | Cmd::ToggleSidebar | Cmd::ShowExplorer | Cmd::ShowScm | Cmd::ToggleSidebarPos | Cmd::ToggleTreeView | Cmd::About | Cmd::ClearOutput | Cmd::ToggleInline | Cmd::ToggleCompact | Cmd::NextChange | Cmd::PrevChange | Cmd::ConfigureUser | Cmd::ToggleTerminal | Cmd::NewTerminal | Cmd::NewTerminalEditor | Cmd::ToggleEditorTerminal | Cmd::MoveTerminalToEditor | Cmd::MoveTerminalToPanel | Cmd::KillTerminal | Cmd::FocusNextTerminal | Cmd::FocusPrevTerminal | Cmd::RenameTerminal | Cmd::SelectShell | Cmd::ClearTerminal | Cmd::Find | Cmd::Replace | Cmd::FindNext | Cmd::FindPrev | Cmd::FindNextSel | Cmd::FindPrevSel | Cmd::ReplaceAll | Cmd::ToggleWordWrap | Cmd::AskBeforePublish | Cmd::AskBeforeSync | Cmd::AskBeforeSmartCommit);
         // the Explorer and the editor work in a folder without a repository too
         let folder_ok = matches!(c, Cmd::GotoFile | Cmd::GotoLine | Cmd::Save | Cmd::SaveAll | Cmd::RevertFile | Cmd::ExplorerNewFile | Cmd::ExplorerNewFolder | Cmd::ExplorerRename | Cmd::ExplorerDelete | Cmd::ExplorerCollapse | Cmd::OpenExplorer | Cmd::RevealInExplorer | Cmd::OpenTerminal | Cmd::Refresh | Cmd::ClaudeOpen | Cmd::ClaudeNew | Cmd::CodexOpen | Cmd::CodexNew | Cmd::CursorOpen | Cmd::CursorNew | Cmd::FindInFiles | Cmd::ReplaceInFiles | Cmd::ClearSearch);
         if needs_repo && self.repo.is_none() && !(folder_ok && self.pending_init.is_some()) {
@@ -2891,6 +2987,24 @@ impl App {
             Cmd::GotoLine => self.goto_line_pick(),
             Cmd::ExplorerCollapse => self.explorer_collapse_all(),
             Cmd::ToggleWordWrap => self.toggle_word_wrap(),
+            // undoes "Always" of the publish question of Push / Commit & Push
+            Cmd::AskBeforePublish => {
+                self.st.confirm_publish = true;
+                self.st.save();
+                self.info("Push and Commit & Push will ask again before publishing a branch that has no remote branch.");
+            }
+            // undoes "OK, Don't Show Again" of the Sync question
+            Cmd::AskBeforeSync => {
+                self.st.confirm_sync = true;
+                self.st.save();
+                self.info("Sync will ask again before pulling and pushing.");
+            }
+            // undoes "Always" / "Never" of the smart commit question (Commit with nothing staged)
+            Cmd::AskBeforeSmartCommit => {
+                self.st.smart_commit = None;
+                self.st.save();
+                self.info("Commit with no staged changes will ask again whether to stage and commit all changes.");
+            }
             Cmd::Find => self.find_open(false),
             Cmd::Replace => self.find_open(true),
             Cmd::FindNext => self.find_move(false),
@@ -3071,6 +3185,23 @@ fn path_chunks(paths: &[String]) -> Vec<&[String]> {
 
 /// Restores tracked files and recycles untracked ones; errors when some couldn't be removed
 /// (e.g. locked by another process) instead of failing silently.
+/// `git pull --tags`, like VS Code. A tag moved on the remote makes it fail as a whole ("would
+/// clobber existing tag") without merging anything, so the pull runs again without `--tags`:
+/// the branch is brought in and the local tag is left as it is.
+pub fn pull_with_tags(root: &Path, rebase: bool) -> GitResult<String> {
+    let mut a = vec!["pull", "--tags"];
+    if rebase {
+        a.push("--rebase");
+    }
+    match git::exec(root, &a) {
+        Err(e) if e.stderr.contains("would clobber existing tag") => {
+            a.retain(|x| *x != "--tags");
+            git::exec(root, &a)
+        }
+        r => r,
+    }
+}
+
 pub fn discard_paths(root: &Path, tracked: &[String], untracked: &[String]) -> GitResult<String> {
     for chunk in path_chunks(tracked) {
         // literal: a file named app/[id]/x must not also match app/i/x
@@ -3153,9 +3284,20 @@ pub fn recycle(path: &Path) -> bool {
     r == 0 && op.fAnyOperationsAborted == 0 && std::fs::symlink_metadata(path).is_err()
 }
 
-/// Deletes a file or folder for good. Returns false when it still exists afterwards.
+/// Deletes a file or folder for good. Returns false when nothing was there to delete, or when
+/// it still exists afterwards.
 pub fn delete_permanently(path: &Path) -> bool {
-    let _ = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+    // a path that is already gone (or never was: a name that isn't valid UTF-16) was not
+    // deleted here, so it isn't reported as done
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
+    let _ = if meta.file_type().is_symlink() && path.is_dir() {
+        // a junction or a folder symlink: only the link goes, never what it points to
+        std::fs::remove_dir(path)
+    } else if meta.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    };
     std::fs::symlink_metadata(path).is_err()
 }
 

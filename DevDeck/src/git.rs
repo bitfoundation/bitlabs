@@ -152,14 +152,33 @@ pub fn exec_input(cwd: &Path, args: &[&str], input: Option<&[u8]>) -> GitResult<
 
 pub fn error_from(o: &Output) -> GitError {
     let all = format!("{}\n{}", o.stderr, o.text());
+    // the error itself, not a progress line ("Cloning into...") or a warning printed before it
+    // (such as autocrlf's "LF will be replaced by CRLF" when staging)
     let first = o
         .stderr
         .lines()
-        .chain(o.text().lines().map(|_| ""))
-        .find(|l| !l.trim().is_empty() && !l.starts_with("hint:"))
+        .find(|l| l.starts_with("fatal:") || l.starts_with("error:"))
+        .or_else(|| {
+            let noise = ["hint:", "warning:", "remote:", "Cloning into", "From ", "To "];
+            o.stderr.lines().find(|l| !l.trim().is_empty() && !noise.iter().any(|n| l.starts_with(n)))
+        })
+        .or_else(|| o.stderr.lines().find(|l| !l.trim().is_empty() && !l.starts_with("hint:")))
         .unwrap_or("")
         .to_string();
     let first = if first.is_empty() { o.text().lines().find(|l| !l.trim().is_empty()).unwrap_or("Git error").to_string() } else { first };
+    // a push the server refused: its reason ("remote: error: GH006: Protected branch ...", or
+    // the "(pre-receive hook declined)" of the rejected line), not "failed to push some refs"
+    let refused = if o.stderr.contains("[remote rejected]") {
+        o.stderr
+            .lines()
+            .find_map(|l| l.strip_prefix("remote: error:").or_else(|| l.strip_prefix("remote: ERROR:")))
+            .map(|r| r.trim().to_string())
+            .or_else(|| o.stderr.lines().find(|l| l.contains("[remote rejected]")).and_then(|l| l.rsplit_once('(')).map(|(_, r)| r.trim().trim_end_matches(')').to_string()))
+            .filter(|r| !r.is_empty())
+    } else {
+        None
+    };
+    let first = refused.map(|r| format!("The remote refused the push: {r}")).unwrap_or(first);
     let message = friendly_error(&all).unwrap_or_else(|| {
         let f = first.trim_start_matches("fatal: ").trim_start_matches("error: ");
         format!("Git: {f}")
@@ -172,7 +191,12 @@ fn friendly_error(all: &str) -> Option<String> {
     if s.contains("Please tell me who you are") || s.contains("unable to auto-detect email address") {
         return Some("Make sure you configure your \"user.name\" and \"user.email\" in git.".into());
     }
-    if s.contains("[rejected]") || s.contains("failed to push some refs") {
+    if s.contains("would clobber existing tag") {
+        return Some("A tag was moved on the remote and would replace your local tag of the same name.".into());
+    }
+    // only a push behind its remote branch is fixed by pulling: not a push a server hook or a
+    // protected branch refused (" ! [remote rejected]")
+    if s.contains(" ! [rejected]") && (s.contains("non-fast-forward") || s.contains("fetch first") || s.contains("stale info")) {
         return Some("Can't push refs to remote. Try running \"Pull\" first to integrate your changes.".into());
     }
     // git >= 2.33 refuses to pull diverged branches until pull.rebase is chosen
@@ -201,15 +225,21 @@ fn friendly_error(all: &str) -> Option<String> {
 }
 
 pub fn toplevel(path: &Path) -> Option<PathBuf> {
+    toplevel_or_err(path).ok()
+}
+
+/// The working tree root of the repository `path` is in, or git's message when there is none
+/// it can use.
+pub fn toplevel_or_err(path: &Path) -> Result<PathBuf, String> {
     let o = run(path, &["rev-parse", "--show-toplevel"], None, true);
     if !o.ok() {
-        return None;
+        return Err(o.stderr);
     }
     let s = o.text().trim().replace('/', "\\");
     if s.is_empty() {
-        None
+        Err(String::new())
     } else {
-        Some(PathBuf::from(s))
+        Ok(PathBuf::from(s))
     }
 }
 

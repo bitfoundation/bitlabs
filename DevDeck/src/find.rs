@@ -27,6 +27,10 @@ pub const MATCH_LIMIT: usize = 19999;
 const MAX_INSTS: usize = 5000;
 const MAX_REPEAT: u32 = 1000;
 const MAX_DEPTH: usize = 200;
+/// Capture groups, and capture slots of the VM's thread lists (instructions times slots): each
+/// list keeps the captures of every instruction.
+const MAX_GROUPS: usize = 256;
+const MAX_CAP_SLOTS: usize = 1 << 18;
 const HISTORY: usize = 20;
 
 // ------------------------------------------------------------------ text helpers
@@ -312,6 +316,14 @@ impl Parser {
     fn starts(&self, p: &str) -> bool {
         p.chars().enumerate().all(|(k, c)| self.peek_at(k) == Some(c))
     }
+    /// Numbers a new capture group.
+    fn group(&mut self) -> Result<usize, String> {
+        if self.groups >= MAX_GROUPS {
+            return Err("Regular expression has too many groups".into());
+        }
+        self.groups += 1;
+        Ok(self.groups)
+    }
     fn class(&mut self, neg: bool, items: Vec<Item>) -> Node {
         self.classes.push(Class { neg, items });
         Node::Class(self.classes.len() - 1)
@@ -432,13 +444,11 @@ impl Parser {
                             break;
                         }
                     }
-                    self.groups += 1;
-                    Some(self.groups)
+                    Some(self.group()?)
                 } else if self.peek() == Some('?') {
                     return Err("Invalid group".into());
                 } else {
-                    self.groups += 1;
-                    Some(self.groups)
+                    Some(self.group()?)
                 };
                 let inner = self.alt()?;
                 if !self.eat(')') {
@@ -464,31 +474,76 @@ impl Parser {
         })
     }
 
-    /// A char escape shared by classes and the rest: \n \t \xHH \uHHHH \u{H...} and so on.
-    fn char_escape(&mut self, c: char) -> Option<char> {
-        let hex = |p: &mut Parser, n: usize| -> Option<char> {
-            let s: String = (0..n).map(|k| p.peek_at(k)).collect::<Option<String>>()?;
-            let v = u32::from_str_radix(&s, 16).ok()?;
-            p.i += n;
-            char::from_u32(v)
-        };
-        Some(match c {
+    /// The value of the `n` hex digits at `k` chars from the current position.
+    fn hex_at(&self, k: usize, n: usize) -> Option<u32> {
+        let s: String = (0..n).map(|j| self.peek_at(k + j)).collect::<Option<String>>()?;
+        // from_str_radix also takes a sign
+        if !s.chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        u32::from_str_radix(&s, 16).ok()
+    }
+
+    /// A char escape shared by classes and the rest: \n \t \xHH \uHHHH (a surrogate pair of
+    /// them is one char) \u{H...} \cX and so on; None for other escapes, Err for a \u or \c
+    /// escape that isn't a char.
+    fn char_escape(&mut self, c: char) -> Result<Option<char>, String> {
+        let bad = || Err("Invalid Unicode escape".to_string());
+        Ok(Some(match c {
             'n' => '\n',
             't' => '\t',
             'f' => '\x0C',
             'v' => '\x0B',
             '0' => '\0',
-            'x' => hex(self, 2).unwrap_or('x'),
+            'x' => match self.hex_at(0, 2) {
+                Some(v) => {
+                    self.i += 2;
+                    char::from_u32(v).unwrap()
+                }
+                None => 'x',
+            },
             'u' if self.peek() == Some('{') => {
-                let end = (self.i..self.s.len()).find(|&k| self.s[k] == '}')?;
-                let v: String = self.s[self.i + 1..end].iter().collect();
-                let ch = char::from_u32(u32::from_str_radix(&v, 16).ok()?)?;
+                let Some(end) = (self.i..self.s.len()).find(|&k| self.s[k] == '}') else { return bad() };
+                let n = end - self.i - 1;
+                let Some(v) = (n > 0).then(|| self.hex_at(1, n)).flatten() else { return bad() };
+                let Some(ch) = char::from_u32(v) else { return bad() };
                 self.i = end + 1;
                 ch
             }
-            'u' => hex(self, 4).unwrap_or('u'),
-            _ => return None,
-        })
+            'u' => match self.hex_at(0, 4) {
+                Some(hi @ 0xD800..=0xDBFF) => {
+                    // a high surrogate and the low one after it, as `😀`
+                    let lo = if self.peek_at(4) == Some('\\') && self.peek_at(5) == Some('u') { self.hex_at(6, 4) } else { None };
+                    let Some(lo @ 0xDC00..=0xDFFF) = lo else { return bad() };
+                    self.i += 10;
+                    char::from_u32(0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00)).unwrap()
+                }
+                Some(v) => {
+                    let Some(ch) = char::from_u32(v) else { return bad() };
+                    self.i += 4;
+                    ch
+                }
+                None => 'u',
+            },
+            // a control char, as `\cJ` (a line feed)
+            'c' => match self.peek() {
+                Some(l) if l.is_ascii_alphabetic() => {
+                    self.i += 1;
+                    char::from_u32(l as u32 % 32).unwrap()
+                }
+                _ => return Err("Invalid escape \\c".into()),
+            },
+            _ => return Ok(None),
+        }))
+    }
+
+    /// The escapes that are errors everywhere: Unicode properties and named backreferences.
+    fn unsupported_escape(c: char) -> Result<(), String> {
+        match c {
+            'p' | 'P' => Err("Unicode property escapes are not supported".into()),
+            'k' => Err("Backreferences are not supported".into()),
+            _ => Ok(()),
+        }
     }
 
     fn escape(&mut self) -> Result<Node, String> {
@@ -503,7 +558,10 @@ impl Parser {
             // lines have no carriage returns: `\r\n` matches a line break of any file
             'r' => Node::Empty,
             '1'..='9' => return Err("Backreferences are not supported".into()),
-            _ => Node::Char(self.char_escape(c).unwrap_or(c)),
+            _ => {
+                Self::unsupported_escape(c)?;
+                Node::Char(self.char_escape(c)?.unwrap_or(c))
+            }
         })
     }
 
@@ -522,7 +580,10 @@ impl Parser {
             's' | 'S' => Err(Item::Space(e == 'S')),
             'b' => Ok('\x08'),
             'r' => Ok('\r'),
-            _ => Ok(self.char_escape(e).unwrap_or(e)),
+            _ => {
+                Self::unsupported_escape(e)?;
+                Ok(self.char_escape(e)?.unwrap_or(e))
+            }
         })
     }
 
@@ -689,10 +750,14 @@ fn compile(src: &str, ci: bool) -> Result<Prog, String> {
     c.push(Inst::Save(1));
     c.push(Inst::Match);
     let insts = c.insts;
+    let ncap = 2 * (p.groups + 1);
+    if insts.len() * ncap > MAX_CAP_SLOTS {
+        return Err("Regular expression is too large".into());
+    }
     let first = first_chars(&insts);
     // nothing jumps over the leading chars, so every match starts with them
     let prefix = if ci { String::new() } else { insts[1..].iter().map_while(|i| if let Inst::Char(c) = i { Some(*c) } else { None }).take_while(|c| *c != '\n').collect() };
-    Ok(Prog { insts, classes: p.classes, ncap: 2 * (p.groups + 1), ci, multi: multiline_source(src), first, prefix })
+    Ok(Prog { insts, classes: p.classes, ncap, ci, multi: multiline_source(src), first, prefix })
 }
 
 /// The chars every match starts with, when there are only a few (else None).
@@ -957,12 +1022,13 @@ fn re_scan(vm: &mut Vm, prog: &Prog, word: bool, lines: &[String], mut p: P, sin
             return true;
         }
         let (s, e) = (vm.found[0].unwrap(), vm.found[1].unwrap());
-        // not a whole word: the search goes on from the next char (an empty match also moves on)
+        // not a whole word: the search goes on from the match's end, like VS Code (going on from
+        // the next char instead is quadratic); an empty match moves on one char
         let skip = word && !word_ok(lines, s, e);
         if !skip && !f(s, e, &vm.found) {
             return false;
         }
-        p = if skip || e == s {
+        p = if e == s {
             match char_at(lines, s, single) {
                 Some((_, np)) => np,
                 None => return true,
@@ -1061,6 +1127,9 @@ impl Search {
         match &self.kind {
             Kind::Multi(parts) => {
                 let n = parts.len();
+                // the end of the last match: matches don't overlap (a line can end one match and
+                // start the next, as in `\n\n` over blank lines)
+                let mut next = from;
                 'lines: for l in from.0..lines.len() {
                     if l + n > lines.len() {
                         return;
@@ -1068,7 +1137,7 @@ impl Search {
                     let line = &lines[l];
                     let Some(sb) = suffix_at(line, &parts[0], self.case) else { continue };
                     let sc = line[..sb].chars().count();
-                    if l == from.0 && sc < from.1 {
+                    if (l, sc) < next {
                         continue;
                     }
                     for k in 1..n - 1 {
@@ -1087,6 +1156,7 @@ impl Search {
                     if !f(s, e, &[]) {
                         return;
                     }
+                    next = (e.l, e.c);
                 }
             }
             Kind::Re(prog) => {
@@ -1601,13 +1671,31 @@ impl App {
         }
     }
 
-    /// The current match: the selection of an editable view, the found range of a read-only one.
+    /// The current match: the selection of an editable view (or the caret, on an empty match
+    /// such as `^` or `\b`), the found range of a read-only one.
     fn find_current(&self) -> Option<Range> {
         match &self.view {
-            MainView::File(f) if f.ed.editable => f.sel(),
+            MainView::File(f) if f.ed.editable => f.sel().or_else(|| Some((f.ed.cur, f.ed.cur)).filter(|c| self.find.matches.binary_search(c).is_ok())),
             MainView::File(f) => self.find.cur.filter(|c| c.0 == f.ed.uid.0).map(|c| c.1),
             _ => None,
         }
+    }
+
+    /// The current match with the matches up to date, also an empty match at the caret past the
+    /// ones kept (when there are too many to keep them all).
+    fn find_current_now(&mut self) -> Option<Range> {
+        self.find_update();
+        if let Some(c) = self.find_current() {
+            return Some(c);
+        }
+        let scope = self.find_scope();
+        let MainView::File(f) = &self.view else { return None };
+        if !f.ed.editable || f.sel().is_some() || !self.find.capped || self.find.matches.last().is_some_and(|m| m.0 >= f.ed.cur) {
+            return None;
+        }
+        let at = (f.ed.cur, f.ed.cur);
+        let s = self.find.search.as_mut()?;
+        (s.next(&f.lines, f.ed.cur, scope) == Some(at)).then_some(at)
     }
 
     /// "3 of 17", "? of 17", "No results" (empty with no query).
@@ -1698,7 +1786,7 @@ impl App {
             (MainView::File(f), None) if f.ed.editable => f.ed.cur,
             _ => self.find_top_pos(),
         };
-        if let Some(r) = self.find_from(start, false, true) {
+        if let Some(r) = self.find_from(start, false, None) {
             self.find_select(r);
         }
         self.invalidate();
@@ -1720,12 +1808,10 @@ impl App {
     }
 
     /// The match at or after `from` (`back`: the last one before it), wrapping around.
-    /// `inclusive` accepts a match starting exactly at `from` going forward.
-    fn find_from(&mut self, from: Pos, back: bool, inclusive: bool) -> Option<Range> {
+    /// Going forward, `cur` (the current match) is passed over: it starts at `from` when empty.
+    fn find_from(&mut self, from: Pos, back: bool, cur: Option<Range>) -> Option<Range> {
         self.find_update();
         let scope = self.find_scope();
-        // going forward, the current match itself is passed over (it starts at `from` when empty)
-        let cur = if inclusive { None } else { self.find_current() };
         if !self.find.capped {
             let m = &self.find.matches;
             if m.is_empty() {
@@ -1824,7 +1910,8 @@ impl App {
             win::set_text(self.find.find_edit, &self.find.query.clone());
         }
         self.find.remember();
-        let cur = self.find_current();
+        // an empty match at the caret is the current one, so that the next match is another one
+        let cur = self.find_current_now();
         let from = match (&self.view, cur) {
             (_, Some(c)) => {
                 if back {
@@ -1837,8 +1924,7 @@ impl App {
             _ => self.find_top_pos(),
         };
         // a read-only view without a current match starts at the top of the view
-        let inclusive = cur.is_none();
-        if let Some(r) = self.find_from(from, back, inclusive) {
+        if let Some(r) = self.find_from(from, back, cur) {
             self.find_select(r);
         }
         self.invalidate();
@@ -1943,9 +2029,11 @@ impl App {
         let rep = self.find_rep_text();
         let preserve = self.find.preserve;
         let (uid, _) = self.find_doc().unwrap_or((0, 0));
+        // the selection, or the caret on an empty match (`^`, `$`...)
+        let cur = self.find_current_now();
         let MainView::File(f) = &mut self.view else { return };
         let Some(search) = self.find.search.as_mut() else { return };
-        let Some((a, b)) = f.sel() else {
+        let Some((a, b)) = cur else {
             self.find_move(false);
             return;
         };
@@ -1969,8 +2057,10 @@ impl App {
             }
         }
         self.after_find_edit();
-        // the next match after the replaced text
-        if let Some(r) = self.find_from(new_end, false, true) {
+        // the next match after the replaced text; after an empty one, not an empty match right
+        // there (`$` or `\b` match again after the new text), so replacing goes on
+        let pass = (a == b).then_some((new_end, new_end));
+        if let Some(r) = self.find_from(new_end, false, pass) {
             self.find_select(r);
         }
         self.invalidate();
@@ -2563,6 +2653,15 @@ mod tests {
         assert_eq!(all("TWO\nTHR", text, false, false, false), [((1, 0), (2, 3)), ((3, 0), (4, 3))]);
         assert_eq!(all("e\ntwo\nt", text, true, false, false), [((0, 2), (2, 1)), ((2, 4), (4, 1))]);
         assert_eq!(all("\n", "a\nb\nc", true, false, false).len(), 2);
+        // matches don't overlap, like a regex (Replace All relies on it)
+        assert_eq!(all("\n\n", "a\n\n\nb", true, false, false), [((0, 1), (2, 0))]);
+        assert_eq!(all("a\na", "a\na\na", true, false, false), [((0, 0), (1, 1))]);
+        assert_eq!(all("\n\n", "a\n\n\n\nb", true, false, false), [((0, 1), (2, 0)), ((2, 0), (4, 0))]);
+        let l = lines("a\n\n\nb");
+        let mut s = Search::new("\n\n", true, false, false).unwrap().unwrap();
+        // lines 0..=2 ("a", "", "") become "a\n" + "": one blank line less
+        let (first, end, text, n) = replace_lines(&mut s, &l, "\n", false, &mut |_, _| true).unwrap();
+        assert_eq!((first, end, text.as_str(), n), (0, (2, 0), "a\n", 1));
     }
 
     #[test]
@@ -2608,6 +2707,89 @@ mod tests {
         assert_eq!(re(r"a{x", "a{x"), ["a{x"]);
         // huge repetitions are refused instead of exhausting memory
         assert!(Search::new("(a{1000}){1000}", true, false, true).is_err());
+    }
+
+    #[test]
+    fn capture_groups_are_limited() {
+        // the VM keeps every group's captures per instruction: thousands of groups would take GBs
+        assert!(Search::new(&"()".repeat(2490), true, false, true).is_err());
+        assert!(Search::new(&"(a)".repeat(MAX_GROUPS + 1), true, false, true).is_err());
+        assert!(Search::new(&format!("({})", "(a)".repeat(250)), true, false, true).is_err());
+        assert_eq!(re(&"(a)".repeat(50), &"a".repeat(50)).len(), 1);
+    }
+
+    #[test]
+    fn unicode_escapes() {
+        // a surrogate pair is one char, not "uu"
+        assert_eq!(re(r"😀", "uu \u{1F600}"), ["\u{1F600}"]);
+        assert_eq!(re(r"[😀]", "uu \u{1F600}"), ["\u{1F600}"]);
+        assert_eq!(re(r"\u{1F600}", "\u{1F600}"), ["\u{1F600}"]);
+        assert_eq!(re(r"é", "caf\u{e9}"), ["\u{e9}"]);
+        for bad in [r"\uD83D", r"\uDE00", r"\uD83Dx", r"\uD83DA", r"\u{110000}", r"\u{D800}", r"\u{}", r"\u{12", r"[\uD83D]"] {
+            assert!(Search::new(bad, true, false, true).is_err(), "{bad}");
+        }
+        // too few hex digits: a plain char, as before
+        assert_eq!(re(r"\u12", "u12"), ["u12"]);
+        assert_eq!(re(r"\x+", "xx"), ["xx"]);
+    }
+
+    #[test]
+    fn unsupported_escapes_are_errors() {
+        for bad in [r"\p{L}", r"\P{L}", r"\k<a>", r"(?<a>x)\k<a>", r"[\p{L}]", r"[^\P{L}]", r"[\k]", r"\c1", r"\c", r"[\c_]"] {
+            assert!(Search::new(bad, true, false, true).is_err(), "{bad}");
+        }
+        // control escapes are chars
+        assert_eq!(re(r"a\cIb", "a\tb"), ["a\tb"]);
+        assert_eq!(re(r"[\ci]", "a\tb"), ["\t"]);
+    }
+
+    #[test]
+    fn whole_word_regex_goes_on_from_the_match_end() {
+        // a match that isn't a whole word isn't searched again from each of its chars
+        let text = format!("{}B", "a".repeat(20000));
+        let t = std::time::Instant::now();
+        assert!(all("[a-z]+", &text, true, true, true).is_empty());
+        assert!(t.elapsed().as_secs() < 2);
+        assert_eq!(all(r"\w+", "foo foobar foo", true, true, true), [((0, 0), (0, 3)), ((0, 4), (0, 10)), ((0, 11), (0, 14))]);
+        assert_eq!(all("foo", "foo foobar foo", true, true, true), [((0, 0), (0, 3)), ((0, 11), (0, 14))]);
+        assert_eq!(all("a+", "aab aa", true, true, true), [((0, 4), (0, 6))]);
+    }
+
+    #[test]
+    fn empty_matches_move_and_replace() {
+        let mut app = App::new(null_mut(), 96, crate::settings::Settings::default());
+        app.view = MainView::File(crate::editor::tests::view("ab\ncd\nef"));
+        app.find.query = "^".into();
+        app.find.regex = true;
+        app.find.open = true;
+        app.find.compiled = false;
+        let caret = |app: &App| match &app.view {
+            MainView::File(f) => (f.ed.cur, f.sel()),
+            _ => unreachable!(),
+        };
+        // the caret sits on an empty match: F3 goes on to the next one, Shift+F3 back
+        app.find_move(false);
+        assert_eq!(caret(&app), ((1, 0), None));
+        app.find_move(false);
+        assert_eq!(caret(&app), ((2, 0), None));
+        app.find_move(false);
+        assert_eq!(caret(&app), ((0, 0), None));
+        app.find_move(true);
+        assert_eq!(caret(&app), ((2, 0), None));
+        assert_eq!(app.find_count_label(), "3 of 3");
+        // Replace replaces the empty match at the caret (with "" here: the replace box isn't
+        // there) and goes on to the next one
+        app.find_move(false);
+        assert_eq!(caret(&app), ((0, 0), None));
+        app.find_replace_one();
+        assert_eq!(caret(&app), ((1, 0), None));
+        app.find_replace_one();
+        assert_eq!(caret(&app), ((2, 0), None));
+        // a non-empty match still works as before
+        app.find.query = "c".into();
+        app.find.compiled = false;
+        app.find_move(false);
+        assert_eq!(caret(&app).1, Some(((1, 0), (1, 1))));
     }
 
     #[test]

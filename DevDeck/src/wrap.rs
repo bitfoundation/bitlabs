@@ -223,6 +223,10 @@ impl App {
         self.st.word_wrap = !self.st.word_wrap;
         self.st.save();
         self.hscroll = 0;
+        // Up / Down's remembered column counts from the start of a visual row with wrap
+        if let MainView::File(f) = &mut self.view {
+            f.ed.want_vcol = None;
+        }
         self.wrap_update();
         self.scroll[Area::Main as usize] = vrow(self.wrap_map(), row) as i32 * lh;
         self.clamp_scroll(Area::Main);

@@ -241,11 +241,9 @@ fn run(root: &Path, repo: bool, q: &SQuery, buffers: &HashMap<String, Vec<String
                                 None => continue,
                             },
                         };
+                        // with no room left, the file is still searched (up to its first match) to
+                        // tell whether a match is left out
                         let left = MAX_RESULTS.saturating_sub(total.load(Ordering::Relaxed));
-                        if left == 0 {
-                            capped.store(true, Ordering::Relaxed);
-                            break;
-                        }
                         let (matches, more) = file_matches(&mut search, lines, left);
                         if more {
                             capped.store(true, Ordering::Relaxed);
@@ -262,18 +260,22 @@ fn run(root: &Path, repo: bool, q: &SQuery, buffers: &HashMap<String, Vec<String
         workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect()
     });
     found.sort_by_key(|(i, _)| *i);
-    // the threads may together have gone a little over the limit
+    // the threads may together have gone a little over the limit (matches are only left out then)
+    let mut capped = capped.into_inner();
     let mut left = MAX_RESULTS;
     let mut out = Vec::new();
     for (_, mut f) in found {
-        if left == 0 {
+        if f.matches.len() > left {
+            capped = true;
+            f.matches.truncate(left);
+        }
+        if f.matches.is_empty() {
             break;
         }
-        f.matches.truncate(left);
         left -= f.matches.len();
         out.push(f);
     }
-    (out, capped.load(Ordering::Relaxed))
+    (out, capped)
 }
 
 /// Subclass of the search and replace boxes (single-line EDIT controls); `id` 6 is the replace box.
@@ -1337,11 +1339,36 @@ fn replace_on_disk(root: &Path, rel: &str, search: &mut find::Search, rep: &str,
     if !lossless {
         return Err(format!("'{rel}' was not changed: it has invalid UTF-8 / UTF-16 that saving would change."));
     }
-    let (mut lines, crlf) = crate::explorer::split_lines(&text);
+    let (lines, crlf) = crate::explorer::split_lines(&text);
     let Some((first, old_end, new, n)) = find::replace_lines(search, &lines, rep, preserve, keep) else { return Ok(0) };
-    editor::replace(&mut lines, (first, 0), old_end, &new);
-    std::fs::write(&p, editor::encode(&lines, enc, crlf)).map_err(|e| format!("Failed to save '{rel}': {e}"))?;
+    std::fs::write(&p, editor::encode_text(&with_line_ends(&text, &lines, first, old_end.0, &new, crlf), enc)).map_err(|e| format!("Failed to save '{rel}': {e}"))?;
     Ok(n)
+}
+
+/// The text of a file whose lines `first..=last` (of `lines`, from `split_lines(text)`) become
+/// `new` ('\n' separated). Every line keeps its own line ending, so a file with mixed endings
+/// only changes where text was replaced: lines the replacement keeps one to one keep theirs,
+/// and line breaks it adds or removes take the file's usual ending.
+fn with_line_ends(text: &str, lines: &[String], first: usize, last: usize, new: &str, crlf: bool) -> String {
+    let n = text.matches('\n').count();
+    let ends: Vec<&str> = text.split('\n').enumerate().map(|(k, l)| if k == n { "" } else if l.ends_with('\r') { "\r\n" } else { "\n" }).collect();
+    let nl = if crlf { "\r\n" } else { "\n" };
+    let parts: Vec<&str> = new.split('\n').collect();
+    let same = parts.len() == last - first + 1;
+    let mut out = String::with_capacity(text.len() + new.len());
+    for i in 0..first {
+        out.push_str(&lines[i]);
+        out.push_str(ends[i]);
+    }
+    for (k, part) in parts.iter().enumerate() {
+        out.push_str(part);
+        out.push_str(if k + 1 == parts.len() { ends[last] } else if same { ends[first + k] } else { nl });
+    }
+    for i in last + 1..lines.len() {
+        out.push_str(&lines[i]);
+        out.push_str(ends[i]);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1350,6 +1377,27 @@ mod tests {
 
     fn q(text: &str, case: bool, word: bool, regex: bool) -> SQuery {
         SQuery { text: text.into(), case, word, regex }
+    }
+
+    #[test]
+    fn replace_on_disk_keeps_each_line_ending() {
+        let root = std::env::temp_dir().join(format!("devdeck-test-eol-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let run = |text: &str, q: &str, rep: &str, regex: bool| {
+            std::fs::write(root.join("m.txt"), text).unwrap();
+            let mut s = find::Search::new(q, true, false, regex).unwrap().unwrap();
+            replace_on_disk(&root, "m.txt", &mut s, rep, false, &mut |_, _| true).unwrap();
+            String::from_utf8(std::fs::read(root.join("m.txt")).unwrap()).unwrap()
+        };
+        // matches on lines far apart: the lines between keep their endings
+        assert_eq!(run("foo\nx\r\ny\nfoo\r\nz", "foo", "bar", false), "bar\nx\r\ny\nbar\r\nz");
+        assert_eq!(run("a\r\nfoo\nb\r\nc\r\n", "foo", "bar", false), "a\r\nbar\nb\r\nc\r\n");
+        // a replacement that adds a line break uses the file's usual ending
+        assert_eq!(run("a\r\nfoo\r\nb\n", "foo", "x\\ny", true), "a\r\nx\r\ny\r\nb\n");
+        // a match across lines: the line ending after it stays
+        assert_eq!(run("a\r\nb\nc\r\n", "a\\nb", "ab", true), "ab\nc\r\n");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1403,6 +1451,29 @@ mod tests {
         // an older search stops when a newer one starts
         let (files, _) = run(&root, false, &q("foo", false, false, false), &none, 1, &AtomicU64::new(2));
         assert!(files.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn capped_only_when_a_match_is_left_out() {
+        let root = std::env::temp_dir().join(format!("devdeck-test-search-cap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.txt"), "x\n".repeat(MAX_RESULTS)).unwrap();
+        for k in 0..20 {
+            std::fs::write(root.join(format!("b{k}.txt")), "nothing\n").unwrap();
+        }
+        let current = AtomicU64::new(1);
+        let none = HashMap::new();
+        // exactly MAX_RESULTS matches, with files left to search: nothing was left out
+        let (files, capped) = run(&root, false, &q("x", true, false, false), &none, 1, &current);
+        assert_eq!(files.iter().map(|f| f.matches.len()).sum::<usize>(), MAX_RESULTS);
+        assert!(!capped);
+        // one more match in another file
+        std::fs::write(root.join("b7.txt"), "x\n").unwrap();
+        let (files, capped) = run(&root, false, &q("x", true, false, false), &none, 1, &current);
+        assert_eq!(files.iter().map(|f| f.matches.len()).sum::<usize>(), MAX_RESULTS);
+        assert!(capped);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

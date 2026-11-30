@@ -7,7 +7,13 @@
 use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL;
-use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageW, HTCLIENT, WM_MOUSEMOVE, WM_SETCURSOR};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, LoadCursorW, SetCursor, WindowFromPoint, IDC_ARROW};
+
+fn client_to_screen(hwnd: windows_sys::Win32::Foundation::HWND, x: i32, y: i32) -> windows_sys::Win32::Foundation::POINT {
+    let mut p = windows_sys::Win32::Foundation::POINT { x, y };
+    unsafe { windows_sys::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut p) };
+    p
+}
 
 use crate::app::*;
 use crate::win::{self, contains};
@@ -38,9 +44,11 @@ pub enum Target {
 
 const SCHEMES: [&str; 6] = ["https://", "http://", "ftp://", "file://", "mailto:", "www."];
 
-/// Files opened with File Explorer's selection instead of their default app, which would run
-/// them.
-const RUNNABLE: &str = " exe com bat cmd ps1 psm1 msi msp vbs vbe js jse wsf wsh scr lnk url reg hta cpl msc jar pif application appref-ms ";
+/// Files outside the open folder that open with their default app: documents, images and
+/// media. Anything else is only selected in File Explorer, since its default app may run it
+/// (a deny list of programs and scripts can't be complete: `.sh` runs in Git Bash, `.py` in
+/// Python...).
+const DOCUMENTS: &str = " txt log md markdown csv tsv json xml yaml yml toml ini pdf htm html png jpg jpeg gif bmp webp tif tiff ico svg mp3 wav ogg flac m4a mp4 mkv avi mov webm ";
 
 /// The link candidate around char `col` of `line`: its char range and whether it's a URL (a
 /// path only counts when it exists, see `target`).
@@ -105,13 +113,18 @@ pub fn target(t: &str, url: bool, bases: &[PathBuf]) -> Option<Target> {
     let low = t.to_ascii_lowercase();
     if low.starts_with("file://") {
         // file:///C:/x and file://server/share
-        let p = t[7..].strip_prefix('/').filter(|p| p.as_bytes().get(1) == Some(&b':')).map(str::to_string).unwrap_or_else(|| format!("//{}", &t[7..]));
-        return target(&p.replace("%20", " "), false, bases);
+        return target(&crate::cli::file_url_path(t)?, false, bases);
     }
     if url {
         return Some(Target::Url(if low.starts_with("www.") { format!("https://{t}") } else { t.to_string() }));
     }
     let (p, pos) = split_pos(t);
+    // a UNC path (`\\host\share\x`) isn't looked up: that happens on hover, on the UI thread,
+    // where an unreachable host blocks for many seconds, and any host the text names would get
+    // this user's credentials
+    if p.starts_with(r"\\") || p.starts_with("//") {
+        return None;
+    }
     let p = Path::new(p);
     let mut cands: Vec<PathBuf> = if p.is_absolute() { vec![p.to_path_buf()] } else { bases.iter().map(|b| b.join(p)).collect() };
     if let Ok(q) = p.strip_prefix("a").or_else(|_| p.strip_prefix("b")) {
@@ -174,8 +187,14 @@ impl App {
         if l != self.link {
             self.link = l;
             self.invalidate();
+            // set the pointer here: a WM_SETCURSOR sent now would find the app busy (this runs
+            // inside it) and get the default arrow
+            let mut rc = windows_sys::Win32::Foundation::RECT { left: 0, top: 0, right: 0, bottom: 0 };
             unsafe {
-                SendMessageW(self.hwnd, WM_SETCURSOR, self.hwnd as usize, (HTCLIENT | (WM_MOUSEMOVE << 16)) as isize);
+                GetClientRect(self.hwnd, &mut rc);
+                if contains(&rc, x, y) && WindowFromPoint(client_to_screen(self.hwnd, x, y)) == self.hwnd {
+                    SetCursor(LoadCursorW(std::ptr::null_mut(), self.cursor_for(x, y).unwrap_or(IDC_ARROW)));
+                }
             }
         }
     }
@@ -197,14 +216,16 @@ impl App {
         match t {
             Target::Url(u) => win::shell_open(&u),
             Target::Path(p, pos) => {
-                let canon = |p: &Path| std::fs::canonicalize(p).ok();
-                let rel = self.folder().and_then(|r| Some(canon(&p)?.strip_prefix(canon(&r)?).ok()?.to_string_lossy().replace('\\', "/")));
-                let ext = p.extension().map(|e| format!(" {} ", e.to_string_lossy().to_ascii_lowercase())).unwrap_or_default();
+                // the real path: Windows ignores trailing dots and spaces, so `x.bat.` is `x.bat`
+                let Some(real) = std::fs::canonicalize(&p).ok().map(crate::cli::simplify) else { return false };
+                let rel = self.folder().and_then(|r| Some(real.strip_prefix(crate::cli::simplify(std::fs::canonicalize(r).ok()?)).ok()?.to_string_lossy().replace('\\', "/")));
                 match rel {
-                    Some(rel) if p.is_file() => self.open_file_at(rel, pos),
+                    Some(rel) if real.is_file() => self.open_file_at(rel, pos),
                     Some(rel) if !rel.is_empty() => self.reveal_in_explorer(&rel),
-                    _ if p.is_file() && RUNNABLE.contains(&ext) => win::reveal(&p.display().to_string()),
-                    _ => win::shell_open(&p.display().to_string()),
+                    _ if real.is_dir() => win::shell_open(&real.display().to_string()),
+                    // outside the folder: never run anything
+                    _ if is_document(&real) => win::shell_open(&real.display().to_string()),
+                    _ => win::reveal(&real.display().to_string()),
                 }
             }
         }
@@ -213,9 +234,35 @@ impl App {
     }
 }
 
+/// Whether the file at (real path) `p` is a document, image or media file that is safe to open
+/// with its default app.
+fn is_document(p: &Path) -> bool {
+    p.extension().is_some_and(|e| DOCUMENTS.contains(&format!(" {} ", e.to_string_lossy().to_ascii_lowercase())))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_documents_open_outside_the_folder() {
+        assert!(is_document(Path::new(r"C:\x\notes.TXT")));
+        assert!(is_document(Path::new(r"C:\x\a.pdf")));
+        for p in [r"C:\x\a.exe", r"C:\x\a.bat", r"C:\x\a.sh", r"C:\x\a.py", r"C:\x\a.chm", r"C:\x\a", r"C:\x\a.txt.lnk"] {
+            assert!(!is_document(Path::new(p)), "{p}");
+        }
+        // a trailing dot hides the extension in the text, not in the real path
+        let d = std::env::temp_dir().join(format!("devdeck-link-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("t.bat"), "rem").unwrap();
+        let real = crate::cli::simplify(std::fs::canonicalize(d.join("t.bat.")).unwrap());
+        assert_eq!(real.extension().unwrap(), "bat");
+        assert!(!is_document(&real));
+        let _ = std::fs::remove_dir_all(&d);
+        // UNC paths are never looked up
+        assert!(target(r"\\192.0.2.1\share\x.txt", false, &[]).is_none());
+        assert!(target("file://192.0.2.1/share/x.txt", false, &[]).is_none());
+    }
 
     fn at(s: &str, col: usize) -> Option<String> {
         let c: Vec<char> = s.chars().collect();

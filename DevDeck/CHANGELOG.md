@@ -1,0 +1,102 @@
+# Changelog
+
+## Unreleased
+
+## 0.24.0
+
+- Push and Commit & Push of a branch without a remote branch: the question whether to publish it has an **Always**
+  button, which publishes from then on without asking.
+- Command Palette: *Git: Ask Before Publishing Branches Again*, *Git: Ask Before Syncing Again* and *Git: Ask About
+  Smart Commit Again* bring back the questions whose answer was remembered (Always, Never, OK, Don't Show Again).
+
+Fixes from a full review of the app.
+
+### Crashes and data loss
+
+- Opening a folder without a repository after a repository left the old Source Control rows behind, and pressing an
+  arrow key, Enter or Space in Source Control then closed the app. Everything of the previous repository is now
+  cleared, and its background loads (status, history) no longer land in the new folder.
+- Replace All with a plain-text query that spans lines (such as two line breaks, to remove blank lines) could find
+  overlapping matches and close the app. Matches no longer overlap.
+- Discarding a file added with `git add -N` (intent to add) emptied it for good. It is now handled like an untracked
+  file: taken out of the index and moved to the Recycle Bin.
+- Cut (`Ctrl+X`) removed the text even when another program kept the clipboard open, and a later paste went to the
+  wrong place. The clipboard is tried a few times, and the text is only removed once it is on the clipboard.
+- *File: Revert File* could be lost by typing before the file was read again, and that also turned off the check for
+  changes made outside DevDeck before saving. The file is now read at once.
+- Replace in Files rewrote the line endings of every line of a file with mixed line endings. Each line now keeps its own.
+- A UTF-32 file was opened as editable UTF-16, and editing it corrupted it. It is now shown as a binary file.
+- Accept Current / Incoming / Both did nothing, silently, in conflicting files that aren't UTF-8. They now work byte for
+  byte.
+- Deleting a file permanently reported success for a path that did not exist.
+- A regular expression with many groups could use gigabytes of memory; patterns are limited to 256 groups.
+
+### Security
+
+- `Ctrl+click` on a path outside the open folder could run a program or script: a trailing dot (`x.bat.`) hid the
+  extension, and file types such as `.sh` (Git Bash) weren't known. Only documents, images and media now open in their
+  default app; anything else is selected in File Explorer.
+- Holding `Ctrl` over a network path (`\\server\share\...`) froze the window while Windows looked it up, and sent your
+  credentials to that server. Network paths are no longer links.
+
+### Terminal
+
+- The end of the shell or coding agent (`exit`, `/exit`) was never noticed: no exit message, no restart on a key press,
+  and the agent shortcuts focused the dead session instead of starting a new one.
+- Resizing the panel moved the selection and the scrolled view when lines went into the history.
+- Shrinking the panel while a full-screen program (vim, a pager) ran lost lines of the history.
+- Small mouse wheel and touchpad scrolls did nothing.
+- Control characters inside escape sequences, `ESC ESC`, scroll regions past the last row, the `CSI ?6n` cursor report
+  and very long sequences are handled like xterm.
+
+### Git
+
+- The notification of a failed command showed the wrong line (a CRLF warning while staging, "Cloning into..." for a
+  failed clone) instead of the error.
+- Pull and Sync failed as a whole when a tag was moved on the remote; they now pull without replacing the local tag.
+  A push refused by a server hook or a protected branch shows the server's reason instead of suggesting to pull first.
+- A repository owned by another user ("dubious ownership") was shown as "Not a Git repository" with an Initialize offer
+  that couldn't help. It now says why and shows the `safe.directory` command that trusts it.
+- Push, Publish, Merge, Rebase and deleting remote branches failed or picked the wrong ref when a tag had the same name
+  as the branch, or a local branch was named like a remote one (`origin/x`). Pushes now use full ref names, and merges
+  and rebases do when the short name is ambiguous (merge messages keep the short name otherwise).
+- Add to .gitignore of a file at the top of the repository also ignored files of the same name in every folder.
+- A submodule opened as the folder, and a linked worktree, didn't refresh after commits, checkouts or new branches made
+  in the terminal.
+
+### Find and Search
+
+- Next / previous match and Replace got stuck on empty matches (`^`, `$`, `\b`) in an editable file.
+- Whole Word with a regular expression could take seconds or minutes on long words.
+- `😀` (a surrogate pair) matched "uu"; `\p{...}` and `\k<...>` matched literal text instead of being
+  reported as unsupported. `\cX` is now supported.
+- The Search view said "only the first ones are shown" when no match was left out.
+
+### Editor and views
+
+- `Tab` with part of a line selected left to right inserted the wrong number of spaces.
+- Up / Down went to the wrong column after toggling word wrap.
+- Renaming or deleting a file in the Explorer missed its tab while the file was loading or showing a message.
+- `COM¹`, `COM²`, `COM³` and `LPT¹`..`LPT³` were accepted as file names, though Windows reserves them.
+- The diff line selection stayed on the same row numbers after the diff changed (after staging lines, or in compact
+  mode), so `S` / `U` / Revert could act on lines that weren't selected. It is now kept only when the diff is the same.
+- Text with wide characters (CJK, emoji) in diffs and read-only files was drawn out of step with the selection, clicks
+  and links.
+
+### Window
+
+- *Reveal in File Explorer* on a file in Source Control opened the Desktop instead of the file's folder (the path had
+  git's `/` separators, which File Explorer doesn't understand), and *Open with Default App* and *Copy Path* used them
+  too. A deleted file now opens its folder.
+- `Ctrl+Alt+Enter` (Replace All) ran Commit when the find or search box didn't have the keyboard.
+- The notification under the mouse could still go away when another one was removed.
+- A diff scrolled sideways stayed scrolled after its lines got shorter than the view, with no scroll bar to come back.
+- A drag (side bar size, tab, selection) went on after another window took the mouse, for example a credential prompt.
+- Right-clicking behind a dialog or picker opened menus whose actions replaced it.
+- A long commit message in a Full Width panel layout covered the panel.
+- The pointer showed an arrow instead of a hand when `Ctrl` was pressed over a link.
+- Graph: `Space`, `Page Up` and `Page Down` work; Changes: `Left` / `Right` collapse and expand the groups.
+- Removing a recent folder in one window was undone by another window, and the recently opened files were lost when
+  Windows signed out or shut down.
+
+Earlier versions (0.1.0 to 0.23.0) are recorded in the git history of this folder.

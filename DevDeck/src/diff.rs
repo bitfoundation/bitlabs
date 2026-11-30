@@ -10,7 +10,7 @@ pub enum LK {
     NoNl,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DLine {
     pub kind: LK,
     /// Raw line content without the +/-/space prefix (may contain a trailing '\r').
@@ -19,7 +19,7 @@ pub struct DLine {
     pub new: u32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Hunk {
     pub old_start: u32,
     pub old_len: u32,
@@ -29,7 +29,7 @@ pub struct Hunk {
     pub lines: Vec<DLine>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct FileDiff {
     pub header: Vec<String>,
     pub hunks: Vec<Hunk>,
@@ -110,7 +110,7 @@ pub fn parse(text: &str) -> FileDiff {
 }
 
 /// One rendered row of the diff view.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub left: Option<LineId>,
     pub right: Option<LineId>,

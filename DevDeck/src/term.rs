@@ -8,9 +8,9 @@ use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND};
+use windows_sys::Win32::Foundation::{CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE, HWND};
 use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
 use windows_sys::Win32::System::Console::{ClosePseudoConsole, CreatePseudoConsole, ResizePseudoConsole, COORD, HPCON};
 use windows_sys::Win32::System::Pipes::CreatePipe;
@@ -25,7 +25,11 @@ pub enum TermEvent {
 }
 
 pub struct Pty {
-    hpc: HPCON,
+    /// The pseudo console, 0 once closed. ConPTY keeps its output pipe open after the
+    /// process exits until the pseudo console is closed, so a waiter thread closes it when the
+    /// process ends (the reader then drains the last output and sees the end of the pipe), and
+    /// `Drop` closes it otherwise; the lock keeps `resize` from using a closed one.
+    hpc: Arc<Mutex<HPCON>>,
     input: HANDLE,
     process: HANDLE,
     pub pid: u32,
@@ -95,6 +99,22 @@ impl Pty {
                 return Err(format!("Unable to start '{cmdline}': {err}"));
             }
             CloseHandle(pi.hThread);
+            let hpc = Arc::new(Mutex::new(hpc));
+            // the end of the process closes the pseudo console, so the reader sees the end of
+            // the output and reports the exit (with no waiter it would wait for `Drop`)
+            let mut wait: HANDLE = std::ptr::null_mut();
+            let me = GetCurrentProcess();
+            if DuplicateHandle(me, pi.hProcess, me, &mut wait, 0, 0, DUPLICATE_SAME_ACCESS) != 0 {
+                let (wait_v, hpc_w) = (wait as isize, hpc.clone());
+                let started = std::thread::Builder::new().name("pty-waiter".into()).stack_size(64 * 1024).spawn(move || {
+                    WaitForSingleObject(wait_v as HANDLE, INFINITE);
+                    CloseHandle(wait_v as HANDLE);
+                    close_pc(&hpc_w);
+                });
+                if started.is_err() {
+                    CloseHandle(wait);
+                }
+            }
 
             let (tx, rx) = channel();
             let out = out_read as isize;
@@ -139,8 +159,11 @@ impl Pty {
     }
 
     pub fn resize(&self, cols: u16, rows: u16) {
-        unsafe {
-            ResizePseudoConsole(self.hpc, COORD { X: cols.max(2) as i16, Y: rows.max(1) as i16 });
+        let hpc = self.hpc.lock().unwrap_or_else(|e| e.into_inner());
+        if *hpc != 0 {
+            unsafe {
+                ResizePseudoConsole(*hpc, COORD { X: cols.max(2) as i16, Y: rows.max(1) as i16 });
+            }
         }
     }
 
@@ -160,9 +183,9 @@ impl Drop for Pty {
     fn drop(&mut self) {
         // ClosePseudoConsole may wait for the output pipe to drain; the reader
         // thread keeps draining, but do it off the UI thread to be safe.
-        let (hpc, input, process) = (self.hpc, self.input as isize, self.process as isize);
+        let (hpc, input, process) = (self.hpc.clone(), self.input as isize, self.process as isize);
         std::thread::spawn(move || unsafe {
-            ClosePseudoConsole(hpc);
+            close_pc(&hpc);
             CloseHandle(input as HANDLE);
             let mut code = 0u32;
             if GetExitCodeProcess(process as HANDLE, &mut code) != 0 && code == 259 {
@@ -170,6 +193,15 @@ impl Drop for Pty {
             }
             CloseHandle(process as HANDLE);
         });
+    }
+}
+
+/// Closes the pseudo console once, whichever of the process waiter and `Drop` comes first.
+fn close_pc(hpc: &Mutex<HPCON>) {
+    let mut h = hpc.lock().unwrap_or_else(|e| e.into_inner());
+    if *h != 0 {
+        unsafe { ClosePseudoConsole(*h) };
+        *h = 0;
     }
 }
 
@@ -419,6 +451,34 @@ const DEC_GRAPHICS: [char; 31] = [
 
 pub type Line = Vec<Cell>;
 
+/// A selection in a terminal: two (line, column) ends in the scrollback + screen lines.
+pub type Span = ((usize, usize), (usize, usize));
+
+/// See `Screen::history_mark`.
+#[derive(Clone, Copy)]
+pub struct HistoryMark {
+    scrolled: u64,
+    trimmed: u64,
+    len: usize,
+    alt: bool,
+}
+
+/// Shrinks a screen's `lines` to `rows`: the lines below the cursor row `cy` go first (like
+/// conhost, which keeps the viewport top), then the top lines, returned for the history, so the
+/// cursor stays visible.
+fn shrink_rows(lines: &mut Vec<Line>, cy: &mut usize, rows: usize) -> Vec<Line> {
+    let mut top = Vec::new();
+    while lines.len() > rows {
+        if lines.len() > *cy + 1 {
+            lines.pop();
+        } else {
+            top.push(lines.remove(0));
+            *cy -= 1;
+        }
+    }
+    top
+}
+
 pub struct Screen {
     pub cols: usize,
     pub rows: usize,
@@ -442,6 +502,9 @@ pub struct Screen {
     autowrap: bool,
     state: State,
     params: String,
+    /// The CSI parameters outgrew `params`: the sequence is ignored rather than cut short
+    /// (a cut could split a number).
+    params_overflow: bool,
     osc: String,
     /// The string in progress is a DCS/SOS/PM/APC: consumed, never acted on.
     osc_skip: bool,
@@ -481,6 +544,7 @@ impl Screen {
             autowrap: true,
             state: State::Ground,
             params: String::new(),
+            params_overflow: false,
             osc: String::new(),
             osc_skip: false,
             utf8: Vec::new(),
@@ -523,16 +587,9 @@ impl Screen {
         for l in self.lines.iter_mut() {
             l.resize(cols, Cell::default());
         }
-        // shrinking: drop the lines below the cursor first (like conhost, which keeps the
-        // viewport top), then move top lines into scrollback so the cursor stays visible
-        while self.lines.len() > rows {
-            if self.lines.len() > self.cy + 1 {
-                self.lines.pop();
-            } else {
-                let l = self.lines.remove(0);
-                self.push_scrollback(l);
-                self.cy -= 1;
-            }
+        // (on the alt screen its top lines are dropped: push_scrollback ignores them)
+        for l in shrink_rows(&mut self.lines, &mut self.cy, rows) {
+            self.push_scrollback(l);
         }
         while self.lines.len() < rows {
             self.lines.push(vec![Cell::default(); cols]);
@@ -544,12 +601,47 @@ impl Screen {
         self.cx = self.cx.min(cols - 1);
         self.cy = self.cy.min(rows - 1);
         self.wrap_pending = false;
-        if let Some((saved, _)) = self.alt_saved.as_mut() {
+        // the main screen saved behind the alt screen shrinks the same way, around its saved
+        // cursor row, so its top lines go to the history instead of being cut from the bottom
+        // (taken out meanwhile: push_scrollback ignores lines while the alt screen is on)
+        if let Some((mut saved, (sx, mut sy))) = self.alt_saved.take() {
             for l in saved.iter_mut() {
                 l.resize(cols, Cell::default());
             }
+            for l in shrink_rows(&mut saved, &mut sy, rows) {
+                self.push_scrollback(l);
+            }
             saved.resize(rows, vec![Cell::default(); cols]);
+            self.alt_saved = Some((saved, (sx, sy)));
         }
+    }
+
+    /// The history counters and length, taken before something that may push lines into the
+    /// history (output, a resize) and handed to `follow_history` after it.
+    pub fn history_mark(&self) -> HistoryMark {
+        HistoryMark { scrolled: self.scrolled_total, trimmed: self.trimmed, len: self.scrollback.len(), alt: self.in_alt_screen() }
+    }
+
+    /// Keeps a history view (`scroll` lines up, 0 = following the output) and a selection of
+    /// absolute (line, col) positions on the same text after lines were pushed into the history
+    /// or dropped from the front of a full one since `mark` was taken.
+    pub fn follow_history(&self, mark: HistoryMark, scroll: &mut usize, sel: &mut Option<Span>) {
+        let added = (self.scrolled_total - mark.scrolled) as usize;
+        let dropped = (self.trimmed - mark.trimmed) as usize;
+        // keep the viewport stable when scrolled up into history
+        if *scroll > 0 {
+            *scroll += added;
+        }
+        *scroll = (*scroll).min(self.scrollback.len());
+        if added == 0 && dropped == 0 {
+            return;
+        }
+        // pushed lines keep their absolute index, dropped ones shift every index down; on the
+        // alt screen the history grew under the screen (a resize moves the saved main screen's
+        // top lines there) and the full-screen app redraws it: a selection on it is dropped
+        let alt = mark.alt && self.in_alt_screen();
+        let shift = |(l, c): (usize, usize)| (l >= dropped && !(alt && l >= mark.len)).then(|| (l - dropped, c));
+        *sel = sel.and_then(|(a, b)| Some((shift(a)?, shift(b)?)));
     }
 
     fn push_scrollback(&mut self, mut l: Line) {
@@ -700,11 +792,25 @@ impl Screen {
                 c if (c as u32) < 0x20 || c == '\x7f' => {}
                 c => self.put(c),
             },
+            // controls inside an escape sequence (like xterm): ESC starts it over, CAN / SUB
+            // cancel it, the others (CR, LF, BS ...) run as usual and the sequence goes on
+            State::Esc | State::EscInter(_) if (ch as u32) < 0x20 => {
+                if ch == '\x1b' {
+                    self.state = State::Esc;
+                } else if ch == '\x18' || ch == '\x1a' {
+                    self.state = State::Ground;
+                } else {
+                    let state = std::mem::replace(&mut self.state, State::Ground);
+                    self.handle(ch);
+                    self.state = state;
+                }
+            }
             State::Esc => {
                 self.state = State::Ground;
                 match ch {
                     '[' => {
                         self.params.clear();
+                        self.params_overflow = false;
                         self.state = State::Csi;
                     }
                     // OSC, and DCS/SOS/PM/APC strings that are consumed without effect
@@ -768,9 +874,13 @@ impl Screen {
                 } else if ('\x40'..='\x7e').contains(&ch) {
                     let params = std::mem::take(&mut self.params);
                     self.state = State::Ground;
-                    self.csi(&params, ch);
-                } else if self.params.len() < 64 {
+                    if !std::mem::take(&mut self.params_overflow) {
+                        self.csi(&params, ch);
+                    }
+                } else if self.params.len() < 256 {
                     self.params.push(ch);
+                } else {
+                    self.params_overflow = true;
                 }
             }
             State::Osc => match ch {
@@ -972,17 +1082,16 @@ impl Screen {
             'S' => self.scroll_up(p(0, 1)),
             'T' => self.scroll_down(p(0, 1)),
             'r' => {
+                // like xterm, a bottom past the screen is its last row, and a region that is
+                // still empty (top >= bottom) leaves everything as it was
                 let t = p(0, 1) - 1;
-                let b = p(1, self.rows) - 1;
-                if t < b && b < self.rows {
+                let b = (p(1, self.rows) - 1).min(self.rows - 1);
+                if t < b {
                     self.top = t;
                     self.bottom = b;
-                } else {
-                    self.top = 0;
-                    self.bottom = self.rows - 1;
+                    self.cx = 0;
+                    self.cy = 0;
                 }
-                self.cx = 0;
-                self.cy = 0;
             }
             's' => self.save_cursor(),
             'u' => self.restore_cursor(),
@@ -1003,9 +1112,11 @@ impl Screen {
                 }
             }
             'n' => {
+                // DECDSR (CSI ? 6 n) gets the DEC form of the report: CSI ? row ; col R
+                let dec = if prefix == Some('?') { "?" } else { "" };
                 if ps.first() == Some(&6) {
-                    self.replies.extend_from_slice(format!("\x1b[{};{}R", self.cy + 1, self.cx + 1).as_bytes());
-                } else if ps.first() == Some(&5) {
+                    self.replies.extend_from_slice(format!("\x1b[{dec}{};{}R", self.cy + 1, self.cx + 1).as_bytes());
+                } else if ps.first() == Some(&5) && prefix.is_none() {
                     self.replies.extend_from_slice(b"\x1b[0n");
                 }
             }
@@ -1128,6 +1239,19 @@ pub fn ansi_color(idx: u8, dark: bool) -> u32 {
 
 // ----------------------------------------------------------------- input
 
+/// History lines a wheel `delta` scrolls (3 a 120 notch, > 0 goes up). `acc` keeps the part of a
+/// line not scrolled yet, so the small deltas of a precision touchpad add up; turning the wheel
+/// back drops it.
+pub fn wheel_lines(acc: &mut i32, delta: i32) -> i32 {
+    if (*acc > 0 && delta < 0) || (*acc < 0 && delta > 0) {
+        *acc = 0;
+    }
+    *acc = acc.saturating_add(delta.saturating_mul(3));
+    let lines = *acc / 120;
+    *acc %= 120;
+    lines
+}
+
 /// Translates a non-character key (WM_KEYDOWN) into the VT input sequence.
 pub fn key_sequence(vk: u16, ctrl: bool, shift: bool, alt: bool, app_cursor: bool) -> Option<Vec<u8>> {
     let modc = 1 + (shift as u8) + 2 * (alt as u8) + 4 * (ctrl as u8);
@@ -1187,6 +1311,31 @@ mod tests {
 
     fn text(s: &Screen, row: usize) -> String {
         s.lines[row].iter().map(|c| c.ch).filter(|&c| c != '\0').collect::<String>().trim_end().to_string()
+    }
+
+    /// ConPTY keeps its output pipe open after the process exits: the exit must still be seen.
+    #[test]
+    fn process_exit_is_reported() {
+        let comspec = std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into());
+        let pending = Arc::new(AtomicBool::new(false));
+        let (pty, rx) = Pty::spawn(&format!("\"{comspec}\" /d /c echo hello"), &std::env::temp_dir(), 80, 24, std::ptr::null_mut(), 0, pending).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut out = Vec::new();
+        let mut exited = false;
+        while std::time::Instant::now() < deadline {
+            match rx.recv_timeout(std::time::Duration::from_millis(200)) {
+                Ok(TermEvent::Data(d)) => out.extend(d),
+                Ok(TermEvent::Exited) => {
+                    exited = true;
+                    break;
+                }
+                Err(_) => {}
+            }
+        }
+        assert!(exited, "no exit event; output: {}", String::from_utf8_lossy(&out));
+        assert!(String::from_utf8_lossy(&out).contains("hello"));
+        assert_eq!(pty.exit_code(), Some(0));
+        pty.resize(100, 30); // the closed pseudo console is not used
     }
 
     #[test]
@@ -1346,6 +1495,115 @@ mod tests {
         s.resize(10, 2);
         assert_eq!(s.scrollback.len(), 2);
         assert_eq!(text(&s, 1), "d");
+    }
+
+    /// A shrink pushes lines into a full history (trimming its front): the selection and a view
+    /// scrolled into the history stay on the same text.
+    #[test]
+    fn resize_keeps_selection_and_view() {
+        let mut s = Screen::new(10, 5);
+        s.max_scrollback = 4;
+        s.feed(b"0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9");
+        let top = |s: &Screen, scroll: usize| s.line_text(s.total_lines() - s.rows - scroll, 0, 1);
+        let (mut scroll, mut sel) = (2, Some(((5, 0), (5, 1))));
+        assert_eq!((s.line_text(5, 0, 1), top(&s, scroll)), ("6".into(), "3".into()));
+        let mark = s.history_mark();
+        s.resize(10, 3);
+        assert_eq!((s.scrollback.len(), s.trimmed), (4, 3));
+        s.follow_history(mark, &mut scroll, &mut sel);
+        let ((l, _), _) = sel.unwrap();
+        assert_eq!((s.line_text(l, 0, 1), top(&s, scroll)), ("6".into(), "3".into()));
+        // a selection whose lines left the history is dropped
+        let mut sel = Some(((0, 0), (1, 1)));
+        let mark = s.history_mark();
+        s.resize(10, 2);
+        s.follow_history(mark, &mut scroll, &mut sel);
+        assert!(sel.is_none());
+    }
+
+    /// Shrinking on the alt screen moves the saved main screen's top lines into the history.
+    #[test]
+    fn alt_screen_shrink_keeps_main_history() {
+        let mut s = Screen::new(10, 4);
+        s.feed(b"a\r\nb\r\nc\r\nd\x1b[?1049h\x1b[HALT");
+        s.resize(10, 2);
+        assert_eq!(s.scrollback.len(), 2);
+        assert_eq!((s.line_text(0, 0, 1), s.line_text(1, 0, 1)), ("a".into(), "b".into()));
+        s.feed(b"\x1b[?1049l");
+        assert_eq!((text(&s, 0), text(&s, 1), s.cy), ("c".into(), "d".into(), 1));
+        // growing back adds blank rows below
+        s.feed(b"\x1b[?1049h");
+        s.resize(10, 3);
+        s.feed(b"\x1b[?1049l");
+        assert_eq!((text(&s, 0), text(&s, 1), text(&s, 2)), ("c".into(), "d".into(), "".into()));
+    }
+
+    #[test]
+    fn wheel_adds_up_small_deltas() {
+        let mut acc = 0;
+        assert_eq!(wheel_lines(&mut acc, 120), 3);
+        assert_eq!(wheel_lines(&mut acc, -240), -6);
+        // a precision touchpad's small deltas: 30 * 3 = 90 per 120, one line per 40
+        let lines: i32 = (0..8).map(|_| wheel_lines(&mut acc, 30)).sum();
+        assert_eq!(lines, 6);
+        assert_eq!(wheel_lines(&mut acc, 20), 0);
+        assert_eq!(wheel_lines(&mut acc, 20), 1);
+        // turning back drops what was left of the other direction
+        assert_eq!(wheel_lines(&mut acc, 30), 0);
+        assert_eq!(wheel_lines(&mut acc, -30), 0);
+        assert_eq!(wheel_lines(&mut acc, -20), -1);
+    }
+
+    /// C0 controls inside an escape sequence run and the sequence goes on (like xterm).
+    #[test]
+    fn controls_inside_escape_sequences() {
+        let mut s = Screen::new(10, 3);
+        // ESC ESC starts the escape over
+        s.feed(b"\x1b\x1b[31mX");
+        assert_eq!(text(&s, 0), "X");
+        assert_eq!(s.lines[0][0].fg, Color::Idx(1));
+        s.feed(b"\x1b[0m\x1b[1;1Hab\x1b\r(0q");
+        assert_eq!(text(&s, 0), "\u{2500}b");
+        s.feed(b"\x1b(\x08Bq");
+        assert_eq!((text(&s, 0), s.cx), ("qb".into(), 1));
+        s.feed(b"\x1b\n7");
+        assert_eq!((s.saved.0, s.saved.1), (1, 1));
+        // CAN cancels it
+        s.feed(b"\x1b\x18Z");
+        assert_eq!(text(&s, 1), " Z");
+    }
+
+    #[test]
+    fn scroll_region_bottom_clamped() {
+        let mut s = Screen::new(10, 8);
+        s.feed(b"\x1b[3;3H\x1b[5;99r");
+        assert_eq!((s.top, s.bottom, s.cx, s.cy), (4, 7, 0, 0));
+        // a region left empty after clamping changes nothing
+        s.feed(b"\x1b[3;3H\x1b[8;99r\x1b[4;2r");
+        assert_eq!((s.top, s.bottom, s.cx, s.cy), (4, 7, 2, 2));
+        s.feed(b"\x1b[r");
+        assert_eq!((s.top, s.bottom), (0, 7));
+    }
+
+    #[test]
+    fn dec_cursor_report() {
+        let mut s = Screen::new(10, 5);
+        s.feed(b"\x1b[3;4H\x1b[?6n\x1b[?5n");
+        assert_eq!(s.replies, b"\x1b[?3;4R");
+    }
+
+    #[test]
+    fn overlong_csi_ignored() {
+        let mut s = Screen::new(10, 3);
+        // 300 bytes of parameters: cut short it would be read as some other SGR
+        let long = format!("\x1b[{}31mX", "1;".repeat(150));
+        s.feed(long.as_bytes());
+        assert_eq!(text(&s, 0), "X");
+        assert_eq!((s.lines[0][0].fg, s.lines[0][0].flags), (Color::Default, 0));
+        // a long but sane one still works
+        let sane = format!("\x1b[{}31mY", "0;".repeat(40));
+        s.feed(sane.as_bytes());
+        assert_eq!(s.lines[0][1].fg, Color::Idx(1));
     }
 }
 

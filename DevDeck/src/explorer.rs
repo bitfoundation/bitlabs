@@ -384,7 +384,9 @@ pub fn validate_name(input: &str, nested: bool) -> Result<String, String> {
             return Err(format!("The name '{seg}' is not valid: it can't end with a dot or a space."));
         }
         let stem = seg.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
-        let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit());
+        // COM1..9 / LPT1..9, also with the superscript digits Windows reserves (COM¹)
+        let port = stem.chars().nth(3).filter(|_| stem.chars().count() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")));
+        let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || port.is_some_and(|c| c.is_ascii_digit() || matches!(c, '\u{B9}' | '\u{B2}' | '\u{B3}'));
         if reserved {
             return Err(format!("The name '{seg}' is reserved by Windows."));
         }
@@ -538,16 +540,33 @@ impl App {
     /// Points the file tabs under `old` to `new` (unsaved edits are kept).
     fn renamed_in_tabs(&mut self, old: &str, new: &str) {
         for i in 0..self.tabs.len() {
+            // by the tab's key: a file tab still loading, or showing a message (binary, too
+            // large), follows too
+            let Some(p) = self.tabs[i].key.strip_prefix("file:").and_then(|k| rebase_path(k, old, new)) else { continue };
+            self.tabs[i].key = format!("file:{p}");
             let v = if i == self.tab_active { &mut self.view } else { &mut self.tabs[i].view };
-            if let MainView::File(f) = v {
-                if f.change.is_some() {
-                    continue;
-                }
-                if let Some(p) = rebase_path(&f.path, old, new) {
+            match v {
+                MainView::File(f) if f.change.is_none() => {
                     f.title = short_name(&p).to_string();
                     f.path = p.clone();
-                    self.tabs[i].key = format!("file:{p}");
                 }
+                MainView::Message(t, _) => *t = short_name(&p).to_string(),
+                // still loading the old path: that load is dropped and the new path loads
+                MainView::Loading(_) => {
+                    *v = MainView::Loading(p.clone());
+                    self.view_gen += 1;
+                    let gen = self.view_gen;
+                    self.tabs[i].gen = gen;
+                    if let Some(root) = self.folder() {
+                        let (tx, hwnd) = (self.tx.clone(), self.hwnd as isize);
+                        std::thread::spawn(move || {
+                            let view = load_text(&root, &p);
+                            let _ = tx.send(JobResult::View { gen, view, keep_scroll: false });
+                            post(hwnd);
+                        });
+                    }
+                }
+                _ => {}
             }
         }
         self.invalidate();
@@ -580,7 +599,7 @@ impl App {
         // close the tabs of the deleted files; ones with unsaved changes stay open (saving
         // creates the file again), like VS Code
         for k in (0..self.tabs.len()).rev() {
-            let gone = matches!(self.tab_view(k), MainView::File(f) if f.change.is_none() && rebase_path(&f.path, path, "").is_some());
+            let gone = self.tabs[k].key.strip_prefix("file:").is_some_and(|p| rebase_path(p, path, "").is_some());
             if gone && !self.tab_dirty(k) {
                 self.close_tab_now(k);
             }
@@ -643,6 +662,9 @@ mod tests {
         assert!(validate_name("", true).is_err());
         assert!(validate_name("a/../b", true).is_err());
         assert!(validate_name("what?.txt", false).is_err());
+        assert!(validate_name("COM\u{B9}.txt", false).is_err());
+        assert!(validate_name("lpt3", false).is_err());
+        assert!(validate_name("COM10", false).is_ok());
         assert!(validate_name("name.", false).is_err());
         assert!(validate_name("nul.txt", false).is_err());
         assert!(validate_name("COM1", false).is_err());

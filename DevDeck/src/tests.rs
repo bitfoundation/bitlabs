@@ -410,3 +410,46 @@ fn quick_open_lists_files() {
     all.retain(|p| !p.starts_with("target/"));
     assert_eq!(all, vec![".gitignore", "new.txt", "src/main.rs"]);
 }
+
+#[test]
+fn error_messages_show_the_error_line() {
+    let out = |stderr: &str| git::Output { code: 1, stdout: Vec::new(), stderr: stderr.to_string() };
+    // a warning printed before the error (autocrlf while staging)
+    let e = git::error_from(&out("warning: in the working copy of 'a.txt', LF will be replaced by CRLF the next time Git touches it\nerror: open(\"b.txt\"): Permission denied\nerror: unable to index file 'b.txt'\nfatal: adding files failed\n"));
+    assert_eq!(e.message, "Git: open(\"b.txt\"): Permission denied");
+    // a progress line before the error
+    let e = git::error_from(&out("Cloning into 'xx'...\nfatal: unable to access 'https://x/': Could not resolve host: x\n"));
+    assert_eq!(e.message, "Git: unable to access 'https://x/': Could not resolve host: x");
+    // a push a server hook refused is not fixed by pulling
+    let e = git::error_from(&out("remote: denied\nTo x\n ! [remote rejected] main -> main (pre-receive hook declined)\nerror: failed to push some refs to 'x'\n"));
+    assert_eq!(e.message, "Git: The remote refused the push: pre-receive hook declined");
+    let e = git::error_from(&out("remote: error: GH006: Protected branch update failed for refs/heads/main.\nTo x\n ! [remote rejected] main -> main (protected branch hook declined)\nerror: failed to push some refs to 'x'\n"));
+    assert_eq!(e.message, "Git: The remote refused the push: GH006: Protected branch update failed for refs/heads/main.");
+    let e = git::error_from(&out("To x\n ! [rejected]        main -> main (fetch first)\nerror: failed to push some refs to 'x'\n"));
+    assert!(e.message.contains("Pull"), "{}", e.message);
+}
+
+#[test]
+fn pull_survives_a_moved_remote_tag() {
+    let base = std::env::temp_dir().join(format!("devdeck-pull-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let g = |dir: &std::path::Path, a: &[&str]| {
+        let o = git::run(dir, a, None, true);
+        assert!(o.ok(), "git {a:?}: {}", o.stderr);
+    };
+    g(&base, &["init", "-q", "--bare", "r.git"]);
+    g(&base, &["clone", "-q", "r.git", "a"]);
+    let (a, b) = (base.join("a"), base.join("b"));
+    g(&a, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "1"]);
+    g(&a, &["tag", "v1"]);
+    g(&a, &["push", "-q", "origin", "HEAD:refs/heads/main", "--tags"]);
+    g(&base, &["clone", "-q", "-b", "main", "r.git", "b"]);
+    g(&a, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "2"]);
+    g(&a, &["tag", "-f", "v1"]);
+    g(&a, &["push", "-q", "-f", "origin", "HEAD:refs/heads/main", "--tags"]);
+    crate::app::pull_with_tags(&b, false).unwrap();
+    let head = |d: &std::path::Path| git::run(d, &["rev-parse", "HEAD"], None, true).text();
+    assert_eq!(head(&b), head(&a));
+    let _ = std::fs::remove_dir_all(&base);
+}

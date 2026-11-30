@@ -29,6 +29,8 @@ pub struct TermSession {
     pub editor: bool,
     /// History scroll offset in lines (0 = following the output).
     pub scroll: usize,
+    /// Wheel movement not yet scrolled (in 1/120 lines): precision touchpads send small deltas.
+    pub wheel_acc: i32,
     pub sel: TermSel,
     /// Working directory it was started in when not the open folder ("Open in Integrated
     /// Terminal"); a restart after the shell exits starts there again.
@@ -175,13 +177,13 @@ impl App {
         let id = self.term_next_id;
         self.term_next_id += 1;
         match Pty::spawn(&shell.cmd, &cwd, cols as u16, rows as u16, self.hwnd, WM_TERM, self.term_pending.clone()) {
-            Ok((pty, rx)) => TermSession { id, pty: Some(pty), rx, screen: Screen::new(cols, rows), shell, exited: None, custom_name: None, editor, scroll: 0, sel: None, cwd: dir },
+            Ok((pty, rx)) => TermSession { id, pty: Some(pty), rx, screen: Screen::new(cols, rows), shell, exited: None, custom_name: None, editor, scroll: 0, wheel_acc: 0, sel: None, cwd: dir },
             Err(e) => {
                 let mut screen = Screen::new(cols, rows);
                 screen.feed(format!("\x1b[31m{e}\x1b[0m\r\n").as_bytes());
                 let (_, rx) = std::sync::mpsc::channel();
                 self.error(e.clone());
-                TermSession { id, pty: None, rx, screen, shell, exited: Some(e), custom_name: None, editor, scroll: 0, sel: None, cwd: dir }
+                TermSession { id, pty: None, rx, screen, shell, exited: Some(e), custom_name: None, editor, scroll: 0, wheel_acc: 0, sel: None, cwd: dir }
             }
         }
     }
@@ -559,8 +561,10 @@ impl App {
         for t in &mut self.terms {
             let Some((cols, rows)) = (if t.editor { editor } else { panel }) else { continue };
             if t.screen.cols != cols || t.screen.rows != rows {
+                // a shrink pushes top lines into a history that may be full
+                let mark = t.screen.history_mark();
                 t.screen.resize(cols, rows);
-                t.scroll = t.scroll.min(t.screen.scrollback.len());
+                t.screen.follow_history(mark, &mut t.scroll, &mut t.sel);
                 if let Some(p) = &t.pty {
                     p.resize(cols as u16, rows as u16);
                 }
@@ -578,7 +582,7 @@ impl App {
         let shown = [self.panel_term().filter(|_| self.terminal_visible()), self.editor_term()];
         let mut more = false;
         for (i, t) in self.terms.iter_mut().enumerate() {
-            let (before, trimmed) = (t.screen.scrolled_total, t.screen.trimmed);
+            let mark = t.screen.history_mark();
             let mut exited = false;
             // a budget per message: a flood of output (cat of a big log) lets the window paint
             // and take input in between
@@ -625,16 +629,8 @@ impl App {
                 t.exited = Some(msg);
                 any = true;
             }
-            // keep the viewport stable when scrolled up into history
-            if t.scroll > 0 {
-                let added = (t.screen.scrolled_total - before) as usize;
-                t.scroll = (t.scroll + added).min(t.screen.scrollback.len());
-            }
-            // lines dropped from a full history shift the absolute indexes the selection uses
-            let d = (t.screen.trimmed - trimmed) as usize;
-            if d > 0 {
-                t.sel = t.sel.and_then(|(a, b)| (a.0 >= d && b.0 >= d).then(|| ((a.0 - d, a.1), (b.0 - d, b.1))));
-            }
+            // keep the viewport and the selection on the same text
+            t.screen.follow_history(mark, &mut t.scroll, &mut t.sel);
         }
         if more && !self.term_pending.swap(true, Ordering::SeqCst) {
             unsafe {
@@ -807,6 +803,16 @@ impl App {
     /// Scrolls the terminal that gets input.
     pub fn term_scroll_by(&mut self, lines: i32) {
         if let Some(i) = self.term_target() {
+            self.term_scroll_at(i, lines);
+        }
+    }
+
+    /// Mouse wheel over terminal `i`: 3 lines a notch, and the part of a line that small
+    /// (touchpad) deltas add up to is kept for the next one.
+    pub fn term_wheel(&mut self, i: usize, delta: i32) {
+        let Some(t) = self.terms.get_mut(i) else { return };
+        let lines = term::wheel_lines(&mut t.wheel_acc, delta);
+        if lines != 0 {
             self.term_scroll_at(i, lines);
         }
     }
