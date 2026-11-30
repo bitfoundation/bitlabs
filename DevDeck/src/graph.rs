@@ -21,6 +21,12 @@ pub struct GraphRow {
 
 pub fn compute(commits: &[Commit], head_branch: Option<&str>, upstream: Option<&str>, head_sha: Option<&str>) -> Vec<GraphRow> {
     let label_color = |c: &Commit| -> Option<u8> {
+        // the Incoming / Outgoing Changes nodes take the color of the side they summarize
+        match c.hash.as_str() {
+            crate::history::INCOMING => return Some(COLOR_REMOTE),
+            crate::history::OUTGOING => return Some(COLOR_REF),
+            _ => {}
+        }
         for r in &c.refs {
             if r.kind == RefKind::Head && Some(r.name.as_str()) == head_branch {
                 return Some(COLOR_REF);

@@ -6,23 +6,37 @@
 //! search. The map is built once per text version and width, with a fast path for lines that
 //! fit; the rows of a line are only split when painted.
 
-use crate::app::*;
-use crate::editor::{col_at_vcol, TAB};
+use std::sync::Arc;
 
-/// A row may end after these chars, or before the ones in BREAK_BEFORE (VS Code's ASCII set).
-const BREAK_AFTER: &str = " \t})]?|/&.,;";
-const BREAK_BEFORE: &str = "([{+";
+use crate::app::*;
+use crate::editor::{col_at_vcol_from, TAB};
+
 /// Narrowest wrap width, in columns.
 const MIN_COLS: usize = 8;
 
+/// A row may end after the chars of class 1, or before the ones of class 2 (VS Code's ASCII
+/// break sets " \t})]?|/&.,;" and "([{+"); a match is cheaper than searching the sets for every
+/// char, which counts on lines of megabytes.
+fn brk(ch: char) -> u8 {
+    match ch {
+        ' ' | '\t' | '}' | ')' | ']' | '?' | '|' | '/' | '&' | '.' | ',' | ';' => 1,
+        '(' | '[' | '{' | '+' => 2,
+        _ => 0,
+    }
+}
+
 /// One visual row of a line: chars `s..e`, visual columns `vs..ve` (tabs expanded from the
-/// line start).
+/// line start), shown from screen column `x` of the text area (the wrapped indentation of a
+/// continuation row; 0 on the first row). `b` is the byte offset of char `s`, so a row deep in
+/// a huge line is reached without walking the chars before it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Seg {
     pub s: usize,
     pub e: usize,
     pub vs: usize,
     pub ve: usize,
+    pub x: usize,
+    pub b: usize,
 }
 
 /// The line fits on one row (no tab, no more bytes than columns).
@@ -30,42 +44,75 @@ fn fits(line: &str, cols: usize) -> bool {
     line.len() <= cols && !line.as_bytes().contains(&b'\t')
 }
 
-/// The visual rows of `line` wrapped at `cols` columns (one row when `cols` is None).
+/// The visual rows of `line` wrapped at `cols` columns (one row when `cols` is None), each
+/// starting at the left edge (diffs).
 pub fn segments(line: &str, cols: Option<usize>) -> Vec<Seg> {
+    wrap_line(line, cols, false)
+}
+
+/// The visual rows of a file view's line: like VS Code's default `editor.wrappingIndent:
+/// same`, the continuation rows start at the line's indentation.
+pub fn segments_indented(line: &str, cols: Option<usize>) -> Vec<Seg> {
+    wrap_line(line, cols, true)
+}
+
+/// Indentation of the continuation rows of `line` (VS Code's computeWrappedTextIndentLength):
+/// the visual width of its leading whitespace; none for a blank line, or when not even a wide
+/// char would fit after it.
+fn wrap_indent(line: &str, cols: usize) -> usize {
+    let mut v = 0;
+    for ch in line.chars() {
+        match ch {
+            ' ' => v += 1,
+            '\t' => v += TAB - v % TAB,
+            _ => return if v + 2 > cols { 0 } else { v },
+        }
+    }
+    0
+}
+
+fn wrap_line(line: &str, cols: Option<usize>, indented: bool) -> Vec<Seg> {
     let Some(cols) = cols.map(|c| c.max(MIN_COLS)) else {
-        return vec![Seg { s: 0, e: usize::MAX >> 1, vs: 0, ve: usize::MAX >> 1 }];
+        return vec![Seg { s: 0, e: usize::MAX >> 1, vs: 0, ve: usize::MAX >> 1, x: 0, b: 0 }];
     };
     if fits(line, cols) {
         let n = line.chars().count();
-        return vec![Seg { s: 0, e: n, vs: 0, ve: n }];
+        return vec![Seg { s: 0, e: n, vs: 0, ve: n, x: 0, b: 0 }];
     }
+    let ind = if indented { wrap_indent(line, cols) } else { 0 };
     let mut out = Vec::new();
-    let (mut start, mut start_v) = (0usize, 0usize);
-    // where the next row may start: (char column, visual column)
-    let mut cand: Option<(usize, usize)> = None;
+    let (mut start, mut start_v, mut start_b) = (0usize, 0usize, 0usize);
+    // the first row has all the columns, the others what the indentation leaves
+    let mut width = cols;
+    // where the next row may start: (char column, visual column, byte)
+    let mut cand: Option<(usize, usize, usize)> = None;
     let (mut i, mut v) = (0usize, 0usize);
-    for ch in line.chars() {
+    for (at, ch) in line.char_indices() {
         let w = if ch == '\t' { TAB - v % TAB } else { 1 };
-        if i > start && BREAK_BEFORE.contains(ch) {
-            cand = Some((i, v));
+        let kind = brk(ch);
+        if i > start && kind == 2 {
+            cand = Some((i, v, at));
         }
-        while i > start && v + w - start_v > cols {
-            let (bc, bv) = match cand {
+        while i > start && v + w - start_v > width {
+            let (bc, bv, bb) = match cand {
                 Some(c) if c.0 > start => c,
                 // a word longer than the row is cut
-                _ => (i, v),
+                _ => (i, v, at),
             };
-            out.push(Seg { s: start, e: bc, vs: start_v, ve: bv });
-            (start, start_v) = (bc, bv);
+            let x = if out.is_empty() { 0 } else { ind };
+            out.push(Seg { s: start, e: bc, vs: start_v, ve: bv, x, b: start_b });
+            (start, start_v, start_b) = (bc, bv, bb);
             cand = None;
+            width = cols - ind;
         }
         v += w;
         i += 1;
-        if BREAK_AFTER.contains(ch) {
-            cand = Some((i, v));
+        if kind == 1 {
+            cand = Some((i, v, at + ch.len_utf8()));
         }
     }
-    out.push(Seg { s: start, e: i, vs: start_v, ve: v });
+    let x = if out.is_empty() { 0 } else { ind };
+    out.push(Seg { s: start, e: i, vs: start_v, ve: v, x, b: start_b });
     out
 }
 
@@ -83,14 +130,64 @@ pub fn seg_of(segs: &[Seg], c: usize) -> usize {
     segs.partition_point(|g| g.s <= c).saturating_sub(1)
 }
 
-/// Char column in row `k` of `line` at visual column `want2` (in half columns) from the
-/// row's start; a row other than the last ends before its last char (its end is the next
-/// row's start).
+/// Char column in row `k` of `line` at screen column `want2` (in half columns) from the left
+/// of the text; a row other than the last ends before its last char (its end is the next
+/// row's start), and a point in a continuation row's indentation goes to the row's start.
 pub fn col_in_seg(line: &str, segs: &[Seg], k: usize, want2: usize) -> usize {
     let g = segs[k];
-    let c = col_at_vcol(line, g.vs * 2 + want2);
+    let c = col_at_vcol_from(line, (g.s, g.vs, g.b), g.vs * 2 + want2.saturating_sub(g.x * 2));
     let last = k + 1 == segs.len();
     c.clamp(g.s, if last || g.e == g.s { g.e } else { g.e - 1 })
+}
+
+/// Lines longer than this (in bytes) keep their rows in a `SegCache`: splitting a line of
+/// megabytes on every paint, caret move and key would make typing in it slow.
+const CACHE_MIN: usize = 4096;
+/// Long lines whose rows are kept (the caret's and the ones in view).
+const CACHE_LEN: usize = 8;
+
+/// The rows of a file view's long lines for one text version and width. It lives in the view,
+/// so its memory goes with it.
+#[derive(Default)]
+pub struct SegCache(std::cell::RefCell<Vec<SegEntry>>);
+
+/// (line, text version, columns, rows) of a long line.
+type SegEntry = (usize, u64, usize, Arc<[Seg]>);
+
+impl SegCache {
+    /// The rows of line `li` (text `line` at text version `version`), from the cache when the
+    /// line is long.
+    pub fn get(&self, li: usize, version: u64, line: &str, cols: Option<usize>) -> Arc<[Seg]> {
+        let Some(c) = cols.filter(|_| line.len() >= CACHE_MIN) else { return segments_indented(line, cols).into() };
+        let mut v = self.0.borrow_mut();
+        if let Some(e) = v.iter().find(|e| e.0 == li && e.1 == version && e.2 == c) {
+            return e.3.clone();
+        }
+        let segs: Arc<[Seg]> = segments_indented(line, Some(c)).into();
+        // rows of another text version or width are never asked for again
+        v.retain(|e| e.1 == version && e.2 == c);
+        if v.len() >= CACHE_LEN {
+            v.remove(0);
+        }
+        v.push((li, version, c, segs.clone()));
+        segs
+    }
+
+    /// Number of visual rows of line `li`, without splitting a line that fits.
+    pub fn rows(&self, li: usize, version: u64, line: &str, cols: usize) -> usize {
+        if fits(line, cols.max(MIN_COLS)) {
+            1
+        } else {
+            self.get(li, version, line, Some(cols)).len()
+        }
+    }
+}
+
+impl FileView {
+    /// The visual rows of line `li` (one row without word wrap).
+    pub fn segs(&self, li: usize, cols: Option<usize>) -> Arc<[Seg]> {
+        self.ed.segs.get(li, self.ed.version, &self.lines[li], cols)
+    }
 }
 
 /// First visual row of each row of the active view, for one text version and width.
@@ -193,7 +290,7 @@ impl App {
                         push(1);
                         c += 1;
                     }
-                    push(row_count(l, cols));
+                    push(f.ed.segs.rows(li, f.ed.version, l, cols));
                 }
             }
             MainView::Diff(d) => {
@@ -273,7 +370,7 @@ mod tests {
         assert_eq!(rows("foo.bar.baz.qux", 9), ["foo.bar.", "baz.qux"]);
         // tabs count to the next stop from the line start
         let s = segments("\t\tabcdefgh", Some(10));
-        assert_eq!(s[0], Seg { s: 0, e: 2, vs: 0, ve: 8 });
+        assert_eq!(s[0], Seg { s: 0, e: 2, vs: 0, ve: 8, x: 0, b: 0 });
         assert_eq!(s.len(), 2);
         assert_eq!(row_count("x".repeat(100).as_str(), 10), 10);
         assert_eq!(row_count("", 10), 1);
@@ -308,5 +405,45 @@ mod tests {
         assert_eq!(col_in_seg(line, &segs, 0, 40), 4);
         assert_eq!(col_in_seg(line, &segs, 2, 40), 14);
         assert_eq!(col_in_seg(line, &segs, 1, 2), 6);
+    }
+
+    #[test]
+    fn continuation_rows_keep_the_indentation() {
+        let line = "\tfoo bar baz qux";
+        let segs = segments_indented(line, Some(12));
+        let chars: Vec<char> = line.chars().collect();
+        let rows: Vec<String> = segs.iter().map(|g| chars[g.s..g.e].iter().collect()).collect();
+        assert_eq!(rows, ["\tfoo bar ", "baz qux"]);
+        assert_eq!((segs[0].x, segs[1].x), (0, 4));
+        // a continuation row is as wide as the indentation leaves
+        assert!(segs.iter().all(|g| g.x + g.ve - g.vs <= 12));
+        assert_eq!(segs[1].b, line.find("baz").unwrap());
+        // clicks: the indentation goes to the row's start, then columns count after it
+        assert_eq!(col_in_seg(line, &segs, 1, 2), 9);
+        assert_eq!(col_in_seg(line, &segs, 1, 4 * 2 + 3), 11);
+        // diffs don't indent; a blank line or one too indented neither
+        assert!(segments(line, Some(12)).iter().all(|g| g.x == 0));
+        assert!(segments_indented(&format!("{}x", " ".repeat(20)), Some(12)).iter().all(|g| g.x == 0));
+        let s = segments_indented("  é€ab cd ef gh ij", Some(8));
+        assert!(s.windows(2).all(|w| w[0].e == w[1].s));
+        let line = "  é€ab cd ef gh ij";
+        assert!(s.iter().all(|g| line[g.b..].chars().count() == line.chars().count() - g.s));
+    }
+
+    #[test]
+    fn long_lines_keep_their_rows() {
+        let c = SegCache::default();
+        let line = "word ".repeat(2000);
+        let a = c.get(3, 1, &line, Some(80));
+        let b = c.get(3, 1, &line, Some(80));
+        assert!(Arc::ptr_eq(&a, &b));
+        assert_eq!(c.rows(3, 1, &line, 80), a.len());
+        // another text version is split again, and the old rows go
+        let d = c.get(3, 2, &line, Some(80));
+        assert!(!Arc::ptr_eq(&a, &d));
+        assert_eq!(c.0.borrow().len(), 1);
+        // short lines are not kept
+        c.get(0, 2, "short", Some(80));
+        assert_eq!(c.0.borrow().len(), 1);
     }
 }

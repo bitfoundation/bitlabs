@@ -32,6 +32,8 @@ pub const TIMER_SEARCH: usize = 5;
 pub type Then = Box<dyn FnOnce(&mut App) + Send>;
 pub type OnErr = Box<dyn FnOnce(&mut App, &GitError) -> bool + Send>;
 
+// results only pass through the channel, one at a time: their size doesn't matter
+#[allow(clippy::large_enum_variant)]
 pub enum JobResult {
     Refresh { gen: u64, status: GitResult<Status>, refs: Vec<RefInfo>, stashes: Vec<Stash>, ignored: Option<HashSet<String>> },
     Log { gen: u64, commits: Vec<Commit>, more: bool, append: bool },
@@ -43,6 +45,8 @@ pub enum JobResult {
     Op { title: String, root: Option<PathBuf>, result: GitResult<String>, then: Option<Then>, on_err: Option<OnErr> },
     /// Matches of the Search view (see `search.rs`).
     Search { gen: u64, query: crate::search::SQuery, files: Vec<crate::search::SFile>, capped: bool },
+    /// Search results of files that changed since the search (see `search.rs`).
+    SearchUpdate(crate::search::SUpdate),
 }
 
 pub struct Repo {
@@ -159,6 +163,13 @@ pub struct DiffView {
     /// The file isn't all UTF-8: its other bytes are kept as `git::RAW_BASE` characters, and
     /// patches of its lines are written back as bytes.
     pub raw: git::Raw,
+    /// Lines that differ only in leading / trailing whitespace were made unchanged (Ignore
+    /// Trim Whitespace): `fd` is for showing only, so lines can't be staged or reverted.
+    pub ws: bool,
+    /// Rows were built with the unchanged regions collapsed.
+    pub compact: bool,
+    /// Collapsed regions shown with a click on their separator, by their first line.
+    pub unfolded: HashSet<LineId>,
 }
 
 /// A text selection in a diff: `side` 0 is the original (or the inline column), 1 the
@@ -222,6 +233,8 @@ pub struct CommitView {
     pub parent: Option<String>,
     pub sel: Option<usize>,
     pub stash: Option<usize>,
+    /// Set when the view compares two refs (or a ref and the working tree) instead.
+    pub compare: Option<crate::history::Compare>,
 }
 
 pub enum MainView {
@@ -383,6 +396,8 @@ pub enum Hit {
     SearchAct(usize, u8),
     ActivityView(u8),
     DiffRow(usize),
+    /// The separator row `.0` of a collapsed unchanged region (a click shows it).
+    DiffFold(usize),
     DiffBlock(usize, u8),
     DiffBack,
     /// The text of an editable file.
@@ -437,6 +452,9 @@ pub enum Drag {
     /// Dragging editor tab `.0` to reorder it; `.1` is the x where the drag started, `.2`
     /// whether the mouse moved far enough to count as a drag.
     Tab(usize, i32, bool),
+    /// Dragging an Explorer row onto a folder (moves it there): where the drag started. The
+    /// dragged path and the folder under the mouse are in `Explorer`.
+    Explorer(i32, i32),
 }
 
 #[derive(Clone, Copy)]
@@ -496,6 +514,16 @@ cmds! {
     CommitAll => "Git: Commit All", "Ctrl+Shift+Enter";
     CommitPush => "Git: Commit & Push", "";
     CommitSync => "Git: Commit & Sync", "";
+    CommitSignedOff => "Git: Commit (Signed Off)", "";
+    CommitAllSignedOff => "Git: Commit All (Signed Off)", "";
+    CommitNoVerify => "Git: Commit (No Verify)", "";
+    CommitEmpty => "Git: Commit Empty", "";
+    ToggleAutofetch => "Git: Toggle Auto Fetch", "";
+    ToggleInputValidation => "Git: Toggle Commit Input Validation", "";
+    ToggleUntrackedSeparate => "Git: Toggle Untracked Changes in Separate Group", "";
+    ToggleBranchProtection => "Git: Toggle Branch Protection (main, master)", "";
+    StageAllUntracked => "Git: Stage All Untracked Changes", "";
+    DiscardAllUntracked => "Git: Discard All Untracked Changes", "";
     UndoCommit => "Git: Undo Last Commit", "";
     StageAll => "Git: Stage All Changes", "";
     UnstageAll => "Git: Unstage All Changes", "";
@@ -558,6 +586,11 @@ cmds! {
     RenameTerminal => "Terminal: Rename...", "";
     SelectShell => "Terminal: Select Default Profile", "";
     ClearTerminal => "Terminal: Clear", "";
+    TermFocusFind => "Terminal: Focus Find", "Ctrl+F";
+    TermFindNext => "Terminal: Find Next", "F3";
+    TermFindPrev => "Terminal: Find Previous", "Shift+F3";
+    RunSelectedText => "Terminal: Run Selected Text In Active Terminal", "";
+    AskBeforeMultiLinePaste => "Terminal: Ask Before Pasting Multiple Lines Again", "";
     ClaudeOpen => "Claude Code: Open", "";
     ClaudeNew => "Claude Code: New Session", "Ctrl+Shift+A";
     CodexOpen => "Codex: Open", "";
@@ -571,8 +604,11 @@ cmds! {
     KeepEditor => "View: Keep Editor", "";
     PinEditor => "View: Pin Editor", "";
     UnpinEditor => "View: Unpin Editor", "";
-    NextEditor => "View: Open Next Editor", "Ctrl+Tab";
-    PrevEditor => "View: Open Previous Editor", "Ctrl+Shift+Tab";
+    NextEditor => "View: Open Next Editor", "Ctrl+PageDown";
+    PrevEditor => "View: Open Previous Editor", "Ctrl+PageUp";
+    QuickOpenRecentEditor => "View: Quick Open Previous Recently Used Editor in Group", "Ctrl+Tab";
+    QuickOpenLeastRecentEditor => "View: Quick Open Least Recently Used Editor in Group", "Ctrl+Shift+Tab";
+    ReopenClosedEditor => "View: Reopen Closed Editor", "Ctrl+Shift+T";
     TogglePanelMax => "View: Toggle Maximized Panel", "Ctrl+Shift+M";
     PanelRestore => "View: Restore Panel Size", "";
     PanelFullWidth => "View: Panel Full Width", "";
@@ -608,10 +644,34 @@ cmds! {
     ToggleTreeView => "Source Control: Toggle View as Tree / List", "";
     ToggleInline => "Diff: Toggle Inline View", "";
     ToggleCompact => "Diff: Toggle Collapse Unchanged Regions", "";
+    ToggleIgnoreWs => "Diff: Toggle Ignore Trim Whitespace", "";
     ToggleWordWrap => "View: Toggle Word Wrap", "Alt+Z";
+    MoveLinesUp => "Move Line Up", "Alt+Up";
+    MoveLinesDown => "Move Line Down", "Alt+Down";
+    CopyLinesUp => "Copy Line Up", "Shift+Alt+Up";
+    CopyLinesDown => "Copy Line Down", "Shift+Alt+Down";
+    DeleteLines => "Delete Line", "Ctrl+Shift+K";
+    ExpandLineSelection => "Expand Line Selection", "Ctrl+L";
+    CommentLine => "Toggle Line Comment", "Ctrl+/";
+    BlockComment => "Toggle Block Comment", "Shift+Alt+A";
+    IndentLines => "Indent Line", "Ctrl+]";
+    OutdentLines => "Outdent Line", "Ctrl+[";
+    JumpToBracket => "Go to Bracket", "Ctrl+Shift+\\";
+    CursorUndo => "Cursor Undo", "Ctrl+U";
+    TrimWhitespace => "Trim Trailing Whitespace", "";
+    ToggleTrimOnSave => "Files: Toggle Trim Trailing Whitespace on Save", "";
+    ToggleFinalNewline => "Files: Toggle Insert Final Newline on Save", "";
+    ChangeEol => "Change End of Line Sequence", "";
+    ChangeEncoding => "Change File Encoding", "";
     ToggleGraphAll => "Graph: Toggle Show All Branches", "";
+    GraphPickRefs => "Graph: Select Branches to Show...", "";
+    GraphSearch => "Git: Search Graph...", "";
+    GraphClearSearch => "Git: Clear Graph Search", "";
+    CompareRefs => "Git: Compare References...", "";
     NextChange => "Diff: Go to Next Change", "F7";
     PrevChange => "Diff: Go to Previous Change", "Shift+F7";
+    ShowNextChange => "Show Next Change", "Alt+F5";
+    ShowPrevChange => "Show Previous Change", "Shift+Alt+F5";
     FocusCommit => "Source Control: Focus Commit Message", "Ctrl+Shift+G";
     ClearOutput => "Output: Clear", "";
     About => "Help: About", "";
@@ -643,7 +703,7 @@ pub struct App {
     /// Indent level of each row in `crows` (tree view).
     pub crow_depth: Vec<u8>,
     pub cdirs: Vec<DirRow>,
-    pub collapsed: [bool; 3],
+    pub collapsed: [bool; 4],
     /// Collapsed tree folders: (group id, folder path).
     pub collapsed_dirs: HashSet<(u8, String)>,
     pub sel: HashSet<(u8, String)>,
@@ -666,6 +726,8 @@ pub struct App {
     pub view: MainView,
     /// Editor tabs; `view` holds the active tab's view.
     pub tabs: Vec<crate::tabs::EditorTab>,
+    /// Closed tabs "Reopen Closed Editor" can bring back.
+    pub reopen: crate::tabs::Reopen,
     pub tab_active: usize,
     pub view_gen: u64,
     pub ops: Vec<String>,
@@ -681,6 +743,8 @@ pub struct App {
     pub commit_edit: HWND,
     /// MERGE_MSG put into the commit box, to take it back out when the merge is aborted.
     pub merge_prefill: Option<String>,
+    /// Commit message history, length hint, auto fetch (see `scm.rs`).
+    pub scm: crate::scm::Scm,
     pub overlay_edit: HWND,
     /// The commit box when it had the keyboard as an overlay opened: it gets it back after.
     pub overlay_prev_focus: HWND,
@@ -699,7 +763,7 @@ pub struct App {
     pub overlay_bounds: Option<RECT>,
     /// Edit control and overlay rectangles the window region of the commit box, the find box
     /// and the replace box was last cut for (None = unclipped).
-    pub edit_clip: [Option<[i32; 8]>; 5],
+    pub edit_clip: [Option<[i32; 8]>; 7],
     /// Find / Replace widget of file views.
     pub find: crate::find::Find,
     /// Search view (find / replace in files).
@@ -709,8 +773,12 @@ pub struct App {
     /// Columns of the widest line of a file view, for the horizontal scroll bar: (view id,
     /// text version, columns).
     pub file_cols: std::cell::Cell<(u64, u64, usize)>,
+    /// Change markers of the file in the editor (see `quickdiff.rs`).
+    pub qd: crate::quickdiff::QuickDiff,
     pub l: Layout,
     pub graph_sel: Option<usize>,
+    /// Graph search and branch filter.
+    pub hist: crate::history::GraphState,
     pub git_version: Option<String>,
     pub buf: (HDC, HBITMAP, i32, i32),
     pub output_seen: usize,
@@ -766,6 +834,7 @@ pub fn group_id(g: Group) -> u8 {
         Group::Merge => 0,
         Group::Staged => 1,
         Group::Changes => 2,
+        Group::Untracked => 3,
     }
 }
 
@@ -774,6 +843,7 @@ pub fn group_label(g: Group) -> &'static str {
         Group::Merge => "Merge Changes",
         Group::Staged => "Staged Changes",
         Group::Changes => "Changes",
+        Group::Untracked => "Untracked Changes",
     }
 }
 
@@ -822,7 +892,7 @@ impl App {
             crows: Vec::new(),
             crow_depth: Vec::new(),
             cdirs: Vec::new(),
-            collapsed: [false; 3],
+            collapsed: [false; 4],
             collapsed_dirs: HashSet::new(),
             sel: HashSet::new(),
             focus_row: None,
@@ -831,6 +901,7 @@ impl App {
             hscroll: 0,
             view: MainView::Empty,
             tabs: Vec::new(),
+            reopen: Default::default(),
             tab_active: 0,
             view_gen: 0,
             ops: Vec::new(),
@@ -846,6 +917,7 @@ impl App {
             focus: Focus::Changes,
             commit_edit: std::ptr::null_mut(),
             merge_prefill: None,
+            scm: Default::default(),
             overlay_edit: std::ptr::null_mut(),
             overlay_prev_focus: std::ptr::null_mut(),
             saved_focus: std::ptr::null_mut(),
@@ -855,13 +927,15 @@ impl App {
             edit_brush: std::ptr::null_mut(),
             edit_lines: 1,
             overlay_bounds: None,
-            edit_clip: [None; 5],
+            edit_clip: [None; 7],
             find: crate::find::Find::new(),
             srch: Default::default(),
             wrap: None,
             file_cols: std::cell::Cell::new((0, 0, 0)),
+            qd: Default::default(),
             l: Layout::default(),
             graph_sel: None,
+            hist: Default::default(),
             brows: Vec::new(),
             ex: crate::explorer::Explorer::default(),
             branch_sel: None,
@@ -1077,6 +1151,7 @@ impl App {
         self.branch_multi.clear();
         self.branch_anchor = None;
         self.graph_sel = None;
+        self.hist = Default::default();
         self.tabs.clear();
         self.tab_active = 0;
         self.prune_editor_terms();
@@ -1109,7 +1184,7 @@ impl App {
         };
         let Some(rel) = rel else { return };
         let found = self.repo.as_ref().and_then(|r| {
-            let order = [Group::Merge, Group::Changes, Group::Staged];
+            let order = [Group::Merge, Group::Changes, Group::Untracked, Group::Staged];
             order.iter().find_map(|g| r.status.files.iter().find(|f| f.group == *g && f.path.eq_ignore_ascii_case(&rel)).cloned())
         });
         match found {
@@ -1219,16 +1294,25 @@ impl App {
                 }
                 JobResult::Files { gen, root, files } => self.on_files_listed(gen, root, files),
                 JobResult::Search { gen, query, files, capped } => self.on_search_done(gen, query, files, capped),
+                JobResult::SearchUpdate(u) => self.on_search_update(u),
                 JobResult::View { gen, view, keep_scroll } => {
                     // route the result to the tab that asked for it (it may be in the background now)
                     let Some(ti) = self.tabs.iter().position(|t| t.gen == gen) else { continue };
+                    let view = self.prepare_diff_view(ti, view);
                     // a line typed in Quick Open ("app.rs:120") for the file loading in this tab
                     let goto = self.take_pending_goto(gen);
+                    let mut view = view;
                     if ti != self.tab_active {
                         let t = &mut self.tabs[ti];
                         // the tab was edited since the reload started: keep the edits
                         if matches!(&t.view, MainView::File(f) if f.ed.dirty()) {
                             continue;
+                        }
+                        // a reload of a clean file is an undo step of its view (editor.rs)
+                        if let (true, MainView::File(old), MainView::File(new)) = (keep_scroll, &mut t.view, &mut view) {
+                            if old.reload_from(new) {
+                                continue;
+                            }
                         }
                         if !keep_scroll {
                             t.scroll = 0;
@@ -1237,13 +1321,21 @@ impl App {
                         t.view = view;
                         continue;
                     }
-                    let mut view = view;
                     // a reload never replaces unsaved edits, whatever it found (the file may be
                     // gone or too large now); Save asks before overwriting
                     if keep_scroll && matches!(&self.view, MainView::File(o) if o.ed.dirty()) {
                         continue;
                     }
                     if keep_scroll {
+                        // like VS Code, the reload of a clean file is an undo step: Ctrl+Z brings
+                        // back the text it replaced, and the caret and scroll stay
+                        if let (MainView::File(old), MainView::File(new)) = (&mut self.view, &mut view) {
+                            if old.reload_from(new) {
+                                self.clamp_scroll(Area::Main);
+                                self.invalidate();
+                                continue;
+                            }
+                        }
                         if let (MainView::File(old), MainView::File(new)) = (&self.view, &mut view) {
                             // the caret stays where it was
                             if old.path == new.path && old.ed.editable && new.ed.editable {
@@ -1276,6 +1368,8 @@ impl App {
                     }
                     // a match opened from the Search view
                     self.take_search_pending(gen);
+                    // a tab reopened with Ctrl+Shift+T
+                    self.take_reopen_pending(gen);
                 }
                 JobResult::Op { title, root, result, then, on_err } => {
                     if let Some(i) = self.ops.iter().position(|t| *t == title) {
@@ -1312,13 +1406,17 @@ impl App {
         self.invalidate();
     }
 
-    fn apply_status(&mut self, s: Status, refs: Vec<RefInfo>, stashes: Vec<Stash>) {
+    fn apply_status(&mut self, mut s: Status, refs: Vec<RefInfo>, stashes: Vec<Stash>) {
         let first = self.repo.as_ref().map(|r| !r.loaded).unwrap_or(false);
+        crate::scm::regroup_untracked(&mut s, self.st.untracked_separate);
         let Some(repo) = self.repo.as_mut() else { return };
         // keep merge message in the commit box
         if let Some(m) = &s.merge_msg {
-            // once per merge: a message the user cleared isn't put back on the next refresh
-            if self.merge_prefill.is_none() && win::get_text(self.commit_edit).trim().is_empty() && !m.is_empty() {
+            // once per merge: a message the user cleared isn't put back on the next refresh. A
+            // rebase's next commit brings its own message, replacing the previous one's.
+            let text = win::get_text(self.commit_edit).replace("\r\n", "\n");
+            let ours = text.trim().is_empty() || self.merge_prefill.as_deref() == Some(text.trim());
+            if self.merge_prefill.as_deref() != Some(m) && ours && !m.is_empty() {
                 win::set_text(self.commit_edit, m);
                 self.merge_prefill = Some(m.clone());
             }
@@ -1335,6 +1433,7 @@ impl App {
         repo.refs = refs;
         repo.stashes = stashes;
         repo.loaded = true;
+        self.autofetch_sync();
         self.rebuild_changes();
         self.rebuild_branches();
         self.clamp_scroll(Area::Branches);
@@ -1342,6 +1441,8 @@ impl App {
             self.rebuild_explorer();
         }
         self.reload_text_view_if_changed();
+        // the index may have changed: the editor's change markers compare against it again
+        self.qd.stale = true;
         let r = self.repo.as_ref().unwrap();
         let mut key = format!("{:?}|{:?}|{:?}|{}", r.status.head, r.status.branch, r.status.upstream, self.st.graph_all);
         for rf in &r.refs {
@@ -1404,7 +1505,7 @@ impl App {
         let mut rows = Vec::new();
         let mut depths = Vec::new();
         let mut dirs = Vec::new();
-        for g in [Group::Merge, Group::Staged, Group::Changes] {
+        for g in [Group::Merge, Group::Staged, Group::Changes, Group::Untracked] {
             let idx: Vec<usize> = repo.status.files.iter().enumerate().filter(|(_, f)| f.group == g).map(|(i, _)| i).collect();
             if idx.is_empty() && g != Group::Changes {
                 continue;
@@ -1481,24 +1582,26 @@ impl App {
             return;
         }
         let root = repo.root.clone();
-        let refs: Vec<String> = if self.st.graph_all {
-            vec!["--branches".into(), "--remotes".into(), "--tags".into(), "HEAD".into()]
-        } else {
-            let mut v = vec!["HEAD".to_string()];
-            if let Some(u) = &repo.status.upstream {
-                v.push(format!("refs/remotes/{u}"));
-            }
-            v
+        let refs = self.graph_log_refs();
+        // the Incoming / Outgoing Changes nodes aren't commits git counts
+        let loaded = self.commits.iter().filter(|c| !crate::history::is_synthetic(c)).count();
+        let search = self.hist.search.clone();
+        // search results come from two queries merged, so more of them is a bigger search
+        let (append, skip, limit) = match (append, &search) {
+            (true, Some(_)) => (false, 0, loaded + 100),
+            (true, None) => (true, loaded, 100),
+            (false, _) => (false, 0, loaded.clamp(100, 1000)),
         };
-        let skip = if append { self.commits.len() } else { 0 };
-        let limit = if append { 100 } else { self.commits.len().clamp(100, 1000) };
         self.log_gen += 1;
         let gen = self.log_gen;
         self.log_loading = true;
         let tx = self.tx.clone();
         let hwnd = self.hwnd as isize;
         std::thread::spawn(move || {
-            let (commits, more) = git::log(&root, &refs, skip, limit);
+            let (commits, more) = match &search {
+                Some(q) => crate::history::search_log(&root, &refs, q, limit),
+                None => git::log(&root, &refs, skip, limit),
+            };
             let _ = tx.send(JobResult::Log { gen, commits, more, append });
             post(hwnd);
         });
@@ -1509,7 +1612,13 @@ impl App {
             Some(r) => (r.status.branch.clone(), r.status.upstream.clone(), r.status.head.clone()),
             None => (None, None, None),
         };
-        self.graph_rows = graph::compute(&self.commits, b.as_deref(), u.as_deref(), h.as_deref());
+        self.place_change_nodes();
+        self.graph_rows = if self.hist.search.is_some() {
+            // search results are a flat list: their lanes would connect unrelated commits
+            self.commits.iter().map(|c| GraphRow { input: Vec::new(), output: Vec::new(), current: h.as_deref() == Some(c.hash.as_str()) }).collect()
+        } else {
+            graph::compute(&self.commits, b.as_deref(), u.as_deref(), h.as_deref())
+        };
     }
 
     // ---------------------------------------------------------------- ops
@@ -1556,7 +1665,7 @@ impl App {
     fn remember_focus(&mut self) {
         if self.overlay.is_none() {
             let f = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus() };
-            let back = f == self.commit_edit || f == self.find.find_edit || f == self.find.repl_edit || f == self.srch.find_edit || f == self.srch.repl_edit;
+            let back = f == self.commit_edit || f == self.find.find_edit || f == self.find.repl_edit || f == self.srch.find_edit || f == self.srch.repl_edit || self.srch.glob_edits.contains(&f);
             self.overlay_prev_focus = if back && !f.is_null() { f } else { std::ptr::null_mut() };
         }
     }
@@ -1627,6 +1736,10 @@ impl App {
         if !matches!(self.overlay, Some(Overlay { kind: OverlayKind::Pick { .. } })) {
             return;
         }
+        // the editor picker (Ctrl+Tab) keeps the editor it selected until something is typed
+        if self.pick_mode == crate::quickopen::PickMode::Editors && raw.is_empty() && matches!(&self.overlay, Some(Overlay { kind: OverlayKind::Pick { items, filtered, .. } }) if filtered.len() == items.len()) {
+            return;
+        }
         if self.pick_mode == crate::quickopen::PickMode::Files {
             self.filter_files(&raw);
             self.scroll[Area::Pick as usize] = 0;
@@ -1687,7 +1800,9 @@ impl App {
     // ------------------------------------------------------------ views
 
     pub fn diff_context(&self) -> String {
-        format!("-U{}", if self.st.compact_diff { 3 } else { 100000 })
+        // the whole file even when unchanged regions are collapsed: they are collapsed in the
+        // view (`diff::build_rows_folded`), so each one can be shown with a click
+        "-U100000".to_string()
     }
 
     /// Opens the diff of a change in a tab (a preview tab unless `pin`).
@@ -1739,7 +1854,7 @@ impl App {
         let hwnd = self.hwnd as isize;
         std::thread::spawn(move || {
             let (files, parent) = git::commit_files(&root, &commit.hash);
-            let view = MainView::Commit(CommitView { commit, files, parent, sel: None, stash });
+            let view = MainView::Commit(CommitView { commit, files, parent, sel: None, stash, compare: None });
             let _ = tx.send(JobResult::View { gen, view, keep_scroll: false });
             post(hwnd);
         });
@@ -1755,6 +1870,7 @@ impl App {
         };
         let sha = cv.commit.hash.clone();
         let parent = cv.parent.clone();
+        let cmp = cv.compare.as_ref().map(|c| (c.right.clone(), c.label.clone()));
         let mut cv = cv;
         cv.sel = Some(index);
         self.view_gen += 1;
@@ -1769,18 +1885,21 @@ impl App {
         // keep `back` alive across the thread by sending it along
         std::thread::spawn(move || {
             let mut args: Vec<String> = match &parent {
+                Some(p) if cmp.is_some() => crate::history::compare_diff_args(&ctx, p, cmp.as_ref().and_then(|c| c.0.as_deref()), &file),
                 Some(p) => vec!["--literal-pathspecs".into(), "diff".into(), "--no-color".into(), "--no-ext-diff".into(), "-M".into(), ctx.clone(), p.clone(), sha.clone()],
                 None => vec!["--literal-pathspecs".into(), "show".into(), "--format=".into(), "--no-color".into(), "--no-ext-diff".into(), ctx.clone(), sha.clone()],
             };
-            args.push("--".into());
-            if let Some(o) = &file.orig {
-                args.push(o.clone());
+            if cmp.is_none() {
+                args.push("--".into());
+                if let Some(o) = &file.orig {
+                    args.push(o.clone());
+                }
+                args.push(file.path.clone());
             }
-            args.push(file.path.clone());
             let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
             let out = git::run(&root, &a, None, false);
             let text = out.text();
-            let mut view = diff_view_from(&text, &file, DiffKind::Commit, inline, &format!("{} ({})", short_name(&file.path), &sha[..8]));
+            let mut view = diff_view_from(&text, &file, DiffKind::Commit, inline, &format!("{} ({})", short_name(&file.path), cmp.as_ref().map(|c| c.1.as_str()).unwrap_or(&sha[..8.min(sha.len())])));
             // a file without a text diff (binary, empty, a rename or mode change only) keeps the
             // commit shown and says why nothing opened
             let mut note = None;
@@ -1814,11 +1933,13 @@ impl App {
 
     pub fn rebuild_rows(&mut self) {
         let inline = self.st.inline_diff;
+        let compact = self.st.compact_diff;
         if let MainView::Diff(d) = &mut self.view {
-            let (rows, blocks) = diff::build_rows(&d.fd, inline);
+            let (rows, blocks) = diff::build_rows_folded(&d.fd, inline, compact.then_some(&d.unfolded));
             d.rows = rows;
             d.blocks = blocks;
             d.inline = inline;
+            d.compact = compact;
             d.sel = None;
             // rows are numbered differently in the other layout
             d.tsel = None;
@@ -1931,7 +2052,7 @@ impl App {
     }
 
     pub fn discard(&mut self, files: Vec<FileChange>) {
-        let files: Vec<FileChange> = files.into_iter().filter(|f| f.group == Group::Changes).collect();
+        let files: Vec<FileChange> = files.into_iter().filter(|f| matches!(f.group, Group::Changes | Group::Untracked)).collect();
         if files.is_empty() {
             return;
         }
@@ -2071,6 +2192,10 @@ impl App {
             self.info("Select changed lines first.");
             return;
         }
+        if d.ws {
+            self.info("Lines can't be staged or reverted while whitespace changes are hidden. Turn off Ignore Trim Whitespace first.");
+            return;
+        }
         let kind = d.kind;
         let change = d.change.clone();
         if kind == DiffKind::Untracked && action == 0 && block.is_some() {
@@ -2139,6 +2264,11 @@ impl App {
     // --------------------------------------------------------------- commit
 
     pub fn commit(&mut self, amend: bool, all: bool, post_cmd: u8) {
+        self.commit_opts(amend, all, post_cmd, Default::default());
+    }
+
+    /// `x`: the commit variants of `scm.rs` (signed off, no verify, empty).
+    pub fn commit_opts(&mut self, amend: bool, all: bool, post_cmd: u8, x: crate::scm::CommitX) {
         // Ctrl+Enter isn't disabled like the button: don't commit the same message twice
         if self.ops.iter().any(|o| o == "Committing" || o == "Continue Rebase") {
             return;
@@ -2152,13 +2282,15 @@ impl App {
             self.warn("There are merge conflicts. Resolve them before committing.");
             return;
         }
+        // with untracked changes in their own group, Commit All leaves them out, like VS Code
+        let add_all = if self.st.untracked_separate { "-u" } else { "-A" };
         if s.rebasing && !amend {
             // Commit All stages the changes first, like VS Code
             self.op(
                 "Continue Rebase",
                 move |root| {
                     if all {
-                        git::exec(root, &["add", "-A", "--", "."])?;
+                        git::exec(root, &["add", add_all, "--", "."])?;
                     }
                     git::exec(root, &["-c", "core.editor=true", "rebase", "--continue"])
                 },
@@ -2169,7 +2301,7 @@ impl App {
         }
         let staged = s.count(Group::Staged);
         let changes = s.count(Group::Changes);
-        if all && staged == 0 && changes == 0 && !amend && !s.merging {
+        if all && staged == 0 && changes == 0 && !amend && !s.merging && !x.empty {
             self.info("There are no changes to commit.");
             return;
         }
@@ -2177,7 +2309,7 @@ impl App {
         // staging everything because nothing looked staged: checked again when the commit runs,
         // since a Stage still queued before it makes the status above stale
         let mut implied = false;
-        if staged == 0 && !amend && !s.merging && !all {
+        if staged == 0 && !amend && !s.merging && !all && !x.empty {
             if changes == 0 {
                 self.info("There are no changes to commit.");
                 return;
@@ -2194,11 +2326,11 @@ impl App {
                 None => {
                     self.confirm("There are no staged changes to commit.\n\nWould you like to stage all your changes and commit them directly?", "", &["Yes", "Always", "Never"], move |app, i| {
                         match i {
-                            0 => app.commit(amend, true, post_cmd),
+                            0 => app.commit_opts(amend, true, post_cmd, x),
                             1 => {
                                 app.st.smart_commit = Some(true);
                                 app.st.save();
-                                app.commit(amend, true, post_cmd)
+                                app.commit_opts(amend, true, post_cmd, x)
                             }
                             _ => {
                                 app.st.smart_commit = Some(false);
@@ -2210,6 +2342,11 @@ impl App {
                 }
             }
         }
+        // VS Code's `git.branchProtection`: asks before committing to main / master
+        if !amend && !x.protected_ok && self.protected_branch().is_some() {
+            self.confirm_protected(amend, all, post_cmd, x);
+            return;
+        }
         if msg.is_empty() && !amend {
             self.input("Commit message", "", move |app, m| {
                 if m.trim().is_empty() {
@@ -2217,7 +2354,7 @@ impl App {
                     return;
                 }
                 win::set_text(app.commit_edit, &m);
-                app.commit(amend, all, post_cmd);
+                app.commit_opts(amend, all, post_cmd, x);
             });
             return;
         }
@@ -2228,24 +2365,28 @@ impl App {
                 win::set_text(app.commit_edit, "");
                 app.edit_changed();
             }
+            // Up in the commit box brings it back
+            app.commit_history_add(&sent);
             match post_cmd {
                 1 => app.push(false),
                 2 => app.sync(),
                 _ => {}
             }
         });
+        let xa = x.args();
         self.op("Committing", move |root| {
             // `diff --cached --quiet` exits with 1 when something is staged
             if all && !(implied && git::run(root, &["diff", "--cached", "--quiet"], None, true).code == 1) {
-                git::exec(root, &["add", "-A"])?;
+                git::exec(root, &["add", add_all])?;
             }
             if amend && msg.is_empty() {
-                git::exec(root, &["commit", "--quiet", "--amend", "--no-edit"])
+                git::exec(root, &[&["commit", "--quiet", "--amend", "--no-edit"][..], &xa].concat())
             } else {
                 let mut a = vec!["commit", "--quiet", "--allow-empty-message", "-F", "-"];
                 if amend {
                     a.push("--amend");
                 }
+                a.extend(&xa);
                 git::exec_input(root, &a, Some(msg.as_bytes()))
             }
         }, Some(then), None);
@@ -2808,7 +2949,7 @@ impl App {
         win::set_app_dark_mode(self.t.dark);
         win::set_control_theme(self.commit_edit, self.t.dark);
         win::set_control_theme(self.overlay_edit, self.t.dark);
-        for h in [self.find.find_edit, self.find.repl_edit, self.srch.find_edit, self.srch.repl_edit] {
+        for h in [self.find.find_edit, self.find.repl_edit, self.srch.find_edit, self.srch.repl_edit, self.srch.glob_edits[0], self.srch.glob_edits[1]] {
             if !h.is_null() {
                 win::set_control_theme(h, self.t.dark);
                 unsafe { windows_sys::Win32::Graphics::Gdi::InvalidateRect(h, std::ptr::null(), 1) };
@@ -2864,7 +3005,21 @@ impl App {
     }
 
     pub fn exec(&mut self, c: Cmd) {
+        // the commands of `scm.rs` check for a repository themselves
+        if self.scm_exec(c) {
+            return;
+        }
+        // the terminal's own commands (find, run selected text ...) need no repository
+        if self.term_exec(c) {
+            return;
+        }
+        // the editor's commands work on the open file, with or without a repository
+        if self.editor_cmd(c) {
+            return;
+        }
         let needs_repo = !matches!(c, Cmd::Palette | Cmd::OpenFolder | Cmd::OpenRecent | Cmd::NewWindow | Cmd::Clone | Cmd::Init | Cmd::ToggleOutput | Cmd::CloseEditor | Cmd::CloseOtherEditors | Cmd::CloseAllEditors | Cmd::KeepEditor | Cmd::PinEditor | Cmd::UnpinEditor | Cmd::NextEditor | Cmd::PrevEditor | Cmd::TogglePanelMax | Cmd::PanelRestore | Cmd::PanelFullWidth | Cmd::PanelFullHeight | Cmd::PanelFullScreen | Cmd::ToggleGraphSection | Cmd::ToggleBranchesSection | Cmd::ToggleTheme | Cmd::ToggleSidebar | Cmd::ShowExplorer | Cmd::ShowScm | Cmd::ToggleSidebarPos | Cmd::ToggleTreeView | Cmd::About | Cmd::ClearOutput | Cmd::ToggleInline | Cmd::ToggleCompact | Cmd::NextChange | Cmd::PrevChange | Cmd::ConfigureUser | Cmd::ToggleTerminal | Cmd::NewTerminal | Cmd::NewTerminalEditor | Cmd::ToggleEditorTerminal | Cmd::MoveTerminalToEditor | Cmd::MoveTerminalToPanel | Cmd::KillTerminal | Cmd::FocusNextTerminal | Cmd::FocusPrevTerminal | Cmd::RenameTerminal | Cmd::SelectShell | Cmd::ClearTerminal | Cmd::Find | Cmd::Replace | Cmd::FindNext | Cmd::FindPrev | Cmd::FindNextSel | Cmd::FindPrevSel | Cmd::ReplaceAll | Cmd::ToggleWordWrap | Cmd::AskBeforePublish | Cmd::AskBeforeSync | Cmd::AskBeforeSmartCommit);
+        // the editor tab commands work without a folder too
+        let needs_repo = needs_repo && !matches!(c, Cmd::QuickOpenRecentEditor | Cmd::QuickOpenLeastRecentEditor | Cmd::ReopenClosedEditor);
         // the Explorer and the editor work in a folder without a repository too
         let folder_ok = matches!(c, Cmd::GotoFile | Cmd::GotoLine | Cmd::Save | Cmd::SaveAll | Cmd::RevertFile | Cmd::ExplorerNewFile | Cmd::ExplorerNewFolder | Cmd::ExplorerRename | Cmd::ExplorerDelete | Cmd::ExplorerCollapse | Cmd::OpenExplorer | Cmd::RevealInExplorer | Cmd::OpenTerminal | Cmd::Refresh | Cmd::ClaudeOpen | Cmd::ClaudeNew | Cmd::CodexOpen | Cmd::CodexNew | Cmd::CursorOpen | Cmd::CursorNew | Cmd::FindInFiles | Cmd::ReplaceInFiles | Cmd::ClearSearch);
         if needs_repo && self.repo.is_none() && !(folder_ok && self.pending_init.is_some()) {
@@ -2872,6 +3027,8 @@ impl App {
             return;
         }
         match c {
+            // run by `scm_exec` above
+            Cmd::CommitSignedOff | Cmd::CommitAllSignedOff | Cmd::CommitNoVerify | Cmd::CommitEmpty | Cmd::ToggleAutofetch | Cmd::ToggleInputValidation | Cmd::ToggleUntrackedSeparate | Cmd::ToggleBranchProtection | Cmd::StageAllUntracked | Cmd::DiscardAllUntracked => {}
             Cmd::Palette => self.palette(),
             Cmd::Refresh => self.refresh(),
             Cmd::Commit => self.commit(false, false, 0),
@@ -2992,6 +3149,8 @@ impl App {
             Cmd::CodexNew => self.new_agent_session(&crate::term::CODEX),
             Cmd::CursorOpen => self.open_agent(&crate::term::CURSOR),
             Cmd::CursorNew => self.new_agent_session(&crate::term::CURSOR),
+            // run by `term_exec`
+            Cmd::TermFocusFind | Cmd::TermFindNext | Cmd::TermFindPrev | Cmd::RunSelectedText | Cmd::AskBeforeMultiLinePaste => {}
             Cmd::ClearTerminal => {
                 if let Some(t) = self.term_mut() {
                     t.screen.scrollback.clear();
@@ -3014,6 +3173,9 @@ impl App {
             Cmd::UnpinEditor => self.set_tab_pinned(self.tab_active, false),
             Cmd::NextEditor => self.cycle_tab(1),
             Cmd::PrevEditor => self.cycle_tab(-1),
+            Cmd::QuickOpenRecentEditor => self.quick_switch_editor(false),
+            Cmd::QuickOpenLeastRecentEditor => self.quick_switch_editor(true),
+            Cmd::ReopenClosedEditor => self.reopen_closed_editor(),
             Cmd::TogglePanelMax => self.toggle_panel_max(),
             Cmd::PanelRestore => self.set_panel_mode(PanelMode::Normal),
             Cmd::PanelFullWidth => self.set_panel_mode(PanelMode::FullWidth),
@@ -3034,14 +3196,23 @@ impl App {
             Cmd::ToggleCompact => {
                 self.st.compact_diff = !self.st.compact_diff;
                 self.st.save();
-                self.reload_view();
+                self.rebuild_rows();
+                self.clamp_scroll(Area::Main);
             }
             Cmd::ToggleGraphAll => {
                 self.st.graph_all = !self.st.graph_all;
+                self.hist.filter = None;
                 self.st.save();
                 self.log_key.clear();
                 self.load_log(false);
             }
+            Cmd::GraphPickRefs => self.pick_graph_refs(),
+            Cmd::GraphSearch => self.search_graph(),
+            Cmd::GraphClearSearch => self.set_graph_search(None),
+            Cmd::CompareRefs => self.compare_refs(),
+            Cmd::ToggleIgnoreWs => self.toggle_ignore_ws(),
+            Cmd::ShowNextChange => self.qd_show_change(1),
+            Cmd::ShowPrevChange => self.qd_show_change(-1),
             Cmd::NextChange => self.goto_change(1),
             Cmd::PrevChange => self.goto_change(-1),
             Cmd::FocusCommit => {
@@ -3068,6 +3239,24 @@ impl App {
             Cmd::GotoLine => self.goto_line_pick(),
             Cmd::ExplorerCollapse => self.explorer_collapse_all(),
             Cmd::ToggleWordWrap => self.toggle_word_wrap(),
+            // run by editor_cmd above
+            Cmd::MoveLinesUp
+            | Cmd::MoveLinesDown
+            | Cmd::CopyLinesUp
+            | Cmd::CopyLinesDown
+            | Cmd::DeleteLines
+            | Cmd::ExpandLineSelection
+            | Cmd::CommentLine
+            | Cmd::BlockComment
+            | Cmd::IndentLines
+            | Cmd::OutdentLines
+            | Cmd::JumpToBracket
+            | Cmd::CursorUndo
+            | Cmd::TrimWhitespace
+            | Cmd::ToggleTrimOnSave
+            | Cmd::ToggleFinalNewline
+            | Cmd::ChangeEol
+            | Cmd::ChangeEncoding => {}
             // undoes "Always" of the publish question of Push / Commit & Push
             Cmd::AskBeforePublish => {
                 self.st.confirm_publish = true;
@@ -3449,7 +3638,7 @@ pub fn diff_view_from(text: &str, f: &FileChange, kind: DiffKind, inline: bool, 
     }
     let (rows, blocks) = diff::build_rows(&fd, inline);
     let max_cols = fd.hunks.iter().flat_map(|h| h.lines.iter()).map(|l| l.text.chars().count() + l.text.matches('\t').count() * 3).max().unwrap_or(0);
-    MainView::Diff(DiffView { title: title.into(), desc: f.path.clone(), path: f.path.clone(), kind, change: Some(f.clone()), fd, rows, blocks, sel: None, back: None, max_cols, inline, nav: None, tsel: None, uid: Default::default(), raw: git::Raw::Utf8 })
+    MainView::Diff(DiffView { title: title.into(), desc: f.path.clone(), path: f.path.clone(), kind, change: Some(f.clone()), fd, rows, blocks, sel: None, back: None, max_cols, inline, nav: None, tsel: None, uid: Default::default(), raw: git::Raw::Utf8, ws: false, compact: false, unfolded: HashSet::new() })
 }
 
 /// The diff view of git's output `o`, keeping bytes that aren't UTF-8 so its lines can be
@@ -3483,11 +3672,11 @@ pub fn build_change_view(root: &Path, f: &FileChange, ctx: &str, inline: bool) -
             let conflicts = diff::parse_conflicts(&refs);
             MainView::File(FileView { title: format!("{name} (Merge Conflicts)"), path: f.path.clone(), lines, conflicts, change: Some(f.clone()), mtime: None, ed: Default::default(), nav: None })
         }
-        (Group::Changes, Kind::Untracked) => {
+        (Group::Changes | Group::Untracked, Kind::Untracked) => {
             let o = git::run(root, &["--literal-pathspecs", "diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", ctx, "--", "/dev/null", &f.path], None, false);
             diff_view_raw(&o, f, DiffKind::Untracked, inline, &format!("{name} (Untracked)"))
         }
-        (Group::Changes, _) => {
+        (Group::Changes | Group::Untracked, _) => {
             let o = git::run(root, &["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv", ctx, "--", &f.path], None, false);
             let suffix = if f.kind == Kind::Deleted { "Deleted" } else { "Working Tree" };
             diff_view_raw(&o, f, DiffKind::WorkingTree, inline, &format!("{name} ({suffix})"))

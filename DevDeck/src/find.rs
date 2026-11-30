@@ -55,8 +55,10 @@ fn upper1(c: char) -> char {
     }
 }
 
+/// A word char of VS Code's `editor.wordSeparators` (whole word matching, the word at the
+/// caret): anything but whitespace and the separators, so `€foo` doesn't hold the word `foo`.
 fn is_word(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
+    crate::editor::class(c) == 2
 }
 
 /// `\w` of JavaScript regular expressions (ASCII).
@@ -1872,7 +1874,7 @@ impl App {
         // with word wrap: the visual row of the match's start, and no sideways scrolling
         let cols = self.wrap_cols().filter(|_| self.wrap_map().is_some());
         let sub = cols.map_or(0, |c| {
-            let segs = crate::wrap::segments(&f.lines[r.0 .0], Some(c));
+            let segs = f.segs(r.0 .0, Some(c));
             crate::wrap::seg_of(&segs, r.0 .1)
         });
         let row = crate::wrap::vrow(self.wrap_map(), row) + sub;
@@ -2228,15 +2230,28 @@ impl App {
     }
 
     /// Alt shortcuts of the editor area: Alt+Z (word wrap), Alt+Shift+R (reveal the active
-    /// file in the Explorer), and the find widget's options while the editor or the widget
-    /// has the keyboard.
+    /// file in the Explorer), the editor's line commands (editlines.rs), and the find widget's
+    /// options while the editor or the widget has the keyboard.
     pub fn alt_key(&mut self, vk: u16) -> bool {
         if vk == 0x52 && crate::key_down(VK_SHIFT) && !crate::key_down(VK_CONTROL) {
             self.exec(Cmd::RevealInExplorer);
             return true;
         }
+        // Shift+Alt+F in the Explorer: Find in Folder
+        if vk == 0x46 && crate::key_down(VK_SHIFT) && !crate::key_down(VK_CONTROL) && self.focus == Focus::Explorer && self.explorer_active() {
+            self.explorer_find_in_folder(self.explorer_target());
+            return true;
+        }
+        if self.editor_alt_key(vk) {
+            return true;
+        }
         if vk == 0x5A && matches!(self.view, MainView::File(_) | MainView::Diff(_)) {
             self.toggle_word_wrap();
+            return true;
+        }
+        // Alt+F5 / Shift+Alt+F5: Show Next / Previous Change of the editor's quick diff
+        if vk == 0x74 && self.editable_view() {
+            self.exec(if crate::key_down(VK_SHIFT) { Cmd::ShowPrevChange } else { Cmd::ShowNextChange });
             return true;
         }
         self.focus == Focus::Main && self.find_alt_key(vk)
@@ -2273,6 +2288,9 @@ impl App {
     }
 
     pub fn find_click(&mut self, what: u8) {
+        if what >= crate::term_find::TF_BASE {
+            return self.term_find_click(what);
+        }
         match what {
             F_TOGGLE => self.find_toggle_replace(),
             F_CASE | F_WORD | F_REGEX | F_PRESERVE => self.find_toggle(what),
@@ -2290,6 +2308,9 @@ impl App {
     }
 
     pub fn find_tooltip(&self, what: u8) -> Option<String> {
+        if what >= crate::term_find::TF_BASE {
+            return self.term_find_tooltip(what);
+        }
         Some(
             match what {
                 F_TOGGLE => "Toggle Replace",
@@ -2472,6 +2493,15 @@ impl App {
     /// Match highlights of one line of a file view: the find-in-selection range, the matches,
     /// and (`current`) the current match.
     pub fn paint_find_line(&self, g: &Gfx, li: usize, line: &str, y: i32, x0: i32, clip: &RECT, current: bool) {
+        self.paint_find_row(g, li, line, y, x0, clip, current, (0, 0, 0));
+    }
+
+    /// `paint_find_line` for the part of a line from `from` (char column, visual column) on:
+    /// a wrapped row's start, or a point at or left of the view. The chars before it are not
+    /// walked, and the matches before it are skipped with a binary search, so the rows of a huge
+    /// one-line file paint as fast as short lines.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_find_row(&self, g: &Gfx, li: usize, line: &str, y: i32, x0: i32, clip: &RECT, current: bool, from: crate::editor::At) {
         if !self.find_visible() {
             return;
         }
@@ -2480,23 +2510,14 @@ impl App {
         // a column is never left of its char column (tabs only widen): matches starting past
         // the view are skipped, and the visual columns are worked out in one pass over the line
         let max_col = ((clip.right - x0) / mw).max(0) as usize + 1;
-        let len = char_len(line);
-        let (mut col, mut vis, mut chars) = (0usize, 0usize, line.chars());
-        let mut vcol_at = |target: usize| -> usize {
-            while col < target {
-                let Some(ch) = chars.next() else { break };
-                vis += if ch == '\t' { crate::editor::TAB - vis % crate::editor::TAB } else { 1 };
-                col += 1;
-            }
-            vis + (target - col)
-        };
+        let mut vcol_at = vcol_walker(line, from);
         let mut fill = |g: &Gfx, a: Pos, b: Pos, color: u32| {
             if li < a.0 || li > b.0 {
                 return;
             }
             let c0 = if li == a.0 { vcol_at(a.1) } else { 0 } as i32;
             // the line break of a line the range continues past shows as one cell
-            let c1 = if li == b.0 { vcol_at(b.1) } else { vcol_at(len) + 1 } as i32;
+            let c1 = if li == b.0 { vcol_at(b.1) } else { vcol_at(usize::MAX) + 1 } as i32;
             let r = rect((x0 + c0 * mw).max(clip.left), y, (x0 + c1 * mw).min(clip.right), y + lh);
             if r.right > r.left {
                 g.fill(&r, color);
@@ -2507,27 +2528,23 @@ impl App {
             if let Some((a, b)) = self.find_scope() {
                 fill(g, a, b, self.t.find_range);
             }
-            self.paint_find_matches(g, li, line, y, x0, clip, cur, max_col);
+            self.paint_find_matches(g, li, line, y, x0, clip, cur, max_col, from);
         } else if let Some((a, b)) = cur.filter(|c| self.find.matches.binary_search(c).is_ok()) {
             fill(g, a, b, self.t.find_current);
         }
     }
 
-    fn paint_find_matches(&self, g: &Gfx, li: usize, line: &str, y: i32, x0: i32, clip: &RECT, cur: Option<Range>, max_col: usize) {
+    #[allow(clippy::too_many_arguments)]
+    fn paint_find_matches(&self, g: &Gfx, li: usize, line: &str, y: i32, x0: i32, clip: &RECT, cur: Option<Range>, max_col: usize, from: crate::editor::At) {
         let mw = self.fonts.mono_w.max(1);
         let lh = self.line_h();
-        let (mut col, mut vis, mut chars) = (0usize, 0usize, line.chars());
-        let mut vcol_at = |target: usize| -> usize {
-            while col < target {
-                let Some(ch) = chars.next() else { break };
-                vis += if ch == '\t' { crate::editor::TAB - vis % crate::editor::TAB } else { 1 };
-                col += 1;
-            }
-            vis + (target - col)
-        };
-        let len = char_len(line);
+        let mut vcol_at = vcol_walker(line, from);
+        // the line's end, for a match going on past it
+        let len = usize::MAX;
         let m = &self.find.matches;
-        let mut i = m.partition_point(|r| r.1 < (li, 0));
+        // the matches are sorted and don't overlap, so their ends are sorted too: the first one
+        // ending at or after `from`
+        let mut i = m.partition_point(|r| r.1 < (li, from.0));
         while i < m.len() && m[i].0 .0 <= li {
             let (a, b) = m[i];
             i += 1;
@@ -2572,6 +2589,25 @@ impl App {
             last = y;
             g.fill(&rect(x0, y - h / 2, track.right, y - h / 2 + h), self.t.find_mark);
         }
+    }
+}
+
+/// Visual columns of char columns of `line`, asked for in increasing order: one walk along the
+/// line from `from`. `usize::MAX` is the line's end; a column before `from` gets one at or right
+/// of its own but never right of `from`'s, which is only ever cut off by the view's left edge.
+fn vcol_walker(line: &str, from: crate::editor::At) -> impl FnMut(usize) -> usize + '_ {
+    let (mut col, mut vis, b) = from;
+    let mut chars = line[b..].chars();
+    move |target: usize| -> usize {
+        if target < col {
+            return vis.saturating_sub(col - target);
+        }
+        while col < target {
+            let Some(ch) = chars.next() else { return vis + if target == usize::MAX { 0 } else { target - col } };
+            vis += if ch == '\t' { crate::editor::TAB - vis % crate::editor::TAB } else { 1 };
+            col += 1;
+        }
+        vis
     }
 }
 
@@ -2746,6 +2782,25 @@ mod tests {
         assert_eq!(all(r"\w+", "foo foobar foo", true, true, true), [((0, 0), (0, 3)), ((0, 4), (0, 10)), ((0, 11), (0, 14))]);
         assert_eq!(all("foo", "foo foobar foo", true, true, true), [((0, 0), (0, 3)), ((0, 11), (0, 14))]);
         assert_eq!(all("a+", "aab aa", true, true, true), [((0, 4), (0, 6))]);
+    }
+
+    #[test]
+    fn whole_words_end_at_vs_code_word_separators() {
+        // any char but whitespace and editor.wordSeparators is part of a word
+        assert!(all("foo", "€foo foo_ é", true, true, false).is_empty());
+        assert_eq!(all("foo", "a.foo-(foo)", true, true, false), [((0, 2), (0, 5)), ((0, 7), (0, 10))]);
+        assert_eq!(all("foo", "x\nfoo\ny", true, true, false), [((1, 0), (1, 3))]);
+        assert_eq!(word_at("let €foo = 1", 6).as_deref(), Some("€foo"));
+    }
+
+    #[test]
+    fn vcol_walker_starts_from_a_known_point() {
+        let line = "a\tbc\td";
+        let mut w = vcol_walker(line, (2, 4, 2));
+        assert_eq!(w(1), 3);
+        assert_eq!(w(3), 5);
+        assert_eq!(w(5), 8);
+        assert_eq!(w(usize::MAX), 9);
     }
 
     #[test]

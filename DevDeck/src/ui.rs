@@ -159,7 +159,9 @@ impl App {
         l.changes_header = rect(sx, avail_top, sx + sw, avail_top + self.s(22));
         // a long message grows the box, but never past the side bar (a tall Full Width panel
         // leaves it short): the box is a child window and would cover the panel
-        let edit_h = (self.edit_lines * self.s(18) + self.s(8)).min((bottom - avail_top - self.s(22 + 4 + 40)).max(self.s(26)));
+        // the commit message length hint (`scm.rs`) takes a row under the text, inside the box
+        let hint_h = if self.scm.hint.is_some() { self.s(20) } else { 0 };
+        let edit_h = (self.edit_lines * self.s(18) + self.s(8)).min((bottom - avail_top - self.s(22 + 4 + 40)).max(self.s(26))) + hint_h;
         l.edit = rect(sx + self.s(20), l.changes_header.bottom + self.s(4), sx + sw - self.s(12), l.changes_header.bottom + self.s(4) + edit_h);
         let has_button = self.repo.is_some();
         l.button = if has_button { rect(l.edit.left, l.edit.bottom + self.s(6), l.edit.right, l.edit.bottom + self.s(6) + self.s(28)) } else { rect(l.edit.left, l.edit.bottom, l.edit.right, l.edit.bottom) };
@@ -246,7 +248,7 @@ impl App {
             ShowWindow(self.commit_edit, if show { SW_SHOW } else { SW_HIDE });
             let pad_x = self.s(6);
             let pad_y = self.s(4);
-            MoveWindow(self.commit_edit, l.edit.left + pad_x, l.edit.top + pad_y, (rw(&l.edit) - pad_x * 2).max(10), (rh(&l.edit) - pad_y * 2).max(10), 1);
+            MoveWindow(self.commit_edit, l.edit.left + pad_x, l.edit.top + pad_y, (rw(&l.edit) - pad_x * 2).max(10), (rh(&l.edit) - pad_y * 2 - hint_h).max(10), 1);
         }
         for a in [Area::Explorer, Area::Search, Area::Changes, Area::Branches, Area::Graph, Area::Main, Area::Output] {
             self.clamp_scroll(a);
@@ -333,6 +335,7 @@ impl App {
         unsafe {
             InvalidateRect(self.commit_edit, std::ptr::null(), 1);
         }
+        self.commit_validate();
     }
 
     fn overlay_box(&self) -> RECT {
@@ -512,6 +515,7 @@ impl App {
         g.fill(&thumb, if hot { self.t.scroll_thumb_hover } else { self.t.scroll_thumb });
         if a == Area::Main {
             self.paint_find_marks(g, r, content);
+            self.paint_change_marks(g, r, content);
         }
         self.hits.push((thumb, Hit::Thumb(a)));
     }
@@ -593,7 +597,7 @@ impl App {
     /// their window region so it shows through. Changing the region invalidates the uncovered
     /// area, which then repaints once.
     fn clip_edits(&mut self) {
-        for (k, h) in [self.commit_edit, self.find.find_edit, self.find.repl_edit, self.srch.find_edit, self.srch.repl_edit].into_iter().enumerate() {
+        for (k, h) in [self.commit_edit, self.find.find_edit, self.find.repl_edit, self.srch.find_edit, self.srch.repl_edit, self.srch.glob_edits[0], self.srch.glob_edits[1]].into_iter().enumerate() {
             if !h.is_null() && unsafe { IsWindowVisible(h) } != 0 {
                 self.clip_edit(h, k);
             }
@@ -850,6 +854,9 @@ impl App {
             let hovered = self.hover == Hit::ExplorerRow(i);
             let selected = sel == Some(i) || (sel.is_none() && open_path.as_deref() == Some(row.path.as_str()));
             self.row_bg(g, &rr, selected, sel == Some(i), hovered, area_focused);
+            if row.dir && self.ex.drop_dir.as_deref() == Some(row.path.as_str()) {
+                g.fill(&rr, crate::theme::blend_colorref(self.t.sidebar, self.t.accent, 0.3));
+            }
             self.hits.push((rr, Hit::ExplorerRow(i)));
             let x0 = rr.left + self.s(8) + row.depth as i32 * self.s(TREE_INDENT);
             let ignored = self.ex.is_ignored(&row.path);
@@ -864,7 +871,8 @@ impl App {
                     None => (None, None),
                 }
             };
-            let fg = if ignored { self.t.fg_dim } else { color.unwrap_or(self.t.fg) };
+            // a cut file or folder is dimmed until it is pasted, like VS Code
+            let fg = if ignored || self.ex.is_cut(&row.path) { self.t.fg_dim } else { color.unwrap_or(self.t.fg) };
             if row.dir {
                 let open = self.ex.open.contains(&row.path);
                 g.icon(&xywh(x0, y, self.s(16), rh22), if open { I_DOWN } else { I_RIGHT }, self.fonts.icon_small, self.t.fg);
@@ -879,6 +887,10 @@ impl App {
                     g.text_in(&rect(rr.right - self.s(10) - lw, y, rr.right - self.s(10), y + rh22), &ch.to_string(), self.fonts.ui, c, DT_LINE | DT_CENTER);
                 }
             }
+        }
+        // the folder a dragged row would move into (the whole list for the root)
+        if self.ex.drop_dir.as_deref() == Some("") {
+            g.frame(&r, self.t.focus);
         }
         self.clip_hits(m, r);
         g.unclip(saved);
@@ -923,7 +935,14 @@ impl App {
             // commit box frame
             let focused = unsafe { GetFocus() } == self.commit_edit;
             g.fill(&l.edit, self.t.input_bg);
-            g.frame(&l.edit, if focused { self.t.focus } else { self.t.input_border });
+            // VS Code's input validation message: a warning strip at the bottom of the box
+            if let Some(h) = &self.scm.hint {
+                let strip = rect(l.edit.left + self.s(1), l.edit.bottom - self.s(21), l.edit.right - self.s(1), l.edit.bottom - self.s(1));
+                g.fill(&strip, crate::theme::blend_colorref(self.t.input_bg, self.t.warning, 0.25));
+                g.text_in(&rect(strip.left + self.s(6), strip.top, strip.right - self.s(4), strip.bottom), h, self.fonts.small, self.t.fg, DT_LINE);
+            }
+            let warn = self.scm.hint.is_some();
+            g.frame(&l.edit, if warn { self.t.warning } else if focused { self.t.focus } else { self.t.input_border });
             self.paint_commit_button(g);
             let m = self.hits.len();
             self.paint_changes(g);
@@ -940,7 +959,7 @@ impl App {
             self.hits.push((rect(gh.left, gh.top - self.s(2), gh.right, gh.top + self.s(3)), Hit::Sash(Sash::Branches)));
         }
         g.icon(&xywh(gh.left + self.s(2), gh.top, self.s(20), rh(&gh)), if self.st.graph_open { I_DOWN } else { I_RIGHT }, self.fonts.icon_small, self.t.fg);
-        g.text_in(&rect(gh.left + self.s(22), gh.top, gh.right - self.s(150), gh.bottom), "GRAPH", self.fonts.bold, self.t.fg, DT_LINE);
+        let mut title_right = gh.right - self.s(150);
         if self.repo.is_some() {
             let bs = self.s(22);
             let mut x = gh.right - self.s(8) - bs;
@@ -952,13 +971,29 @@ impl App {
             self.icon_button(g, xywh(x, y, bs, bs), I_DOWNLOAD, Hit::Cmd(Cmd::Pull), true);
             x -= bs;
             self.icon_button(g, xywh(x, y, bs, bs), I_CLOUD, Hit::Cmd(Cmd::FetchAll), true);
-            let label = if self.st.graph_all { "All" } else { "Auto" };
-            self.text_button(g, x - self.s(2), y + self.s(1), bs - self.s(2), label, Hit::Cmd(Cmd::ToggleGraphAll));
-            if self.st.graph_open {
-                let m = self.hits.len();
-                self.paint_graph(g);
-                self.clip_hits(m, self.l.graph);
+            x -= bs;
+            self.icon_button(g, xywh(x, y, bs, bs), I_SEARCH, Hit::Cmd(Cmd::GraphSearch), true);
+            // the branch filter (Auto, All or a picked ref), cut short when it is a long name
+            let mut label = self.graph_filter_label();
+            if label.chars().count() > 20 {
+                label = label.chars().take(19).collect::<String>() + "\u{2026}";
             }
+            let mut left = self.text_button(g, x - self.s(2), y + self.s(1), bs - self.s(2), &label, Hit::Cmd(Cmd::GraphPickRefs));
+            if self.hist.search.is_some() {
+                left = self.text_button(g, left - self.s(2), y + self.s(1), bs - self.s(2), "Clear", Hit::Cmd(Cmd::GraphClearSearch));
+            }
+            title_right = left - self.s(4);
+        }
+        // "GRAPH  •  query" while the graph shows search results
+        let title = match &self.hist.search {
+            Some(q) => format!("GRAPH  \u{2022}  {q}"),
+            None => "GRAPH".into(),
+        };
+        g.text_in(&rect(gh.left + self.s(22), gh.top, title_right, gh.bottom), &title, self.fonts.bold, self.t.fg, DT_LINE | DT_END_ELLIPSIS);
+        if self.repo.is_some() && self.st.graph_open {
+            let m = self.hits.len();
+            self.paint_graph(g);
+            self.clip_hits(m, self.l.graph);
         }
         self.paint_branches_section(g);
     }
@@ -1129,7 +1164,7 @@ impl App {
                         let acts: Vec<(char, u8)> = match gr {
                             Group::Merge => vec![(I_ADD, 0)],
                             Group::Staged => vec![(I_REMOVE, 1)],
-                            Group::Changes => vec![(I_UNDO, 2), (I_ADD, 0)],
+                            Group::Changes | Group::Untracked => vec![(I_UNDO, 2), (I_ADD, 0)],
                         };
                         let mut x = badge.left - self.s(4) - acts.len() as i32 * self.s(22);
                         for (glyph, a) in acts {
@@ -1151,7 +1186,7 @@ impl App {
                         match dr.group {
                             Group::Merge => vec![(I_ADD, 0)],
                             Group::Staged => vec![(I_REMOVE, 1)],
-                            Group::Changes => vec![(I_UNDO, 2), (I_ADD, 0)],
+                            Group::Changes | Group::Untracked => vec![(I_UNDO, 2), (I_ADD, 0)],
                         }
                     } else {
                         vec![]
@@ -1186,7 +1221,7 @@ impl App {
                         match f.group {
                             Group::Merge => vec![(I_OPEN, 3), (I_ADD, 0)],
                             Group::Staged => vec![(I_OPEN, 3), (I_REMOVE, 1)],
-                            Group::Changes => vec![(I_OPEN, 3), (I_UNDO, 2), (I_ADD, 0)],
+                            Group::Changes | Group::Untracked => vec![(I_OPEN, 3), (I_UNDO, 2), (I_ADD, 0)],
                         }
                     } else {
                         vec![]
@@ -1352,6 +1387,11 @@ impl App {
         let area_focused = self.main_has_focus() && self.focus == Focus::Graph;
         let lane_w = self.s(11) as f32;
         let (branch, upstream) = self.status().map(|s| (s.branch.clone(), s.upstream.clone())).unwrap_or((None, None));
+        let searching = self.hist.search.is_some();
+        if searching && self.commits.is_empty() {
+            let msg = if self.log_loading { "Searching..." } else { "No commits found. Press Escape or click Clear to show the graph again." };
+            g.text_in(&rect(r.left + self.s(16), r.top, r.right - self.s(8), r.top + rh22), msg, self.fonts.ui, self.t.fg_dim, DT_LINE | DT_END_ELLIPSIS);
+        }
         for i in first..(first + n).min(self.commits.len()) {
             let y = r.top + i as i32 * rh22 - scroll;
             let rr = rect(r.left, y, r.right, y + rh22);
@@ -1361,7 +1401,8 @@ impl App {
             let shape = graph::shape(&self.graph_rows[i], c);
             let gx = rr.left + self.s(6);
             let bg_now = if self.graph_sel == Some(i) { if area_focused { self.t.sel } else { self.t.sel_inactive } } else if hovered { self.t.hover } else { self.t.sidebar };
-            for seg in &shape.segs {
+            // search results have no lanes
+            for seg in shape.segs.iter().filter(|_| !searching) {
                 match *seg {
                     Seg::V { x, y0, y1, color } => {
                         let px = gx + (x * lane_w) as i32;
@@ -1383,7 +1424,16 @@ impl App {
             let cx = gx + (shape.circle_x * lane_w) as i32;
             let cy = y + rh22 / 2;
             let col = self.t.lane(shape.circle_color);
-            if self.graph_rows[i].current {
+            if crate::history::is_synthetic(c) {
+                // VS Code draws the Incoming / Outgoing Changes nodes as dashed circles: a ring
+                // of dots
+                let rad = self.s(5) as f32;
+                g.ellipse(cx, cy, self.s(5), bg_now, bg_now, 1);
+                for k in 0..8 {
+                    let a = k as f32 * std::f32::consts::FRAC_PI_4;
+                    g.ellipse(cx + (rad * a.cos()).round() as i32, cy + (rad * a.sin()).round() as i32, self.s(1).max(1), col, col, 1);
+                }
+            } else if self.graph_rows[i].current {
                 g.ellipse(cx, cy, self.s(6), col, bg_now, self.s(2));
                 g.ellipse(cx, cy, self.s(2), bg_now, bg_now, 1);
             } else if shape.merge {
@@ -1698,6 +1748,15 @@ impl App {
             }
             let rows_h = (crate::wrap::vrow(wm, i + 1) - crate::wrap::vrow(wm, i)).max(1) as i32 * lh;
             let full = rect(body.left, y, body.right, y + lh);
+            if let Some((a, b)) = row.fold {
+                // a collapsed unchanged region, like VS Code's "N hidden lines"
+                let hot = self.hover == Hit::DiffFold(i);
+                g.fill(&full, crate::theme::blend_colorref(self.t.editor, self.t.info, if hot { 0.16 } else { 0.08 }));
+                let t = format!("\u{2195}  {} hidden line{}", b - a, if b - a == 1 { "" } else { "s" });
+                g.text_in(&rect(body.left + num_w + self.s(10), y, body.right, y + lh), &t, self.fonts.ui, if hot { self.t.link } else { self.t.fg_dim }, DT_LINE);
+                self.hits.push((full, Hit::DiffFold(i)));
+                continue;
+            }
             if let Some(hi) = row.sep {
                 let h = &d.fd.hunks[hi];
                 g.fill(&full, crate::theme::blend_colorref(self.t.editor, self.t.info, 0.08));
@@ -1751,6 +1810,9 @@ impl App {
                         g.text(nx + self.s(2), y + self.s(1), marker, self.fonts.mono, self.t.fg_dim);
                         let t = line.text.trim_end_matches('\r');
                         let sd = if right_side { 1 } else { 0 };
+                        // the changed words, in the stronger color of VS Code's
+                        // `diffEditor.insertedTextBackground` / `removedTextBackground`
+                        let inner = d.inner_changes(i, sd);
                         let text_left = nx + mw + self.s(6);
                         let segs = crate::wrap::segments(t, cols);
                         let cells = if cols.is_some() { crate::editor::display_chars(t, segs.last().map_or(0, |g| g.ve)) } else { Vec::new() };
@@ -1766,6 +1828,13 @@ impl App {
                             } else {
                                 (text_left - hs, rect(nx + mw + self.s(4), ry, x + wdt, ry + lh))
                             };
+                            for &(c0, c1) in &inner {
+                                let (c0, c1) = (crate::editor::vcol(t, c0) as i32, crate::editor::vcol(t, c1) as i32);
+                                let r = rect((tx + c0 * mw).max(clip.left), ry, (tx + c1 * mw).min(clip.right), ry + lh);
+                                if r.right > r.left {
+                                    g.fill(&r, gut);
+                                }
+                            }
                             if let Some((_, a, b)) = tsel.filter(|(ts, a, b)| *ts == sd && i >= a.0 && i <= b.0) {
                                 let c0 = if i == a.0 { crate::editor::vcol(t, a.1) } else { 0 } as i32;
                                 // the line break of a selected line shows as one extra cell
@@ -1822,7 +1891,8 @@ impl App {
             }
         }
         // block action buttons (on hover)
-        let kind = d.kind;
+        // with whitespace changes hidden the blocks aren't git's, so they can't be staged
+        let kind = if d.ws { DiffKind::Commit } else { d.kind };
         for (b, y) in block_btns {
             let acts: Vec<(&str, u8)> = match kind {
                 DiffKind::WorkingTree => vec![("Stage Block", 0), ("Revert Block", 2)],
@@ -1896,7 +1966,7 @@ impl App {
                 continue;
             }
             let line = &f.lines[li];
-            let segs = crate::wrap::segments(line, cols);
+            let segs = f.segs(li, cols);
             let full = rect(body.left, y, body.right, y + segs.len() as i32 * lh);
             let mut label = None;
             for c in &f.conflicts {
@@ -1929,26 +1999,30 @@ impl App {
                 }
                 continue;
             }
-            // wrapped: each visual row from the left, cut at its ends
+            // wrapped: each visual row from the left (a continuation row from the line's
+            // indentation), cut at its ends; only the cells of the rows in view are made
             let last_vis = (((body.bottom - y) / lh).max(0) as usize).min(segs.len() - 1);
-            let cells = crate::editor::display_chars(line, segs[last_vis].ve);
-            for (j, sg) in segs.iter().enumerate().take(last_vis + 1) {
+            let first_vis = (((body.top - y) / lh).max(0) as usize).min(last_vis);
+            let g0 = segs[first_vis];
+            let (cells, _) = crate::editor::display_range(line, (g0.s, g0.vs, g0.b), g0.vs, segs[last_vis].ve);
+            for (j, sg) in segs.iter().enumerate().take(last_vis + 1).skip(first_vis) {
                 let ry = y + j as i32 * lh;
                 if ry + lh <= body.top {
                     continue;
                 }
-                let right = if j + 1 == segs.len() { body.right - self.s(12) } else { text_left + (sg.ve - sg.vs) as i32 * mw };
-                let clip = rect(text_left, ry, right.min(body.right - self.s(12)), ry + lh);
-                let x0 = text_left - sg.vs as i32 * mw;
-                self.paint_find_line(g, li, line, ry, x0, &clip, false);
-                self.paint_find_line(g, li, line, ry, x0, &clip, true);
-                let to = sg.ve.min(cells.len());
-                if sg.vs < to {
-                    g.text_cells(text_left, ry + self.s(1), &cells[sg.vs..to], mw, self.fonts.mono, self.t.fg, &clip);
+                let left = text_left + sg.x as i32 * mw;
+                let right = if j + 1 == segs.len() { body.right - self.s(12) } else { left + (sg.ve - sg.vs) as i32 * mw };
+                let clip = rect(left, ry, right.min(body.right - self.s(12)), ry + lh);
+                let x0 = left - sg.vs as i32 * mw;
+                self.paint_find_row(g, li, line, ry, x0, &clip, false, (sg.s, sg.vs, sg.b));
+                self.paint_find_row(g, li, line, ry, x0, &clip, true, (sg.s, sg.vs, sg.b));
+                let (a, b) = (sg.vs - g0.vs, (sg.ve - g0.vs).min(cells.len()));
+                if a < b {
+                    g.text_cells(left, ry + self.s(1), &cells[a..b], mw, self.fonts.mono, self.t.fg, &clip);
                 }
                 if j + 1 == segs.len() {
                     if let Some(lbl) = label {
-                        g.text(text_left + (sg.ve - sg.vs) as i32 * mw, ry + self.s(1), lbl, self.fonts.mono, self.t.fg_dim);
+                        g.text(left + (sg.ve - sg.vs) as i32 * mw, ry + self.s(1), lbl, self.fonts.mono, self.t.fg_dim);
                     }
                 }
             }
@@ -1971,7 +2045,10 @@ impl App {
         let mut y = body.top + self.s(12) - scroll;
         g.text_in(&rect(x, y, body.right - self.s(24), y + self.s(30)), cv.commit.subject(), self.fonts.big, self.t.fg_strong, DT_LINE);
         y += self.s(36);
-        let meta = format!("{} <{}>  \u{2022}  {} ({})  \u{2022}  {}", cv.commit.author, cv.commit.email, win::fmt_age(cv.commit.date), win::fmt_date(cv.commit.date), &cv.commit.hash);
+        let meta = match &cv.compare {
+            Some(c) => c.desc.clone(),
+            None => format!("{} <{}>  \u{2022}  {} ({})  \u{2022}  {}", cv.commit.author, cv.commit.email, win::fmt_age(cv.commit.date), win::fmt_date(cv.commit.date), &cv.commit.hash),
+        };
         g.text_in(&rect(x, y, body.right - self.s(24), y + self.s(20)), &meta, self.fonts.small, self.t.fg_dim, DT_LINE);
         y += self.s(24);
         for l in cv.commit.message.lines().skip(1).filter(|l| !l.trim().is_empty()).take(12) {
@@ -2127,7 +2204,7 @@ impl App {
         let mut left: Vec<(String, Option<Hit>)> = Vec::new();
         if let Some(s) = self.status() {
             let has = |gr: Group| s.files.iter().any(|f| f.group == gr);
-            let dirty = if has(Group::Changes) { "*" } else { "" };
+            let dirty = if has(Group::Changes) || has(Group::Untracked) { "*" } else { "" };
             let staged = if has(Group::Staged) { "+" } else { "" };
             let conflict = if has(Group::Merge) { "!" } else { "" };
             let head = match &s.branch {
@@ -2171,10 +2248,14 @@ impl App {
                     Some((a, b)) => format!("Ln {}, Col {} ({} selected)", l + 1, col, crate::editor::range_len(&f.lines, a, b)),
                     None => format!("Ln {}, Col {}", l + 1, col),
                 };
-                right_items.push((if f.ed.crlf { "CRLF" } else { "LF" }.into(), Hit::None));
-                right_items.push((f.ed.enc.label().into(), Hit::None));
+                right_items.push((if f.ed.crlf { "CRLF" } else { "LF" }.into(), Hit::Cmd(Cmd::ChangeEol)));
+                right_items.push((f.ed.enc.label().into(), Hit::Cmd(Cmd::ChangeEncoding)));
                 right_items.push((pos, Hit::None));
             } else if f.change.is_none() {
+                // a file that didn't decode cleanly can be reopened with another encoding
+                if f.conflicts.is_empty() {
+                    right_items.push((f.ed.enc.label().into(), Hit::Cmd(Cmd::ChangeEncoding)));
+                }
                 right_items.push(("Read-only".into(), Hit::None));
             }
         }
@@ -2510,6 +2591,8 @@ impl App {
 
     pub fn on_mouse_move(&mut self, x: i32, y: i32) {
         self.mouse = (x, y);
+        // an application in a terminal that tracks the mouse gets its motion
+        self.term_mouse_motion(x, y);
         if self.drag.is_some() {
             self.wrap_update();
         }
@@ -2583,6 +2666,7 @@ impl App {
                 }
                 Drag::EditSelect => self.editor_drag(x, y),
                 Drag::Tab(i, start, moved) => self.drag_tab(i, start, moved, x),
+                Drag::Explorer(sx, sy) => self.explorer_drag(sx, sy, x, y),
                 Drag::DiffSelect => {
                     if y > self.l.main_body.bottom - self.s(10) {
                         self.scroll_by(Area::Main, self.line_h());
@@ -2722,6 +2806,8 @@ impl App {
                     "Showing the current branch (Auto). Click to show all branches".into()
                 }
             }
+            Cmd::GraphPickRefs => return format!("Showing {}. Click to pick the branches to show", if self.hist.filter.is_some() { format!("'{}'", self.graph_filter_label()) } else if self.st.graph_all { "all branches".into() } else { "the current branch and its upstream (Auto)".into() }),
+            Cmd::GraphClearSearch => "Clear Search (Escape)",
             Cmd::TogglePanelMax => if self.panel_mode() == PanelMode::Normal { "Maximize Panel Size" } else { "Restore Panel Size" },
             Cmd::ToggleTerminal if self.st.output_visible => "Hide Panel",
             Cmd::About => "About DevDeck",
@@ -2731,6 +2817,8 @@ impl App {
             Cmd::DeleteGoneBranches => "Delete Branches With Gone Remotes",
             Cmd::Publish => "Publish Branch: push it to a remote and track it",
             Cmd::StashView => "View Stashes",
+            Cmd::ChangeEol => "Select End of Line Sequence",
+            Cmd::ChangeEncoding => "Select Encoding",
             _ => {
                 let t = COMMANDS.iter().find(|(k, _, _)| *k == c).map(|(_, t, _)| *t).unwrap_or("");
                 t.split_once(": ").map(|(_, rest)| rest).unwrap_or(t)
@@ -2764,6 +2852,8 @@ impl App {
             }
             Hit::GroupAct(i, a) => match (a, group_of_row(i)?) {
                 (0, Group::Merge) => "Stage All Merge Changes".into(),
+                (0, Group::Untracked) => "Stage All Untracked Changes".into(),
+                (2, Group::Untracked) => "Discard All Untracked Changes".into(),
                 (0, _) => "Stage All Changes".into(),
                 (1, _) => "Unstage All Changes".into(),
                 _ => "Discard All Changes".into(),
@@ -2805,6 +2895,9 @@ impl App {
             Hit::ActionBtn => "Views and More Actions...".into(),
             Hit::GraphRow(i) => {
                 let c = self.commits.get(i)?;
+                if crate::history::is_synthetic(c) {
+                    return Some(self.change_node_tooltip(c));
+                }
                 let msg: Vec<&str> = c.message.trim_end().lines().take(8).collect();
                 let refs: Vec<&str> = c.refs.iter().map(|d| d.name.as_str()).collect();
                 let mut s = msg.join("\n");
@@ -2925,7 +3018,7 @@ impl App {
                 let s = self.status()?;
                 let head = s.branch.clone().unwrap_or_else(|| format!("{} (detached)", s.head.as_deref().map(|h| &h[..h.len().min(8)]).unwrap_or("no commits")));
                 let mut t = format!("{head}\nCheckout Branch or Tag...");
-                let marks: Vec<&str> = [(s.count(Group::Changes) > 0, "* unstaged changes"), (s.count(Group::Staged) > 0, "+ staged changes"), (s.count(Group::Merge) > 0, "! merge conflicts")].into_iter().filter(|(on, _)| *on).map(|(_, m)| m).collect();
+                let marks: Vec<&str> = [(s.count(Group::Changes) + s.count(Group::Untracked) > 0, "* unstaged changes"), (s.count(Group::Staged) > 0, "+ staged changes"), (s.count(Group::Merge) > 0, "! merge conflicts")].into_iter().filter(|(on, _)| *on).map(|(_, m)| m).collect();
                 if !marks.is_empty() {
                     t += &format!("\n{}", marks.join(", "));
                 }
@@ -2959,6 +3052,7 @@ impl App {
             Hit::CaptionMax => if unsafe { IsZoomed(self.hwnd) } != 0 { "Restore Down" } else { "Maximize" }.into(),
             Hit::CaptionClose => "Close".into(),
             Hit::None | Hit::Backdrop | Hit::ToastBody(_) | Hit::FindBox | Hit::HThumb | Hit::HTrack | Hit::Sash(_) | Hit::DiffRow(_) | Hit::EditorText | Hit::Thumb(_) | Hit::PickRow(_) | Hit::DialogBtn(_) | Hit::TermBody | Hit::EditorTerm => return None,
+            Hit::DiffFold(_) => "Show the hidden lines".into(),
         };
         Some(t)
     }
@@ -2997,7 +3091,7 @@ impl App {
         match self.hit_test(x, y) {
             Hit::Sash(Sash::Sidebar) => Some(IDC_SIZEWE),
             Hit::Sash(_) => Some(IDC_SIZENS),
-            Hit::TermBody | Hit::EditorTerm | Hit::EditorText | Hit::DiffRow(_) | Hit::Find(crate::find::F_FIND_INPUT | crate::find::F_REPLACE_INPUT) | Hit::Search(crate::search::S_FIND_INPUT | crate::search::S_REPLACE_INPUT) => Some(IDC_IBEAM),
+            Hit::TermBody | Hit::EditorTerm | Hit::EditorText | Hit::DiffRow(_) | Hit::Find(crate::find::F_FIND_INPUT | crate::find::F_REPLACE_INPUT | crate::term_find::TF_PANEL_INPUT | crate::term_find::TF_EDITOR_INPUT) | Hit::Search(crate::search::S_FIND_INPUT | crate::search::S_REPLACE_INPUT | crate::search::S_INCLUDE_INPUT | crate::search::S_EXCLUDE_INPUT) => Some(IDC_IBEAM),
             // everything that does something when clicked: buttons, links, tabs, list rows
             Hit::Cmd(_)
             | Hit::GroupRow(_)
@@ -3020,6 +3114,7 @@ impl App {
             | Hit::ExplorerRow(_)
             | Hit::ActivityView(_)
             | Hit::DiffBlock(..)
+            | Hit::DiffFold(_)
             | Hit::DiffBack
             | Hit::CommitFile(_)
             | Hit::Conflict(..)
@@ -3074,7 +3169,7 @@ impl App {
         };
         if let Some(t) = term {
             if let Some(i) = t {
-                self.term_wheel(i, delta);
+                self.term_wheel(i, delta, x, y);
             }
             return;
         }
@@ -3207,7 +3302,7 @@ impl App {
         self.hide_tip();
         self.wrap_update();
         let hit = self.hit_test(x, y);
-        if self.focus == Focus::Terminal && !matches!(hit, Hit::TermBody | Hit::EditorTerm | Hit::TermShellMenu | Hit::TermTab(_) | Hit::TermTabKill(_) | Hit::PanelTab(_) | Hit::Cmd(_) | Hit::Sash(_)) {
+        if self.focus == Focus::Terminal && !matches!(hit, Hit::TermBody | Hit::EditorTerm | Hit::TermShellMenu | Hit::TermTab(_) | Hit::TermTabKill(_) | Hit::PanelTab(_) | Hit::Cmd(_) | Hit::Sash(_) | Hit::FindBox | Hit::Find(crate::term_find::TF_BASE..)) {
             self.focus = self.side_focus();
         }
         unsafe {
@@ -3302,6 +3397,8 @@ impl App {
                         (Group::Staged, 1) => self.unstage_all(),
                         (Group::Changes, 0) => self.stage_all(),
                         (Group::Changes, 2) => self.discard_all(),
+                        (Group::Untracked, 0) => self.stage_all_untracked(),
+                        (Group::Untracked, 2) => self.discard_all_untracked(),
                         _ => {}
                     }
                 }
@@ -3333,7 +3430,19 @@ impl App {
             }
             Hit::CommitDrop => {
                 let mut m = Menu::new();
-                let items = vec![m.cmd("Commit", Cmd::Commit), m.cmd("Commit (Amend)", Cmd::CommitAmend), m.cmd("Commit All", Cmd::CommitAll), MenuItem::Sep, m.cmd("Commit & Push", Cmd::CommitPush), m.cmd("Commit & Sync", Cmd::CommitSync)];
+                let items = vec![
+                    m.cmd("Commit", Cmd::Commit),
+                    m.cmd("Commit (Amend)", Cmd::CommitAmend),
+                    m.cmd("Commit All", Cmd::CommitAll),
+                    MenuItem::Sep,
+                    m.cmd("Commit & Push", Cmd::CommitPush),
+                    m.cmd("Commit & Sync", Cmd::CommitSync),
+                    MenuItem::Sep,
+                    m.cmd("Commit (Signed Off)", Cmd::CommitSignedOff),
+                    m.cmd("Commit All (Signed Off)", Cmd::CommitAllSignedOff),
+                    m.cmd("Commit (No Verify)", Cmd::CommitNoVerify),
+                    m.cmd("Commit Empty", Cmd::CommitEmpty),
+                ];
                 let b = self.l.button;
                 self.show_menu(b.left, b.bottom, items, m);
             }
@@ -3341,7 +3450,7 @@ impl App {
                 self.graph_sel = Some(i);
                 self.focus = Focus::Graph;
                 if let Some(c) = self.commits.get(i).cloned() {
-                    self.open_commit(c, None, false);
+                    self.open_graph_item(c, false);
                 }
             }
             Hit::GraphMore => self.load_log(true),
@@ -3354,7 +3463,11 @@ impl App {
             }
             Hit::ActivityView(v) => self.set_side_view(v),
             Hit::ExplorerHeader => {}
-            Hit::ExplorerRow(i) => self.explorer_activate(i, false),
+            Hit::ExplorerRow(i) => {
+                // dragging the row onto a folder moves it there
+                self.explorer_drag_start(i, x, y);
+                self.explorer_activate(i, false);
+            }
             Hit::TabClose(i) if self.tabs.get(i).map(|t| t.pinned).unwrap_or(false) => self.set_tab_pinned(i, false),
             Hit::TabClose(i) => self.close_tab(i),
             Hit::BranchesHeader => self.toggle_branches_section(),
@@ -3408,6 +3521,7 @@ impl App {
                     self.apply_lines(Some(b), a);
                 }
             }
+            Hit::DiffFold(r) => self.diff_unfold(r),
             Hit::DiffBack => self.go_back(),
             Hit::EditorText => self.editor_click(x, y, shift),
             Hit::CommitFile(i) => self.open_commit_file(i),
@@ -3482,6 +3596,11 @@ impl App {
                 if hit == Hit::TermBody && self.panel_term().is_none() {
                     self.show_terminal(true);
                 }
+                // an application that tracks the mouse gets the click (Shift+click selects)
+                if self.term_mouse_button(x, y, 0, true, shift) {
+                    self.invalidate();
+                    return;
+                }
                 if let Some(p) = self.term_pos_at(x, y) {
                     if let Some(t) = self.term_mut() {
                         t.sel = Some((p, p));
@@ -3540,6 +3659,8 @@ impl App {
         unsafe {
             ReleaseCapture();
         }
+        let (x, y) = self.mouse;
+        self.term_mouse_button(x, y, 0, false, false);
         if let Some(Drag::Sash(..)) = self.drag {
             self.st.save();
         }
@@ -3549,6 +3670,10 @@ impl App {
                     t.sel = None;
                 }
             }
+        }
+        if let Some(Drag::Explorer(..)) = self.drag {
+            self.drag = None;
+            self.explorer_drop();
         }
         self.drag = None;
         self.invalidate();
@@ -3571,7 +3696,12 @@ impl App {
                 self.keep_tab(self.tab_active);
             }
             Hit::BranchRow(i) if matches!(self.brows.get(i), Some(BRow::Ref(_))) => self.branch_activate(i),
-            Hit::TermBody | Hit::EditorTerm => self.term_select_word(x, y),
+            // an application that tracks the mouse gets the second click too
+            Hit::TermBody | Hit::EditorTerm => {
+                if !self.term_mouse_button(x, y, 0, true, shift) {
+                    self.term_select_word(x, y);
+                }
+            }
             // a second click on buttons used in quick succession (closing tabs, staging files,
             // stepping through changes); toggles (sections, folders, views), commits and
             // terminal create / kill buttons take one action per double click
@@ -3611,6 +3741,11 @@ impl App {
                 m.cmd("Commit (Amend)", Cmd::CommitAmend),
                 m.cmd("Commit & Push", Cmd::CommitPush),
                 m.cmd("Commit & Sync", Cmd::CommitSync),
+                MenuItem::Sep,
+                m.cmd("Commit (Signed Off)", Cmd::CommitSignedOff),
+                m.cmd("Commit All (Signed Off)", Cmd::CommitAllSignedOff),
+                m.cmd("Commit (No Verify)", Cmd::CommitNoVerify),
+                m.cmd("Commit Empty", Cmd::CommitEmpty),
             ]),
             sub("Changes", vec![m.cmd("Stage All Changes", Cmd::StageAll), m.cmd("Unstage All Changes", Cmd::UnstageAll), m.cmd("Discard All Changes", Cmd::DiscardAll)]),
             sub("Pull, Push", vec![
@@ -3818,7 +3953,7 @@ impl App {
                 match group {
                     Group::Staged => v.push(m.it("Unstage Changes", move |a| a.unstage(f2))),
                     Group::Merge => v.push(m.it("Stage Changes (Mark Resolved)", move |a| a.stage(f2))),
-                    Group::Changes => {
+                    Group::Changes | Group::Untracked => {
                         v.push(m.it("Stage Changes", move |a| a.stage(f2)));
                         v.push(m.it("Discard Changes\tDel", move |a| a.discard(f3)));
                     }
@@ -3862,7 +3997,7 @@ impl App {
                 match dr.group {
                     Group::Staged => v.push(m.it("Unstage Changes", move |a| a.unstage(f1))),
                     Group::Merge => v.push(m.it("Stage Changes (Mark Resolved)", move |a| a.stage(f1))),
-                    Group::Changes => {
+                    Group::Changes | Group::Untracked => {
                         v.push(m.it("Stage Changes", move |a| a.stage(f1)));
                         v.push(m.it("Discard Changes", move |a| a.discard(f2)));
                     }
@@ -3878,6 +4013,7 @@ impl App {
             Hit::GroupRow(i) | Hit::GroupAct(i, _) => match self.crows.get(i) {
                 Some(CRow::Group(Group::Staged)) => vec![m.cmd("Unstage All Changes", Cmd::UnstageAll), m.cmd("Commit Staged", Cmd::Commit)],
                 Some(CRow::Group(Group::Changes)) => vec![m.cmd("Stage All Changes", Cmd::StageAll), m.cmd("Discard All Changes", Cmd::DiscardAll), MenuItem::Sep, m.cmd("Stash All Changes", Cmd::StashUntracked)],
+                Some(CRow::Group(Group::Untracked)) => vec![m.cmd("Stage All Untracked Changes", Cmd::StageAllUntracked), m.cmd("Discard All Untracked Changes", Cmd::DiscardAllUntracked)],
                 Some(CRow::Group(Group::Merge)) => {
                     let mut v = vec![m.it("Stage All Merge Changes", |a| {
                         let files = a.status().map(|s| s.files.iter().filter(|f| f.group == Group::Merge).cloned().collect()).unwrap_or_default();
@@ -3894,8 +4030,14 @@ impl App {
             Hit::GraphRow(i) => {
                 let Some(c) = self.commits.get(i).cloned() else { return };
                 self.graph_sel = Some(i);
+                if crate::history::is_synthetic(&c) {
+                    let v = self.change_node_menu(c, &mut m);
+                    self.show_menu(x, y, v, m);
+                    return;
+                }
                 let head = self.status().and_then(|s| s.head.clone());
                 let branch = self.status().and_then(|s| s.branch.clone());
+                let has_remotes = self.status().is_some_and(|s| !s.remotes.is_empty());
                 let (h1, h2, h3, h4, h5, h6) = (c.hash.clone(), c.hash.clone(), c.hash.clone(), c.hash.clone(), c.hash.clone(), c.hash.clone());
                 let msg = c.message.clone();
                 let c2 = c.clone();
@@ -3911,6 +4053,8 @@ impl App {
                 for d in c.refs.iter().filter(|d| d.kind == RefKind::Tag) {
                     let n = d.name.clone();
                     v.push(m.it(&format!("Delete Tag {}", d.name), move |a| a.git_op("Delete Tag", vec!["tag".into(), "-d".into(), n])));
+                    let n = d.name.clone();
+                    v.push(m.it_if(&format!("Delete Remote Tag {}...", d.name), has_remotes, move |a| a.delete_remote_tags(vec![n])));
                 }
                 for d in c.refs.iter().filter(|d| d.kind == RefKind::Head && Some(&d.name) != branch.as_ref()) {
                     let n1 = crate::branches::ref_arg(self.repo.as_ref().map(|r| r.refs.as_slice()).unwrap_or(&[]), RefKind::Head, &d.name);
@@ -3931,6 +4075,8 @@ impl App {
                 let (pick, revert) = (mainline(vec!["cherry-pick".into()], h4), mainline(vec!["revert".into(), "--no-edit".into()], h5));
                 v.push(m.it_if("Cherry Pick", Some(&c.hash) != head.as_ref(), move |a| a.git_op("Cherry Pick", pick)));
                 v.push(m.it("Revert Commit", move |a| a.git_op("Revert", revert)));
+                let (h7, short) = (c.hash.clone(), c.hash[..8.min(c.hash.len())].to_string());
+                self.compare_menu_items(&mut m, &mut v, h7, short, false);
                 v.push(MenuItem::Sep);
                 v.push(m.it("Copy Commit ID", move |a| win::set_clipboard(a.hwnd, &h6)));
                 v.push(m.it("Copy Commit Message", move |a| win::set_clipboard(a.hwnd, &msg)));
@@ -3939,7 +4085,8 @@ impl App {
             Hit::DiffRow(_) | Hit::DiffBlock(..) => {
                 let MainView::Diff(d) = &self.view else { return };
                 let kind = d.kind;
-                let has_sel = d.sel.is_some();
+                // with whitespace changes hidden, lines can't be staged or reverted
+                let has_sel = d.sel.is_some() && !d.ws;
                 let mut v = Vec::new();
                 match kind {
                     DiffKind::WorkingTree | DiffKind::Untracked => {
@@ -3955,6 +4102,7 @@ impl App {
                 v.push(m.it_if("Copy\tCtrl+C", has_sel, |a| a.copy_diff_selection()));
                 v.push(m.check_cmd("Inline View", self.st.inline_diff, Cmd::ToggleInline));
                 v.push(m.check_cmd("Collapse Unchanged Regions", self.st.compact_diff, Cmd::ToggleCompact));
+                v.push(m.check_cmd("Ignore Trim Whitespace", self.st.ignore_trim_ws, Cmd::ToggleIgnoreWs));
                 v.push(m.check_cmd("Word Wrap", self.st.word_wrap, Cmd::ToggleWordWrap));
                 v.push(MenuItem::Sep);
                 v.push(m.cmd("Go to Next Change", Cmd::NextChange));
@@ -4110,8 +4258,11 @@ impl App {
             (0x53, true, false) => Some(Cmd::Save),                          // Ctrl+S
             (0x57, true, false) | (0x73, true, false) => Some(Cmd::CloseEditor), // Ctrl+W, Ctrl+F4
             (0x57, true, true) => Some(Cmd::CloseAllEditors),                // Ctrl+Shift+W
-            (0x09, true, false) | (0x22, true, false) => Some(Cmd::NextEditor), // Ctrl+Tab, Ctrl+PageDown
-            (0x09, true, true) | (0x21, true, false) => Some(Cmd::PrevEditor), // Ctrl+Shift+Tab, Ctrl+PageUp
+            (0x22, true, false) => Some(Cmd::NextEditor),                    // Ctrl+PageDown
+            (0x21, true, false) => Some(Cmd::PrevEditor),                    // Ctrl+PageUp
+            (0x09, true, false) => Some(Cmd::QuickOpenRecentEditor),         // Ctrl+Tab
+            (0x09, true, true) => Some(Cmd::QuickOpenLeastRecentEditor),     // Ctrl+Shift+Tab
+            (0x54, true, true) => Some(Cmd::ReopenClosedEditor),             // Ctrl+Shift+T
             (0xC0, true, true) => Some(Cmd::ToggleEditorTerminal),           // Ctrl+Shift+`
             (0x76, false, false) => Some(Cmd::NextChange),                   // F7
             (0x76, false, true) => Some(Cmd::PrevChange),
@@ -4252,7 +4403,7 @@ impl App {
             _ => match self.focus {
                 Focus::Changes => self.changes_key(vk, ctrl, shift),
                 Focus::Branches => self.branches_key(vk, ctrl, shift),
-                Focus::Explorer => self.explorer_key(vk),
+                Focus::Explorer => self.explorer_key(vk, ctrl),
                 Focus::Search => self.search_key(vk),
                 Focus::Graph => self.graph_key(vk),
                 Focus::Main => self.main_key(vk, ctrl),
@@ -4351,7 +4502,7 @@ impl App {
         }
     }
 
-    fn explorer_key(&mut self, vk: u16) {
+    fn explorer_key(&mut self, vk: u16, ctrl: bool) {
         let n = self.ex.rows.len();
         if n == 0 || !self.explorer_active() {
             return;
@@ -4381,7 +4532,7 @@ impl App {
                 let row = self.ex.rows[c].clone();
                 if row.dir && self.ex.open.contains(&row.path) {
                     self.toggle_explorer_dir(c, Some(false));
-                } else if let Some((parent, _)) = row.path.rsplit_once('/') {
+                } else if let Some(parent) = row.parent() {
                     if let Some(p) = self.ex.rows.iter().position(|r| r.path == parent) {
                         self.explorer_select(p);
                         self.reveal_row(Area::Explorer, p);
@@ -4391,6 +4542,10 @@ impl App {
             0x27 => self.toggle_explorer_dir(c, Some(true)),
             0x71 if cur.is_some() => self.explorer_rename(c),
             0x2E if cur.is_some() => self.explorer_delete(c),
+            // Ctrl+C / Ctrl+X / Ctrl+V: copy, cut and paste files and folders, like VS Code
+            0x43 if ctrl && cur.is_some() => self.explorer_clip(c, false),
+            0x58 if ctrl && cur.is_some() => self.explorer_clip(c, true),
+            0x56 if ctrl => self.explorer_paste(self.explorer_target()),
             _ => {}
         }
         if let Some(i) = self.ex.sel_index() {
@@ -4459,6 +4614,11 @@ impl App {
     }
 
     fn graph_key(&mut self, vk: u16) {
+        // Escape leaves the search results, like clearing VS Code's filter box
+        if vk == 0x1B && self.hist.search.is_some() {
+            self.set_graph_search(None);
+            return;
+        }
         let n = self.commits.len();
         if n == 0 {
             return;
@@ -4475,7 +4635,7 @@ impl App {
             0x0D | 0x20 => {
                 if let Some(c) = self.commits.get(cur).cloned() {
                     self.graph_sel = Some(cur);
-                    self.open_commit(c, None, vk == 0x0D);
+                    self.open_graph_item(c, vk == 0x0D);
                 }
                 return;
             }

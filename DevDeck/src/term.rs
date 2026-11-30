@@ -383,9 +383,18 @@ pub struct Cell {
     pub fg: Color,
     pub bg: Color,
     pub flags: u8,
-    /// The combining marks drawn on this cell's char (`e` + U+0301), 0 for none, else 1 + their
-    /// index in `Screen::marks`. It fits in the cell's padding: a cell stays 16 bytes.
+    /// What else the cell carries, 0 for nothing, else 1 + an index in `Screen::extras`: the
+    /// combining marks drawn on its char (`e` + U+0301) and its OSC 8 hyperlink. It fits in the
+    /// cell's padding: a cell stays 16 bytes.
     pub mark: u16,
+}
+
+/// A cell's combining marks and hyperlink (`Cell::mark`); None is a free slot.
+#[derive(Clone, PartialEq)]
+struct Extra {
+    marks: Box<str>,
+    /// 0 for none, else 1 + its index in `Screen::links`.
+    link: u16,
 }
 
 impl Default for Cell {
@@ -469,9 +478,13 @@ fn width(c: char) -> u8 {
 
 /// Most combining marks kept on one cell; more (Zalgo text) are dropped.
 const MAX_MARKS: usize = 8;
-/// Most distinct mark sequences a screen keeps (`Screen::marks`); a new one past that is
-/// dropped, so output can't grow the table without bound.
-const MAX_MARK_TABLE: usize = 1024;
+/// Most distinct (marks, hyperlink) pairs a screen keeps (`Screen::extras`), and most distinct
+/// hyperlinks (`Screen::links`) and their total size: once full, the entries no cell uses any
+/// more are freed, and a new one that still doesn't fit is dropped, so output can't grow the
+/// tables without bound.
+const MAX_EXTRAS: usize = 4096;
+const MAX_LINKS: usize = 1024;
+const MAX_LINK_BYTES: usize = 256 * 1024;
 
 /// VT100 DEC Special Graphics for '`'..='~' (line drawing, selected with ESC ( 0).
 const DEC_GRAPHICS: [char; 31] = [
@@ -564,6 +577,8 @@ pub struct Screen {
     osc: String,
     /// The string in progress is a DCS/SOS/PM/APC: consumed, never acted on.
     osc_skip: bool,
+    /// The OSC string outgrew `osc`: a hyperlink or folder cut short is ignored.
+    osc_cut: bool,
     utf8: Vec<u8>,
     pub title: String,
     /// Responses the emulator must send back to the application (e.g. DSR).
@@ -573,9 +588,28 @@ pub struct Screen {
     /// Incremented per line dropped from the front of the scrollback, which shifts every
     /// absolute line index down (selections follow it).
     pub trimmed: u64,
-    /// The distinct combining mark sequences on cells (`Cell::mark`), kept for the screen's
-    /// life: few in practice, and capped at `MAX_MARK_TABLE`.
-    marks: Vec<Box<str>>,
+    /// The distinct (combining marks, hyperlink) pairs on cells (`Cell::mark`): few in
+    /// practice, capped at `MAX_EXTRAS`; None is a slot freed by `collect_extras`.
+    extras: Vec<Option<Extra>>,
+    /// The distinct OSC 8 hyperlink URIs of `extras`; None is a freed slot.
+    links: Vec<Option<Box<str>>>,
+    /// The OSC 8 hyperlink new chars get (1 + its index in `links`, 0 for none), and the
+    /// `extras` entry that carries it with no marks.
+    pen_link: u16,
+    pen_extra: u16,
+    /// Inserts that may fail before the tables are collected again, after a collection that
+    /// freed little (output full of distinct links must not scan the history on every one).
+    collect_wait: u32,
+    /// The shell's current folder, as it reports it (OSC 7, OSC 633 ; P ; Cwd=, OSC 9 ; 9):
+    /// relative links in the terminal are resolved from it.
+    pub cwd: Option<std::path::PathBuf>,
+    /// Mouse tracking an application turned on (DECSET 9 / 1000 / 1002 / 1003, 0 when off)
+    /// and the encoding of its reports (1005 / 1006 / 1015, 0 for the X10 bytes).
+    pub mouse: u16,
+    pub mouse_enc: u16,
+    /// Incremented by every change of the text (output, resize), so the find widget knows when
+    /// to search again.
+    pub version: u64,
 }
 
 impl Screen {
@@ -606,12 +640,21 @@ impl Screen {
             params_overflow: false,
             osc: String::new(),
             osc_skip: false,
+            osc_cut: false,
             utf8: Vec::new(),
             title: String::new(),
             replies: Vec::new(),
             scrolled_total: 0,
             trimmed: 0,
-            marks: Vec::new(),
+            extras: Vec::new(),
+            links: Vec::new(),
+            pen_link: 0,
+            pen_extra: 0,
+            collect_wait: 0,
+            cwd: None,
+            mouse: 0,
+            mouse_enc: 0,
+            version: 0,
         }
     }
 
@@ -645,6 +688,7 @@ impl Screen {
         if cols == self.cols && rows == self.rows {
             return;
         }
+        self.version += 1;
         // a line wrapped at the old width doesn't end at the new last column (ConPTY reflows and
         // repaints the screen, wrapping it again where it now wraps); the history keeps its own
         let rewrap = cols != self.cols;
@@ -801,22 +845,126 @@ impl Screen {
             return;
         }
         seq.push(ch);
-        let id = match self.marks.iter().position(|m| **m == *seq) {
-            Some(i) => i,
-            None if self.marks.len() < MAX_MARK_TABLE => {
-                self.marks.push(seq.into_boxed_str());
-                self.marks.len() - 1
-            }
-            None => return,
-        };
-        self.lines[self.cy][x].mark = id as u16 + 1;
+        let link = self.extra(&line[x]).map_or(0, |e| e.link);
+        if let Some(id) = self.extra_id(Extra { marks: seq.into_boxed_str(), link }) {
+            self.lines[self.cy][x].mark = id;
+        }
+    }
+
+    fn extra(&self, c: &Cell) -> Option<&Extra> {
+        self.extras.get((c.mark as usize).checked_sub(1)?)?.as_ref()
     }
 
     /// The combining marks drawn on cell `c` ("" for none).
     pub fn mark(&self, c: &Cell) -> &str {
-        match c.mark {
-            0 => "",
-            m => self.marks.get(m as usize - 1).map_or("", |s| s),
+        self.extra(c).map_or("", |e| &e.marks)
+    }
+
+    /// Whether cell `c` has combining marks.
+    pub fn has_marks(&self, c: &Cell) -> bool {
+        !self.mark(c).is_empty()
+    }
+
+    /// The OSC 8 hyperlink of cell `c`, if it has one.
+    pub fn link(&self, c: &Cell) -> Option<&str> {
+        let l = self.extra(c)?.link;
+        self.links.get((l as usize).checked_sub(1)?)?.as_deref()
+    }
+
+    /// The `Cell::mark` of `e`: its entry in `extras`, added when it is new (in a free slot,
+    /// after freeing the unused ones when the table is full); None when it doesn't fit.
+    fn extra_id(&mut self, e: Extra) -> Option<u16> {
+        if e.marks.is_empty() && e.link == 0 {
+            return Some(0);
+        }
+        if let Some(i) = self.extras.iter().position(|x| x.as_ref() == Some(&e)) {
+            return Some(i as u16 + 1);
+        }
+        let slot = |s: &Self| s.extras.iter().position(Option::is_none).or((s.extras.len() < MAX_EXTRAS).then_some(s.extras.len()));
+        let i = match slot(self) {
+            Some(i) => i,
+            None => {
+                self.collect_extras();
+                slot(self)?
+            }
+        };
+        if i == self.extras.len() {
+            self.extras.push(Some(e));
+        } else {
+            self.extras[i] = Some(e);
+        }
+        Some(i as u16 + 1)
+    }
+
+    /// Frees the `extras` and `links` entries no cell (nor the pen) uses any more: lines that
+    /// left the history, or were overwritten, took them with them. It scans every cell, so after
+    /// a collection that freed little the next ones wait for a number of failed inserts.
+    fn collect_extras(&mut self) {
+        if self.collect_wait > 0 {
+            self.collect_wait -= 1;
+            return;
+        }
+        let mut used = vec![false; self.extras.len() + 1];
+        let saved = self.alt_saved.iter().flat_map(|s| s.0.iter());
+        for l in self.scrollback.iter().chain(self.lines.iter()).chain(saved) {
+            for c in l.iter() {
+                used[c.mark as usize] = true;
+            }
+        }
+        used[self.pen_extra as usize] = true;
+        let mut links = vec![false; self.links.len() + 1];
+        links[self.pen_link as usize] = true;
+        for (i, e) in self.extras.iter_mut().enumerate() {
+            match e {
+                Some(x) if used[i + 1] => links[x.link as usize] = true,
+                _ => *e = None,
+            }
+        }
+        for (i, l) in self.links.iter_mut().enumerate() {
+            if !links[i + 1] {
+                *l = None;
+            }
+        }
+        let extras = self.extras.iter().flatten().count();
+        let (links, bytes) = self.links.iter().flatten().fold((0, 0), |(n, b), l| (n + 1, b + l.len()));
+        if extras > MAX_EXTRAS * 15 / 16 || links > MAX_LINKS * 15 / 16 || bytes > MAX_LINK_BYTES * 15 / 16 {
+            self.collect_wait = 256;
+        }
+    }
+
+    /// OSC 8: the hyperlink of the chars written next (an empty URI ends it). A link that
+    /// doesn't fit in the tables is dropped: its text is still written, without the link.
+    fn set_link(&mut self, uri: &str) {
+        (self.pen_link, self.pen_extra) = (0, 0);
+        if uri.is_empty() {
+            return;
+        }
+        let id = match self.links.iter().position(|l| l.as_deref() == Some(uri)) {
+            Some(i) => i,
+            None => {
+                let fits = |s: &Self| s.links.iter().flatten().map(|l| l.len()).sum::<usize>() + uri.len() <= MAX_LINK_BYTES;
+                let slot = |s: &Self| s.links.iter().position(Option::is_none).or((s.links.len() < MAX_LINKS).then_some(s.links.len()));
+                let mut i = slot(self);
+                if i.is_none() || !fits(self) {
+                    self.collect_extras();
+                    i = slot(self).filter(|_| fits(self));
+                }
+                let i = match i {
+                    Some(i) => i,
+                    None => return,
+                };
+                if i == self.links.len() {
+                    self.links.push(Some(uri.into()));
+                } else {
+                    self.links[i] = Some(uri.into());
+                }
+                i
+            }
+        };
+        self.pen_link = id as u16 + 1;
+        match self.extra_id(Extra { marks: "".into(), link: self.pen_link }) {
+            Some(e) => self.pen_extra = e,
+            None => self.pen_link = 0,
         }
     }
 
@@ -855,7 +1003,7 @@ impl Screen {
                 self.cx = self.cols - 2;
             }
         }
-        let cell = Cell { ch, fg: self.pen.fg, bg: self.pen.bg, flags: self.pen.flags, mark: 0 };
+        let cell = Cell { ch, fg: self.pen.fg, bg: self.pen.bg, flags: self.pen.flags, mark: self.pen_extra };
         let (cx, line) = (self.cx, &mut self.lines[self.cy]);
         // overwriting half of a wide char blanks its other half
         if line[cx].ch == '\0' && cx > 0 && width(line[cx - 1].ch) == 2 {
@@ -879,6 +1027,7 @@ impl Screen {
     }
 
     pub fn feed(&mut self, data: &[u8]) {
+        self.version += 1;
         // UTF-8 decode (keeping incomplete sequences between reads)
         let mut bytes = std::mem::take(&mut self.utf8);
         bytes.extend_from_slice(data);
@@ -963,6 +1112,7 @@ impl Screen {
                     ']' | 'P' | 'X' | '^' | '_' => {
                         self.osc.clear();
                         self.osc_skip = ch != ']';
+                        self.osc_cut = false;
                         self.state = State::Osc;
                     }
                     '7' => self.save_cursor(),
@@ -987,14 +1137,15 @@ impl Screen {
                     'c' => {
                         let (c, r) = (self.cols, self.rows);
                         let sb = std::mem::take(&mut self.scrollback);
-                        let marks = std::mem::take(&mut self.marks);
-                        let (scrolled, trimmed) = (self.scrolled_total, self.trimmed);
+                        let (extras, links) = (std::mem::take(&mut self.extras), std::mem::take(&mut self.links));
+                        let (scrolled, trimmed, version, cwd) = (self.scrolled_total, self.trimmed, self.version, self.cwd.take());
+                        // (mouse tracking and the hyperlink are reset with the rest)
                         *self = Screen::new(c, r);
                         self.scrollback = sb;
-                        // the history's cells still point into it
-                        self.marks = marks;
-                        // counters only grow: the UI diffs them
-                        (self.scrolled_total, self.trimmed) = (scrolled, trimmed);
+                        // the history's cells still point into them
+                        (self.extras, self.links) = (extras, links);
+                        // counters only grow: the UI diffs them; the shell is still where it was
+                        (self.scrolled_total, self.trimmed, self.version, self.cwd) = (scrolled, trimmed, version, cwd);
                     }
                     ' '..='/' => self.state = State::EscInter(ch),
                     _ => {}
@@ -1039,7 +1190,9 @@ impl Screen {
                 }
                 '\x1b' => self.state = State::OscEsc,
                 c => {
-                    if self.osc.len() < 2048 && !self.osc_skip {
+                    if self.osc.len() >= 2048 {
+                        self.osc_cut = true;
+                    } else if !self.osc_skip {
                         self.osc.push(c)
                     }
                 }
@@ -1073,10 +1226,17 @@ impl Screen {
         if std::mem::take(&mut self.osc_skip) {
             return;
         }
-        if let Some((code, text)) = osc.split_once(';') {
-            if code == "0" || code == "2" {
-                self.title = text.chars().take(200).collect();
-            }
+        let Some((code, text)) = osc.split_once(';') else { return };
+        if code == "0" || code == "2" {
+            self.title = text.chars().take(200).collect();
+        } else if self.osc_cut {
+            // a hyperlink or folder cut short would be a wrong one
+        } else if code == "8" {
+            // OSC 8 ; params ; URI (the URI may hold ';' itself)
+            let uri = text.split_once(';').map_or("", |(_, u)| u);
+            self.set_link(uri);
+        } else if let Some(dir) = osc_cwd(&osc) {
+            self.cwd = Some(dir);
         }
     }
 
@@ -1275,6 +1435,10 @@ impl Screen {
                             25 => self.cursor_visible = on,
                             2004 => self.bracketed_paste = on,
                             47 | 1047 | 1049 => self.set_alt(on),
+                            // mouse tracking and its encoding: turning any of them off turns
+                            // tracking (or the encoding) off, like xterm.js
+                            9 | 1000 | 1002 | 1003 => self.mouse = if on { m as u16 } else { 0 },
+                            1005 | 1006 | 1015 => self.mouse_enc = if on { m as u16 } else { 0 },
                             _ => {}
                         }
                     }
@@ -1421,6 +1585,207 @@ impl Screen {
         }
         out
     }
+
+    /// The matches of `search` in the history and the screen (on the alt screen, which has no
+    /// history, the screen only), lines the terminal wrapped joined into one like VS Code's
+    /// terminal find: at most `limit`, as spans of absolute (line, col) with the end col after
+    /// the last cell, and whether there were more. Empty matches (`^`, `\b`) are left out.
+    pub fn find(&self, search: &mut crate::find::Search, limit: usize) -> (Vec<Span>, bool) {
+        let total = self.total_lines();
+        let mut li = if self.in_alt_screen() { self.scrollback.len() } else { 0 };
+        let (mut texts, mut starts) = (Vec::new(), Vec::new());
+        while li < total {
+            starts.push(li);
+            let mut t = String::new();
+            loop {
+                for c in self.line(li).map_or(&[][..], |l| &l[..]) {
+                    if c.ch != '\0' {
+                        t.push(c.ch);
+                    }
+                    t.push_str(self.mark(c));
+                }
+                li += 1;
+                if li >= total || !self.wraps(li - 1) {
+                    break;
+                }
+            }
+            t.truncate(t.trim_end_matches(' ').len());
+            texts.push(t);
+        }
+        let (ranges, capped) = search.all(&texts, None, limit);
+        // the cell of char `idx` of joined line `k`, and its width: a walk along the cells that
+        // only goes forward, since the matches come in order and don't overlap
+        let mut walk = (usize::MAX, 0usize, 0usize, 0usize);
+        let mut cell_of = |k: usize, idx: usize| -> Option<(usize, usize, usize)> {
+            if walk.0 != k || walk.3 > idx {
+                walk = (k, starts[k], 0, 0);
+            }
+            let (_, line, col, at) = &mut walk;
+            loop {
+                let l = self.line(*line)?;
+                if *col >= l.len() {
+                    if !self.wraps(*line) {
+                        return None;
+                    }
+                    (*line, *col) = (*line + 1, 0);
+                    continue;
+                }
+                let c = &l[*col];
+                let n = if c.ch == '\0' { 0 } else { 1 + self.mark(c).chars().count() };
+                if n > 0 && idx < *at + n {
+                    return Some((*line, *col, if l.get(*col + 1).is_some_and(|x| x.ch == '\0') { 2 } else { 1 }));
+                }
+                *at += n;
+                *col += 1;
+            }
+        };
+        let mut out = Vec::with_capacity(ranges.len());
+        for (a, b) in ranges {
+            // a regular expression can match a line break: such a match is left out too
+            if a.0 != b.0 || a.1 >= b.1 {
+                continue;
+            }
+            let (Some(s), Some(e)) = (cell_of(a.0, a.1), cell_of(a.0, b.1 - 1)) else { continue };
+            out.push(((s.0, s.1), (e.0, e.1 + e.2)));
+        }
+        (out, capped)
+    }
+}
+
+/// The folder an OSC string reports as the shell's current one: OSC 7 (`7;file://host/path`),
+/// VS Code's shell integration (`633;P;Cwd=path`), Windows Terminal's / ConEmu's `9;9;"path"`
+/// (oh-my-posh, PowerShell prompts) and iTerm2's `1337;CurrentDir=path`. Only a local drive
+/// path is taken (also as Git Bash spells it, `/c/x`): links are looked up from it on hover.
+pub fn osc_cwd(osc: &str) -> Option<std::path::PathBuf> {
+    let p = if let Some(u) = osc.strip_prefix("7;") {
+        file_uri_path(u)?
+    } else if let Some(v) = osc.strip_prefix("633;P;Cwd=") {
+        if v.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("file://")) {
+            file_uri_path(v)?
+        } else {
+            unescape_633(v)
+        }
+    } else if let Some(v) = osc.strip_prefix("9;9;") {
+        v.trim_matches('"').to_string()
+    } else {
+        osc.strip_prefix("1337;CurrentDir=")?.to_string()
+    };
+    local_path(&p).map(Into::into)
+}
+
+/// The path of a `file:` URI that names this machine (no host, `localhost` or its own name,
+/// as `ls --hyperlink` writes it), percent-decoded; None for another host, which is never
+/// looked up.
+pub fn file_uri_path(u: &str) -> Option<String> {
+    let rest = u.get(..7).filter(|p| p.eq_ignore_ascii_case("file://")).map(|_| &u[7..])?;
+    let (host, path) = rest.split_at(rest.find('/')?);
+    let me = std::env::var("COMPUTERNAME").unwrap_or_default();
+    let host = host.split('.').next().unwrap_or("");
+    if !(host.is_empty() || host.eq_ignore_ascii_case("localhost") || (!me.is_empty() && host.eq_ignore_ascii_case(&me))) {
+        return None;
+    }
+    Some(crate::cli::percent_decode(path))
+}
+
+/// `p` as a Windows drive path (`C:\x`) when it is one: `C:\x`, `C:/x`, `/C:/x` (a file URI's
+/// path) or `/c/x` (Git Bash / MSYS); None for anything else (relative, UNC, a Linux path).
+pub fn local_path(p: &str) -> Option<String> {
+    let c: Vec<char> = p.chars().take(4).collect();
+    let sep = |i: usize| c.get(i).is_none_or(|&x| x == '/' || x == '\\');
+    let s = if c.len() >= 2 && c[0].is_ascii_alphabetic() && c[1] == ':' && sep(2) {
+        p.to_string()
+    } else if c.len() >= 3 && c[0] == '/' && c[1].is_ascii_alphabetic() && c[2] == ':' && sep(3) {
+        p[1..].to_string()
+    } else if c.len() >= 2 && c[0] == '/' && c[1].is_ascii_alphabetic() && sep(2) {
+        format!("{}:{}", c[1].to_ascii_uppercase(), &p[2..])
+    } else {
+        return None;
+    };
+    let mut s = s.replace('/', "\\");
+    if s.len() == 2 {
+        s.push('\\');
+    }
+    (s.len() <= 1024 && !s.contains('\0')).then_some(s)
+}
+
+/// Undoes the escaping of VS Code's shell integration values: `\\` is `\`, `\xAB` a byte.
+fn unescape_633(v: &str) -> String {
+    let b = v.as_bytes();
+    let hex = |i: usize| b.get(i).and_then(|&c| (c as char).to_digit(16));
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && b.get(i + 1) == Some(&b'\\') {
+            out.push(b'\\');
+            i += 2;
+        } else if b[i] == b'\\' && b.get(i + 1) == Some(&b'x') && hex(i + 2).is_some() && hex(i + 3).is_some() {
+            out.push((hex(i + 2).unwrap() * 16 + hex(i + 3).unwrap()) as u8);
+            i += 4;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The report of a mouse event to an application that turned mouse tracking on (`mode`, in
+/// encoding `enc`, see `Screen::mouse`): `code` is the button (0 left, 1 middle, 2 right, 64 / 65
+/// wheel up / down) plus 32 for a motion and 4 / 8 / 16 for Shift / Alt / Ctrl, `col` and `row`
+/// count from 1. None when the mode doesn't report the event (X10 only reports presses, 1000
+/// no motion, 1002 only motion with a button down) or the encoding can't hold the position.
+pub fn mouse_report(mode: u16, enc: u16, code: u8, col: usize, row: usize, release: bool) -> Option<Vec<u8>> {
+    let motion = code & 32 != 0;
+    let ok = match mode {
+        9 => !release && !motion,
+        1000 => !motion,
+        1002 => !motion || code & 3 != 3,
+        1003 => true,
+        _ => false,
+    };
+    if !ok {
+        return None;
+    }
+    // X10 mode reports no modifiers; the encodings other than SGR report a release as button 3
+    let code = if mode == 9 { code & !28 } else { code };
+    let legacy = if release { code | 3 } else { code } as u32 + 32;
+    Some(match enc {
+        1006 => format!("\x1b[<{code};{col};{row}{}", if release { 'm' } else { 'M' }).into_bytes(),
+        1015 => format!("\x1b[{legacy};{col};{row}M").into_bytes(),
+        1005 => {
+            let ch = |v: usize| char::from_u32(v as u32 + 32).filter(|_| v + 32 < 2048);
+            format!("\x1b[M{}{}{}", char::from_u32(legacy)?, ch(col)?, ch(row)?).into_bytes()
+        }
+        _ => {
+            if col + 32 > 255 || row + 32 > 255 {
+                return None;
+            }
+            vec![0x1b, b'[', b'M', legacy as u8, (col + 32) as u8, (row + 32) as u8]
+        }
+    })
+}
+
+/// How many lines pasted `text` is, when VS Code's multi-line paste warning
+/// (`terminal.integrated.enableMultiLinePasteWarning` "auto") asks before pasting it, else 0:
+/// not when the shell takes a bracketed paste (it doesn't run the lines one by one), nor for
+/// one line, with or without the line break of a command copied with its end of line.
+pub fn paste_warning_lines(text: &str, bracketed: bool) -> usize {
+    let lines: Vec<&str> = text.split('\n').collect();
+    if bracketed || lines.len() == 1 || (lines.len() == 2 && lines[1].trim().is_empty()) {
+        0
+    } else {
+        lines.len()
+    }
+}
+
+/// The input that runs `text` in a shell ("Terminal: Run Selected Text In Active Terminal"):
+/// its line breaks are Enter, it goes in a bracketed paste when the shell asked for one, and
+/// Enter runs it (one Enter: the text's own last line break is not doubled).
+pub fn run_input(text: &str, bracketed: bool) -> Vec<u8> {
+    let t = text.trim_end_matches(['\r', '\n']).replace("\r\n", "\r").replace('\n', "\r");
+    let mut s = if bracketed { format!("\x1b[200~{}\x1b[201~", t.replace('\x1b', "")) } else { t };
+    s.push('\r');
+    s.into_bytes()
 }
 
 // ---------------------------------------------------------------- colors
@@ -1847,8 +2212,111 @@ mod tests {
         assert_eq!((s.line_text(0, 0, 3), s.line_text(1, 0, 3).trim_end().to_string()), ("abZ".into(), "q".into()));
         // a sequence is stored once
         s.feed("\x1b[2;1Ha\u{308}b\u{308}".as_bytes());
-        assert_eq!(s.marks.len(), 1);
+        assert_eq!(s.extras.len(), 1);
         assert_eq!(s.text((1, 0), (1, 3)), "a\u{308}b\u{308}");
+    }
+
+    /// OSC 8 hyperlinks go on the cells written while they are on, in the cells' side table.
+    #[test]
+    fn hyperlinks_on_cells() {
+        let mut s = Screen::new(10, 3);
+        s.feed("a\x1b]8;id=1;https://x.dev/a;b\x1b\\li\u{301}nk\x1b]8;;\x1b\\z".as_bytes());
+        assert_eq!(s.link(&s.lines[0][0]), None);
+        assert_eq!(s.link(&s.lines[0][1]), Some("https://x.dev/a;b"));
+        assert_eq!((s.link(&s.lines[0][2]), s.mark(&s.lines[0][2])), (Some("https://x.dev/a;b"), "\u{301}"));
+        assert_eq!(s.link(&s.lines[0][4]), Some("https://x.dev/a;b"));
+        assert_eq!(s.link(&s.lines[0][5]), None);
+        assert_eq!(s.line_text(0, 0, 6), "ali\u{301}nkz");
+        // the same link again is stored once; RIS ends it
+        s.feed(b"\x1b]8;;https://x.dev/a;b\x07q\x1bcr");
+        assert_eq!(s.links.iter().flatten().count(), 1);
+        assert_eq!(s.link(&s.lines[0][0]), None);
+    }
+
+    /// Links no cell shows any more are freed once the tables are full: output full of
+    /// distinct links keeps the tables bounded and still links the newest ones.
+    #[test]
+    fn hyperlink_tables_bounded() {
+        let mut s = Screen::new(20, 2);
+        s.max_scrollback = 10;
+        for i in 0..3000 {
+            s.feed(format!("\x1b]8;;https://x.dev/{i}\x07L\x1b]8;;\x07\r\n").as_bytes());
+        }
+        assert!(s.links.len() <= MAX_LINKS && s.extras.len() <= MAX_EXTRAS);
+        assert_eq!(s.link(&s.scrollback.back().unwrap()[0]), Some("https://x.dev/2998"));
+        assert_eq!(s.link(&s.lines[0][0]), Some("https://x.dev/2999"));
+    }
+
+    #[test]
+    fn shell_cwd_reports() {
+        let mut s = Screen::new(10, 2);
+        s.feed(b"\x1b]7;file:///C:/Users/me%20x\x07");
+        assert_eq!(s.cwd.as_deref(), Some(std::path::Path::new(r"C:\Users\me x")));
+        s.feed(b"\x1b]633;P;Cwd=D:\\\\src\\x3bx\x1b\\");
+        assert_eq!(s.cwd.as_deref(), Some(std::path::Path::new(r"D:\src;x")));
+        s.feed(b"\x1b]9;9;\"E:\\w\"\x07");
+        assert_eq!(s.cwd.as_deref(), Some(std::path::Path::new(r"E:\w")));
+        s.feed(b"\x1b]7;file://localhost/c/git/x\x07");
+        assert_eq!(s.cwd.as_deref(), Some(std::path::Path::new(r"C:\git\x")));
+        // another host, a Linux path, a notification, a UNC path: ignored
+        for o in ["7;file://192.0.2.1/C:/x", "7;file:///home/me", "9;hello", r"633;P;Cwd=\\\\h\\s"] {
+            assert_eq!(osc_cwd(o), None, "{o}");
+        }
+        s.feed(b"\x1bc");
+        assert_eq!(s.cwd.as_deref(), Some(std::path::Path::new(r"C:\git\x")));
+    }
+
+    #[test]
+    fn mouse_modes_and_reports() {
+        let mut s = Screen::new(10, 2);
+        s.feed(b"\x1b[?1000h\x1b[?1006h");
+        assert_eq!((s.mouse, s.mouse_enc), (1000, 1006));
+        assert_eq!(mouse_report(1000, 1006, 0, 3, 2, false).unwrap(), b"\x1b[<0;3;2M");
+        assert_eq!(mouse_report(1000, 1006, 0, 3, 2, true).unwrap(), b"\x1b[<0;3;2m");
+        assert_eq!(mouse_report(1000, 1006, 32, 3, 2, false), None);
+        assert_eq!(mouse_report(1002, 1006, 32, 3, 2, false).unwrap(), b"\x1b[<32;3;2M");
+        assert_eq!(mouse_report(1002, 1006, 35, 3, 2, false), None);
+        assert_eq!(mouse_report(1003, 1006, 35, 3, 2, false).unwrap(), b"\x1b[<35;3;2M");
+        assert_eq!(mouse_report(1000, 0, 0, 1, 1, true).unwrap(), b"\x1b[M#!!");
+        assert_eq!(mouse_report(1000, 0, 0, 300, 1, false), None);
+        assert_eq!(mouse_report(1000, 1015, 64, 5, 6, false).unwrap(), b"\x1b[96;5;6M");
+        assert_eq!(mouse_report(1000, 1005, 0, 300, 1, false).unwrap(), "\x1b[M \u{14C}!".as_bytes());
+        assert_eq!(mouse_report(9, 0, 16, 1, 1, false).unwrap(), b"\x1b[M !!");
+        assert_eq!(mouse_report(9, 0, 0, 1, 1, true), None);
+        // turned off, and reset with the terminal
+        s.feed(b"\x1b[?1003h\x1b[?1000l");
+        assert_eq!(s.mouse, 0);
+        s.feed(b"\x1b[?1002h\x1bc");
+        assert_eq!((s.mouse, s.mouse_enc), (0, 0));
+    }
+
+    /// Find joins the lines the terminal wrapped, and maps matches back to their cells.
+    #[test]
+    fn find_in_history_and_screen() {
+        let mut s = Screen::new(5, 2);
+        s.feed("one\r\nabcdefgh\r\n\u{4E2D}x one".as_bytes());
+        let mut q = crate::find::Search::new("one", false, false, false).unwrap().unwrap();
+        let (m, capped) = s.find(&mut q, 100);
+        assert!(!capped);
+        // "\u{4E2D}x o" / "ne": the second one spans the wrap
+        assert_eq!(m, vec![((0, 0), (0, 3)), ((3, 4), (4, 2))]);
+        let mut q = crate::find::Search::new("efg", false, false, false).unwrap().unwrap();
+        assert_eq!(s.find(&mut q, 100).0, vec![((1, 4), (2, 2))]);
+        let mut q = crate::find::Search::new("\u{4E2D}X", false, false, false).unwrap().unwrap();
+        assert_eq!(s.find(&mut q, 100).0, vec![((3, 0), (3, 3))]);
+        let mut q = crate::find::Search::new("o|^", false, false, true).unwrap().unwrap();
+        assert_eq!(s.find(&mut q, 100).0.len(), 2);
+        assert!(s.find(&mut q, 1).1);
+    }
+
+    #[test]
+    fn paste_warning_and_run_input() {
+        assert_eq!(paste_warning_lines("ls", false), 0);
+        assert_eq!(paste_warning_lines("ls\r\n", false), 0);
+        assert_eq!(paste_warning_lines("a\r\nb\r\n", false), 3);
+        assert_eq!(paste_warning_lines("a\nb", true), 0);
+        assert_eq!(run_input("a\r\nb\n", false), b"a\rb\r");
+        assert_eq!(run_input("a\x1b", true), b"\x1b[200~a\x1b[201~\r");
     }
 
     #[test]

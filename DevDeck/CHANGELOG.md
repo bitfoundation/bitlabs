@@ -2,9 +2,79 @@
 
 ## Unreleased
 
-Fixes from a review of every feature against the latest VS Code.
+## 0.25.0
 
-### Data loss
+New features from the latest VS Code, picked for a light app.
+
+### Source Control
+
+- Commit message history: `Up` / `Down` at the start / end of the commit box bring back the last 50 messages of the
+  repository.
+- The commit box is prefilled with the message of the commit a stopped rebase replays.
+- Commit (Signed Off), Commit All (Signed Off), Commit (No Verify) and Commit Empty.
+- *Git: Toggle Commit Input Validation*: warns when the subject is over 50 characters or a line over 72.
+- *Git: Toggle Auto Fetch*: fetches every 3 minutes while the window isn't minimized.
+- *Git: Toggle Untracked Changes in Separate Group*, with Stage / Discard All Untracked Changes.
+- *Git: Toggle Branch Protection (main, master)*: asks before committing to a protected branch.
+- Merge conflicts show their kind (Both Modified, Added By Us, Deleted By Them...) and VS Code's letters.
+
+### Diff viewer and quick diff
+
+- Changed lines highlight the words that changed (VS Code's inner changes).
+- *Diff: Toggle Ignore Trim Whitespace* (Command Palette and the "..." menu).
+- Collapsed unchanged regions show as "N hidden lines" rows that open with a click.
+- Change marks on the scroll bar (deleted lines left, added lines right).
+- Quick diff in the editor: marks in the gutter and on the scroll bar for lines added, changed or deleted against the
+  index, with Stage Change, Revert Change and Show Next / Previous Change (`Alt+F5` / `Shift+Alt+F5`).
+
+### Editor
+
+- Move / Copy Line Up / Down (`Alt+↑↓`, `Shift+Alt+↑↓`), Delete Line (`Ctrl+Shift+K`), Expand Line Selection
+  (`Ctrl+L`), Toggle Line / Block Comment (`Ctrl+/`, `Shift+Alt+A`), Indent / Outdent Line (`Ctrl+]` / `Ctrl+[`), Go to
+  Bracket (`Ctrl+Shift+\`) with matching bracket highlight, Cursor Undo (`Ctrl+U`), Trim Trailing Whitespace.
+- *Files: Toggle Trim Trailing Whitespace on Save* and *Files: Toggle Insert Final Newline on Save* (off by default).
+- Status bar: click the line ending to change it (undoable), or the encoding to reopen or save the file with another
+  encoding.
+- Wrapped lines continue at the line's indentation, and `Home` / `End` go to the start / end of the wrapped row first.
+- `Ctrl+Left` / `Ctrl+Right` skip a single separator between words, and words follow VS Code's word separators (also
+  for whole-word find and double-click).
+- A file changed on disk reloads as an undo step, so `Ctrl+Z` brings back the previous text.
+- Files with old Mac (CR) line endings open as separate lines; Replace in Files keeps those line endings.
+- Typing and scrolling in very long lines (minified files) is fast with word wrap on or off.
+
+### Terminal
+
+- Find (`Ctrl+F`) in the scrollback and screen, with match case, whole word, regular expressions, "N of M" and
+  highlights, like VS Code's terminal find.
+- Mouse reporting (DECSET 1000/1002/1003 with SGR 1006, 1005, 1015) for tmux, vim and htop; `Shift`+drag still selects.
+- OSC 8 hyperlinks are `Ctrl+click`able, with the same safety rules as other links.
+- The shell's current folder (OSC 7, OSC 633;P;Cwd, OSC 9;9) is tracked and used to resolve relative links.
+- Multi-line paste warning when the shell has no bracketed paste (VS Code's `enableMultiLinePasteWarning` "auto").
+- *Terminal: Run Selected Text In Active Terminal*, from the Command Palette and the editor context menu.
+
+### Graph and branches
+
+- Search by commit message, author or commit ID (*Git: Search Graph...*).
+- The Auto / All button picks the branches to show: Auto, All, or one branch, remote branch or tag.
+- Incoming Changes / Outgoing Changes nodes, like VS Code, open the files changed on the upstream or on the branch since
+  the merge base.
+- Compare with Current Branch / Working Tree / ... in the Branches view and the Graph, and *Git: Compare References...*.
+- Delete Remote Tag in the tag menus.
+- `--install-context-menu` (and `install.bat`) also add "Open with DevDeck" for drives and files (a file opens its
+  repository with that file's diff).
+- Fixed: *Set Upstream Branch...* picked a local branch named like the remote branch (`origin/x`) instead of the remote
+  branch.
+
+### Workbench
+
+- Reopen Closed Editor (`Ctrl+Shift+T`) and a most recently used editor switcher on `Ctrl+Tab` / `Ctrl+Shift+Tab`.
+- Search: "files to include" / "files to exclude" glob boxes, and results that update as files change or are edited.
+- Explorer: compact folders, auto-reveal of the active file, type to navigate, cut / copy / paste and drag-and-drop
+  move, *Find in Folder...* (`Shift+Alt+F`), and rename preselects the name without its extension.
+
+### Fixes from a review of every feature against the latest VS Code
+
+#### Data loss
 
 - Staging, unstaging or reverting some lines of a replaced block (one row of `a b` -> `A B`) put the lines in the
   wrong order (`b A` instead of `A b`), in the index or, for Revert, in the file itself. Each deleted line and the
@@ -23,13 +93,13 @@ Fixes from a review of every feature against the latest VS Code.
 - Ctrl+W (also "delete word" in many prompts) and Close All killed a running terminal tab, such as a coding agent
   session, without asking. Like VS Code, closing a terminal tab whose process runs asks first.
 
-### Security
+#### Security
 
 - Network paths written with mixed slashes (`\/host/share`, `/\host\share`), device and verbatim paths were looked up
   when holding Ctrl over them, freezing the window and sending your credentials to that server. They are no longer
   links.
 
-### Source Control
+#### Source Control
 
 - Discarding a submodule change did nothing and reported success; the submodule is now reset to the recorded commit.
 - Staging (Mark Resolved) a file deleted on one side and changed on the other kept it without asking. Like VS Code,
@@ -40,14 +110,14 @@ Fixes from a review of every feature against the latest VS Code.
 - A repository inside the folder (untracked) showed as a row without a name; its discard prompt now says that the
   repository and its history are deleted.
 
-### Diff and merge
+#### Diff and merge
 
 - Switching between inline and side-by-side kept the text selection on other lines, so Ctrl+C copied the wrong text.
 - Copying a selection in the inline view included the deleted lines; like VS Code, only the new text is copied.
 - Opening a binary, empty or rename-only file of a commit did nothing; it now says why there is no diff.
 - The Stage / Unstage / Revert Block buttons were missing when the block's first line was scrolled away.
 
-### Branches and Graph
+#### Branches and Graph
 
 - A tag and a branch with the same name: checking out the tag, creating a branch or a tag from either, and merging
   from the Graph used the other ref.
@@ -56,7 +126,7 @@ Fixes from a review of every feature against the latest VS Code.
 - Cloning a local path ending with `\` cloned into the chosen folder itself.
 - Commit messages were garbled when `i18n.logOutputEncoding` isn't UTF-8.
 
-### Editor and find
+#### Editor and find
 
 - A regular expression that can match empty (`.*`, `a*`) matched again, empty, at the end of each line: Replace All
   with `.*` -> `"$&"` gave `"abc"""`, and match counts were doubled.
@@ -67,7 +137,7 @@ Fixes from a review of every feature against the latest VS Code.
 - Ctrl+Backspace / Ctrl+Delete next to a run of whitespace delete just the whitespace, like VS Code.
 - Up / Down with a selection start from its start / end, like VS Code.
 
-### Terminal and links
+#### Terminal and links
 
 - URLs lost their query string (`?code=...`) when opened or hovered.
 - A long URL or path that the terminal wrapped over two lines is copied and opened as one.
@@ -75,7 +145,7 @@ Fixes from a review of every feature against the latest VS Code.
 - Combining accents (`e` + U+0301) were dropped, and some emoji (🟢, 🟥, 🀄) took one cell instead of two, which shifted
   the rest of the line.
 
-### Workbench
+#### Workbench
 
 - Closing the active tab activates the most recently used tab, not the one to its right
   (`workbench.editor.focusRecentEditorAfterClose`).

@@ -22,8 +22,10 @@ rem Same keys the app uses, so "devdeck --uninstall-context-menu" removes them.
 rem Replaces the entry of the app's old name, GitGui, if it is there.
 call :delkey "HKCU\Software\Classes\Directory\shell\GitGui" || goto fail
 call :delkey "HKCU\Software\Classes\Directory\Background\shell\GitGui" || goto fail
-call :addmenu "HKCU\Software\Classes\Directory\shell\DevDeck" || goto fail
-call :addmenu "HKCU\Software\Classes\Directory\Background\shell\DevDeck" || goto fail
+call :addmenu "HKCU\Software\Classes\Directory\shell\DevDeck" V || goto fail
+call :addmenu "HKCU\Software\Classes\Directory\Background\shell\DevDeck" V || goto fail
+call :addmenu "HKCU\Software\Classes\Drive\shell\DevDeck" V || goto fail
+call :addmenu "HKCU\Software\Classes\*\shell\DevDeck" 1 || goto fail
 echo   Done.
 
 echo Refreshing Explorer icons...
@@ -31,7 +33,7 @@ call :refreshicons
 
 echo.
 echo DevDeck is installed. Open a new terminal and run: devdeck .
-echo Right-click a folder (or empty space inside one) in Explorer and pick "Open with DevDeck".
+echo Right-click a folder, empty space inside one, a drive or a file in Explorer and pick "Open with DevDeck".
 echo On Windows 11 the entry is under "Show more options" (Shift+F10).
 echo.
 pause
@@ -44,10 +46,11 @@ pause
 exit /b 1
 
 rem Kept outside any ( ) block: a ")" in the install path, such as "Program Files (x86)", would end the block early.
+rem %2 is the placeholder Explorer fills in: V (a folder, a drive, or the folder clicked inside) or 1 (a file).
 :addmenu
 reg add "%~1" /ve /d "Open with DevDeck" /f >nul || exit /b 1
 reg add "%~1" /v Icon /d "%DEVDECK_EXE%" /f >nul || exit /b 1
-reg add "%~1\command" /ve /d "\"%DEVDECK_EXE%\" \"%%V\"" /f >nul || exit /b 1
+reg add "%~1\command" /ve /d "\"%DEVDECK_EXE%\" \"%%%~2\"" /f >nul || exit /b 1
 exit /b 0
 
 rem Deletes a registry key if it exists; a missing key is not an error.

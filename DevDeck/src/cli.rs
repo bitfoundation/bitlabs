@@ -35,8 +35,9 @@ Options:
   -v, --version                Print version.
   -n, --new-window             Open an empty window instead of the last folder
                                (every path gets its own window anyway).
-  --install-context-menu       Add \"Open with DevDeck\" to the Explorer folder menu.
-  --uninstall-context-menu     Remove the Explorer folder menu entry.
+  --install-context-menu       Add \"Open with DevDeck\" to the Explorer menu of folders,
+                               folder backgrounds, drives and files (current user).
+  --uninstall-context-menu     Remove the Explorer menu entries.
 ";
 
 pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Cli {
@@ -247,7 +248,15 @@ fn set_reg(key: &str, value: Option<&str>, data: &str) -> bool {
     }
 }
 
-const MENU_KEYS: [(&str, &str); 2] = [(r"Software\Classes\Directory\shell\DevDeck", "%V"), (r"Software\Classes\Directory\Background\shell\DevDeck", "%V")];
+/// "Open with DevDeck" entries (key under HKCU, placeholder of the clicked item): folders,
+/// a folder's background, drives, and files (`*`), which open the file's repository with the
+/// file's changes shown. `%V` is the folder (also of a background click), `%1` the file.
+const MENU_KEYS: [(&str, &str); 4] = [
+    (r"Software\Classes\Directory\shell\DevDeck", "%V"),
+    (r"Software\Classes\Directory\Background\shell\DevDeck", "%V"),
+    (r"Software\Classes\Drive\shell\DevDeck", "%V"),
+    (r"Software\Classes\*\shell\DevDeck", "%1"),
+];
 /// Keys written by versions released under the old "GitGui" name.
 const LEGACY_MENU_KEYS: [&str; 2] = [r"Software\Classes\Directory\shell\GitGui", r"Software\Classes\Directory\Background\shell\GitGui"];
 
@@ -257,13 +266,19 @@ pub fn install_context_menu() -> Result<(), String> {
     delete_keys(LEGACY_MENU_KEYS.iter().copied());
     let exe = exe.display().to_string();
     for (key, arg) in MENU_KEYS {
-        let ok = set_reg(key, None, "Open with DevDeck") && set_reg(key, Some("Icon"), &exe) && set_reg(&format!(r"{key}\command"), None, &format!("\"{exe}\" \"{arg}\""));
+        let ok = set_reg(key, None, "Open with DevDeck") && set_reg(key, Some("Icon"), &exe) && set_reg(&format!(r"{key}\command"), None, &menu_command(&exe, arg));
         if !ok {
             return Err(format!("Unable to write registry key HKCU\\{key}"));
         }
     }
     refresh_shell_icons();
     Ok(())
+}
+
+/// The command line of a menu entry: the exe and the clicked item, both quoted (a drive root
+/// arrives as `D:"`, which `clean_arg` repairs).
+fn menu_command(exe: &str, arg: &str) -> String {
+    format!("\"{exe}\" \"{arg}\"")
 }
 
 pub fn uninstall_context_menu() {
@@ -297,6 +312,18 @@ mod tests {
 
     fn args(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn context_menu_keys() {
+        let keys: Vec<&str> = MENU_KEYS.iter().map(|(k, _)| *k).collect();
+        assert_eq!(keys, [r"Software\Classes\Directory\shell\DevDeck", r"Software\Classes\Directory\Background\shell\DevDeck", r"Software\Classes\Drive\shell\DevDeck", r"Software\Classes\*\shell\DevDeck"]);
+        // files pass the file itself, the others the folder
+        assert_eq!(MENU_KEYS.iter().filter(|(_, a)| *a == "%1").count(), 1);
+        assert!(MENU_KEYS.iter().all(|(k, _)| k.starts_with(r"Software\Classes\") && k.ends_with(r"\shell\DevDeck")));
+        assert_eq!(menu_command(r"C:\Tools\devdeck.exe", "%1"), r#""C:\Tools\devdeck.exe" "%1""#);
+        // a drive root from the Drive entry comes back as the drive
+        assert_eq!(parse([r#"D:""#.to_string()]).paths, [r"D:\"]);
     }
 
     #[test]

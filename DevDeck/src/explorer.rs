@@ -16,11 +16,34 @@ pub const MAX_VIEW_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ERow {
-    /// Path relative to the repository root, '/' separated.
+    /// Path relative to the repository root, '/' separated. For compact folders (a chain of
+    /// folders that each hold only one folder, shown as one row) the deepest folder's path.
     pub path: String,
+    /// The label: the name, or "src/a/b" for compact folders.
     pub name: String,
     pub depth: u8,
     pub dir: bool,
+}
+
+impl ERow {
+    /// Path of the row's first folder: `path` without the segments compacted into the row.
+    fn start(&self) -> &str {
+        let mut p = self.path.as_str();
+        for _ in 0..self.name.matches('/').count() {
+            p = p.rsplit_once('/').map(|(a, _)| a).unwrap_or(p);
+        }
+        p
+    }
+
+    /// The folder holding the row (None at the top level).
+    pub fn parent(&self) -> Option<&str> {
+        self.start().rsplit_once('/').map(|(a, _)| a)
+    }
+
+    /// The row shows `p`: its own path, or one of the folders compacted into it.
+    fn covers(&self, p: &str) -> bool {
+        self.path == p || (self.dir && p.len() >= self.start().len() && rebase_path(&self.path, p, "").is_some())
+    }
 }
 
 #[derive(Default)]
@@ -36,6 +59,16 @@ pub struct Explorer {
     pub deco: HashMap<String, (Kind, char)>,
     /// Folders that contain changes, with the kind used for their color.
     pub dir_deco: HashMap<String, Kind>,
+    /// Copied (false) or cut (true) file or folder that Paste puts into a folder.
+    pub clip: Option<(String, bool)>,
+    /// A row being dragged, and the folder it would move into ("" the root, None no valid
+    /// folder under the mouse); `dragging` once the mouse moved far enough.
+    pub drag_src: Option<String>,
+    pub drop_dir: Option<String>,
+    dragging: bool,
+    /// Type to navigate: the letters typed so far and the message time of the last one.
+    type_prefix: String,
+    type_time: i32,
 }
 
 impl Explorer {
@@ -56,9 +89,68 @@ impl Explorer {
         false
     }
 
+    /// The selected row (a folder compacted into a row selects that row).
     pub fn sel_index(&self) -> Option<usize> {
         let s = self.sel.as_ref()?;
-        self.rows.iter().position(|r| &r.path == s)
+        self.rows.iter().position(|r| &r.path == s).or_else(|| self.rows.iter().position(|r| r.covers(s)))
+    }
+
+    /// `path` was cut and not pasted yet (it is dimmed).
+    pub fn is_cut(&self, path: &str) -> bool {
+        matches!(&self.clip, Some((p, true)) if p == path)
+    }
+}
+
+/// Type to navigate (VS Code's list keyboard navigation): the row whose name starts with
+/// `prefix` (ignoring case), searching from the focused row `cur` on and wrapping around. A
+/// new prefix (`fresh`, its first letter) starts after the focused row, so typing the same
+/// letter again goes on to the next match; letters added to it keep a row that still matches.
+pub fn type_nav(names: &[&str], cur: Option<usize>, prefix: &str, fresh: bool) -> Option<usize> {
+    let n = names.len();
+    let lower = prefix.to_lowercase();
+    if n == 0 || lower.is_empty() {
+        return None;
+    }
+    let (start, delta) = match cur {
+        Some(c) => (c, usize::from(fresh)),
+        None => (0, 0),
+    };
+    (0..n).map(|k| (start + k + delta) % n).find(|&i| names[i].to_lowercase().starts_with(&lower))
+}
+
+/// The name a copy pasted next to `name` gets, like VS Code's `explorer.incrementalNaming`
+/// "simple": "a.txt" becomes "a copy.txt", "a copy.txt" "a copy 2.txt", "a copy 2.txt"
+/// "a copy 3.txt" (a folder's name has no extension).
+pub fn copy_name(name: &str, dir: bool) -> String {
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 && !dir => name.split_at(i),
+        _ => (name, ""),
+    };
+    if let Some(at) = stem.rfind(" copy") {
+        let (head, tail) = stem.split_at(at + 5);
+        let num = tail.strip_prefix(' ').filter(|d| !d.is_empty() && d.len() < 10 && d.bytes().all(|b| b.is_ascii_digit())).and_then(|d| d.parse::<u64>().ok());
+        if at > 0 && (tail.is_empty() || num.is_some()) {
+            return format!("{head} {}{ext}", num.unwrap_or(1) + 1);
+        }
+    }
+    format!("{stem} copy{ext}")
+}
+
+/// Copies a file, or a folder with everything in it.
+fn copy_all(from: &Path, to: &Path, depth: u32) -> std::io::Result<()> {
+    if std::fs::metadata(from)?.is_dir() {
+        // a link back up the tree would copy forever
+        if depth > 64 {
+            return Err(std::io::Error::other("the folders are nested too deeply"));
+        }
+        std::fs::create_dir(to)?;
+        for e in std::fs::read_dir(from)? {
+            let e = e?;
+            copy_all(&e.path(), &to.join(e.file_name()), depth + 1)?;
+        }
+        Ok(())
+    } else {
+        std::fs::copy(from, to).map(|_| ())
     }
 }
 
@@ -87,11 +179,31 @@ pub fn list_dir(root: &Path, rel: &str) -> Vec<(String, bool)> {
     v
 }
 
-/// Visible rows: the root's entries plus the contents of every expanded folder.
+/// The only entry of folder `rel` when it is a folder (`.git` left out), for compact folders.
+/// Stops reading after two entries.
+fn only_subdir(root: &Path, rel: &str) -> Option<String> {
+    let mut it = std::fs::read_dir(root.join(rel)).ok()?.filter_map(|e| e.ok()).filter(|e| e.file_name() != ".git");
+    let e = it.next()?;
+    if it.next().is_some() {
+        return None;
+    }
+    let dir = e.file_type().map(|t| t.is_dir() || (t.is_symlink() && e.path().is_dir())).unwrap_or(false);
+    dir.then(|| e.file_name().to_string_lossy().into_owned())
+}
+
+/// Visible rows: the root's entries plus the contents of every expanded folder. Like VS
+/// Code's `explorer.compactFolders` (on by default), a chain of folders that each hold only
+/// one folder is one row ("src/a/b"), expanded and collapsed by its deepest folder.
 pub fn build_rows(root: &Path, open: &HashSet<String>) -> Vec<ERow> {
     fn walk(root: &Path, open: &HashSet<String>, rel: &str, depth: u8, out: &mut Vec<ERow>) {
         for (name, dir) in list_dir(root, rel) {
-            let path = join(rel, &name);
+            let (mut path, mut name) = (join(rel, &name), name);
+            // a link to a parent folder would compact forever
+            for _ in 0..if dir { 32 } else { 0 } {
+                let Some(child) = only_subdir(root, &path) else { break };
+                name = format!("{name}/{child}");
+                path = join(&path, &child);
+            }
             let expand = dir && open.contains(&path) && depth < 64;
             out.push(ERow { path: path.clone(), name, depth, dir });
             if expand {
@@ -134,14 +246,45 @@ pub fn mtime(root: &Path, rel: &str) -> Option<std::time::SystemTime> {
     std::fs::metadata(root.join(rel)).and_then(|m| m.modified()).ok()
 }
 
-/// Splits file text into lines; true when most line breaks are CRLF (the ending used when
-/// saving, so a stray CRLF doesn't turn an LF file into a CRLF one). Only the '\r' of a
-/// "\r\n" is taken off, so "a\r\r\n" and a trailing lone '\r' survive a save.
+/// The lines of file text with the line break after each ("" after the last line). Like VS
+/// Code, a line ends at "\r\n", "\n" or a lone "\r" (old Mac files).
+pub fn lines_with_ends(text: &str) -> LinesWithEnds<'_> {
+    LinesWithEnds { rest: Some(text) }
+}
+
+pub struct LinesWithEnds<'a> {
+    rest: Option<&'a str>,
+}
+
+impl<'a> Iterator for LinesWithEnds<'a> {
+    type Item = (&'a str, &'a str);
+
+    fn next(&mut self) -> Option<(&'a str, &'a str)> {
+        let s = self.rest?;
+        let Some(i) = s.bytes().position(|b| b == b'\n' || b == b'\r') else {
+            self.rest = None;
+            return Some((s, ""));
+        };
+        let n = if s[i..].starts_with("\r\n") { 2 } else { 1 };
+        self.rest = Some(&s[i + n..]);
+        Some((&s[..i], &s[i..i + n]))
+    }
+}
+
+/// Splits file text into lines; true when the file is saved with CRLF. Like VS Code, that's
+/// when more than half of the line breaks have a CR (a lone CR counts), so a stray CRLF doesn't
+/// turn an LF file into a CRLF one; and a file with mixed line breaks gets that one line break
+/// everywhere, but only when it is saved after an edit.
 pub fn split_lines(text: &str) -> (Vec<String>, bool) {
-    let n = text.matches('\n').count();
-    let crlf = text.matches("\r\n").count() * 2 > n;
-    let lines = text.split('\n').enumerate().map(|(k, l)| if k < n { l.strip_suffix('\r').unwrap_or(l) } else { l }.to_string()).collect();
-    (lines, crlf)
+    let (mut cr, mut lf) = (0usize, 0usize);
+    let lines = lines_with_ends(text)
+        .map(|(l, end)| {
+            cr += end.starts_with('\r') as usize;
+            lf += (end == "\n") as usize;
+            l.to_string()
+        })
+        .collect();
+    (lines, cr > lf)
 }
 
 /// Builds the text view of a file (or a message when it can't be shown).
@@ -190,6 +333,7 @@ impl App {
         self.set_sidebar_visible(true);
         if view == 1 {
             self.rebuild_explorer();
+            self.explorer_auto_reveal();
             // picks up the ignored files for the dimmed entries
             self.refresh();
         }
@@ -205,7 +349,7 @@ impl App {
         let mut dir_deco: HashMap<String, Kind> = HashMap::new();
         let files = self.repo.as_ref().map(|r| r.status.files.as_slice()).unwrap_or(&[]);
         // conflicts win over working tree changes, which win over staged ones
-        for g in [Group::Staged, Group::Changes, Group::Merge] {
+        for g in [Group::Staged, Group::Changes, Group::Untracked, Group::Merge] {
             for f in files.iter().filter(|f| f.group == g) {
                 deco.insert(f.path.clone(), (f.kind, f.letter()));
                 let mut p = f.path.as_str();
@@ -336,7 +480,7 @@ impl App {
                 let (p1, p2) = (r.path.clone(), r.path.clone());
                 v.push(m.it("Open\tEnter", move |a| a.open_file_viewer(p1, true)));
                 let change = self.status().and_then(|s| {
-                    [Group::Merge, Group::Changes, Group::Staged].iter().find_map(|g| s.files.iter().find(|f| f.group == *g && f.path == p2).cloned())
+                    [Group::Merge, Group::Changes, Group::Untracked, Group::Staged].iter().find_map(|g| s.files.iter().find(|f| f.group == *g && f.path == p2).cloned())
                 });
                 v.push(m.it_if("Open Changes", change.is_some(), move |a| {
                     if let Some(c) = change {
@@ -348,12 +492,23 @@ impl App {
             v.push(MenuItem::Sep);
             v.push(m.it("Reveal in File Explorer", move |_| win::reveal(&a2)));
             v.push(m.it("Open in Integrated Terminal", move |a| a.new_terminal_in(term_dir)));
+            if r.dir {
+                v.push(MenuItem::Sep);
+                v.push(m.it("Find in Folder...\tShift+Alt+F", move |a| a.explorer_find_in_folder(i)));
+            }
+            v.push(MenuItem::Sep);
+            v.push(m.it("Cut\tCtrl+X", move |a| a.explorer_clip(i, true)));
+            v.push(m.it("Copy\tCtrl+C", move |a| a.explorer_clip(i, false)));
+            v.push(m.it_if("Paste\tCtrl+V", self.ex.clip.is_some(), move |a| a.explorer_paste(i)));
             v.push(MenuItem::Sep);
             v.push(m.it("Copy Path", move |a| win::set_clipboard(a.hwnd, &a3)));
             v.push(m.it("Copy Relative Path", move |a| win::set_clipboard(a.hwnd, &rel)));
             v.push(MenuItem::Sep);
             v.push(m.it("Rename...\tF2", move |a| a.explorer_rename(i)));
             v.push(m.it("Delete\tDel", move |a| a.explorer_delete(i)));
+            v.push(MenuItem::Sep);
+        } else if root.is_some() {
+            v.push(m.it_if("Paste\tCtrl+V", self.ex.clip.is_some(), move |a| a.explorer_paste(i)));
             v.push(MenuItem::Sep);
         }
         v.push(m.it("Refresh Explorer\tF5", |a| a.refresh()));
@@ -403,6 +558,11 @@ pub fn validate_name(input: &str, nested: bool) -> Result<String, String> {
 fn exact_entry_exists(p: &Path) -> bool {
     let (Some(dir), Some(name)) = (p.parent(), p.file_name()) else { return false };
     std::fs::read_dir(dir).map(|it| it.flatten().any(|e| e.file_name() == name)).unwrap_or(false)
+}
+
+/// Path `p` is `dir` or inside it.
+pub fn is_under(p: &str, dir: &str) -> bool {
+    p == dir || p.strip_prefix(dir).is_some_and(|rest| rest.starts_with('/'))
 }
 
 fn rebase_path(p: &str, old: &str, new: &str) -> Option<String> {
@@ -520,7 +680,9 @@ impl App {
         let Some(r) = self.ex.rows.get(i).cloned() else { return };
         let parent = r.path.rsplit_once('/').map(|(p, _)| p.to_string()).unwrap_or_default();
         let old = r.path.clone();
-        self.input(&format!("New name for '{}'", r.name), &r.name, move |a, name| {
+        // a compact folders row renames its deepest folder
+        let cur = short_name(&r.path).to_string();
+        self.input(&format!("New name for '{cur}'"), &cur, move |a, name| {
             let Some(root) = a.folder() else { return };
             let name = match validate_name(&name, false) {
                 Ok(n) => n,
@@ -545,6 +707,14 @@ impl App {
             a.explorer_reveal(&new);
             a.refresh();
         });
+        // like VS Code, the name is selected without its extension, so typing replaces just it
+        let stem = match cur.rfind('.') {
+            Some(k) if k > 0 && !r.dir => cur[..k].encode_utf16().count(),
+            _ => cur.encode_utf16().count(),
+        };
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW(self.overlay_edit, 0x00B1 /* EM_SETSEL */, 0, stem as isize);
+        }
     }
 
     /// Points the file tabs under `old` to `new` (unsaved edits are kept).
@@ -586,7 +756,8 @@ impl App {
     /// closes its tabs.
     pub fn explorer_delete(&mut self, i: usize) {
         let Some(r) = self.ex.rows.get(i).cloned() else { return };
-        let message = if r.dir { format!("Are you sure you want to delete '{}' and its contents?", r.name) } else { format!("Are you sure you want to delete '{}'?", r.name) };
+        let name = short_name(&r.path);
+        let message = if r.dir { format!("Are you sure you want to delete '{name}' and its contents?") } else { format!("Are you sure you want to delete '{name}'?") };
         // like VS Code, unsaved edits of the files deleted are mentioned (their tabs stay open)
         let unsaved = (0..self.tabs.len()).filter(|&k| self.tab_dirty(k) && self.tabs[k].key.strip_prefix("file:").is_some_and(|p| rebase_path(p, &r.path, "").is_some())).count();
         let restore = if r.dir { "You can restore this folder from the Recycle Bin." } else { "You can restore this file from the Recycle Bin." };
@@ -630,6 +801,203 @@ impl App {
         self.rebuild_explorer();
         self.refresh();
     }
+
+    /// Like VS Code's `explorer.autoReveal` (on by default): when the active tab shows a file
+    /// (or its changes), the Explorer, if shown, expands its folders, selects it and scrolls it
+    /// into view, without taking the keyboard.
+    pub fn explorer_auto_reveal(&mut self) {
+        if !self.explorer_active() {
+            return;
+        }
+        let Some(rel) = self.tabs.get(self.tab_active).and_then(|t| crate::tabs::key_path(&t.key)).map(String::from) else { return };
+        if let Some(i) = self.ex.rows.iter().position(|r| r.path == rel) {
+            self.ex.sel = Some(rel);
+            self.reveal_row(Area::Explorer, i);
+            self.invalidate();
+        } else if self.folder().is_some_and(|r| r.join(&rel).is_file()) {
+            self.explorer_reveal(&rel);
+        }
+    }
+
+    /// A character typed while the Explorer has the keyboard: goes to the next row whose name
+    /// starts with the letters typed (VS Code's "type to navigate"). The letters reset after a
+    /// pause, measured with the messages' time, so no timer runs. False when not handled.
+    pub fn explorer_type(&mut self, unit: u16, time: i32) -> bool {
+        if self.focus != Focus::Explorer || !self.explorer_active() || self.overlay.is_some() {
+            return false;
+        }
+        // Space opens the selected file (on its key down), control characters are shortcuts
+        let Some(c) = char::from_u32(unit as u32).filter(|c| !c.is_control() && *c != ' ') else { return false };
+        // VS Code clears the typed word after 800 ms
+        let fresh = self.ex.type_prefix.is_empty() || time.wrapping_sub(self.ex.type_time) as u32 > 800;
+        if fresh {
+            self.ex.type_prefix.clear();
+        }
+        self.ex.type_time = time;
+        self.ex.type_prefix.push(c);
+        let names: Vec<&str> = self.ex.rows.iter().map(|r| r.name.as_str()).collect();
+        if let Some(i) = type_nav(&names, self.ex.sel_index(), &self.ex.type_prefix, fresh) {
+            self.explorer_select(i);
+            self.reveal_row(Area::Explorer, i);
+            self.invalidate();
+        }
+        true
+    }
+
+    /// Cut (Ctrl+X) or Copy (Ctrl+C) of row `i`: Paste then moves or copies it.
+    pub fn explorer_clip(&mut self, i: usize, cut: bool) {
+        if let Some(r) = self.ex.rows.get(i) {
+            self.ex.clip = Some((r.path.clone(), cut));
+            self.invalidate();
+        }
+    }
+
+    /// Paste (Ctrl+V) onto row `i` (usize::MAX: the root): copies or moves what was copied or
+    /// cut into that folder, or a file's folder. Like VS Code, pasting onto the copied item
+    /// itself puts the copy next to it.
+    pub fn explorer_paste(&mut self, i: usize) {
+        let Some((src, cut)) = self.ex.clip.clone() else { return };
+        let dir = match self.ex.rows.get(i) {
+            Some(r) if r.path == src => src.rsplit_once('/').map(|(p, _)| p.to_string()).unwrap_or_default(),
+            _ => self.explorer_dir_of(i),
+        };
+        self.explorer_transfer(src, dir, !cut);
+    }
+
+    /// Copies (`copy`) or moves `src` into folder `dir` ("" the root). A copy onto a name that
+    /// exists gets VS Code's "name copy.ext" naming; a move onto one asks to replace it. Moved
+    /// files keep their open tabs, like Rename.
+    fn explorer_transfer(&mut self, src: String, dir: String, copy: bool) {
+        let Some(root) = self.folder() else { return };
+        let from = root.join(&src);
+        if std::fs::symlink_metadata(&from).is_err() {
+            self.ex.clip = None;
+            return self.error(format!("'{src}' no longer exists."));
+        }
+        if rebase_path(&dir, &src, "").is_some() {
+            return self.error(format!("Unable to {} '{}': the destination folder is a subfolder of the source folder.", if copy { "paste" } else { "move" }, short_name(&src)));
+        }
+        let is_dir = from.is_dir();
+        let mut name = short_name(&src).to_string();
+        if copy {
+            while std::fs::symlink_metadata(root.join(join(&dir, &name))).is_ok() {
+                name = copy_name(&name, is_dir);
+            }
+            let to = join(&dir, &name);
+            let target = root.join(&to);
+            // a large folder takes a while: copied off the UI thread, the Explorer shows it after
+            let (tx, hwnd) = (self.tx.clone(), self.hwnd as isize);
+            std::thread::spawn(move || {
+                let r = copy_all(&from, &target, 0);
+                let then: Then = Box::new(move |a: &mut App| match r {
+                    Ok(()) => a.explorer_reveal(&to),
+                    Err(e) => a.error(format!("Unable to paste '{to}': {e}")),
+                });
+                let _ = tx.send(JobResult::Op { title: String::new(), root: None, result: Ok(String::new()), then: Some(then), on_err: None });
+                post(hwnd);
+            });
+            return;
+        }
+        let parent = src.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+        if parent == dir {
+            return;
+        }
+        let to = join(&dir, &name);
+        if std::fs::symlink_metadata(root.join(&to)).is_ok() {
+            let msg = format!("A file or folder with the name '{name}' already exists in the destination folder. Do you want to replace it?");
+            self.confirm(&msg, "The file or folder there is moved to the Recycle Bin.", &["Replace"], move |a, _| {
+                let Some(root) = a.folder() else { return };
+                if !recycle(&root.join(&to)) {
+                    return a.error(format!("Unable to replace '{to}'."));
+                }
+                a.explorer_moved(&src, &to);
+            });
+            return;
+        }
+        self.explorer_moved(&src, &to);
+    }
+
+    /// Moves `src` to `to` (the folder `to` goes into exists); open tabs follow it.
+    fn explorer_moved(&mut self, src: &str, to: &str) {
+        let Some(root) = self.folder() else { return };
+        if let Err(e) = std::fs::rename(root.join(src), root.join(to)) {
+            return self.error(format!("Unable to move '{src}': {e}"));
+        }
+        if self.ex.clip.as_ref().is_some_and(|(p, _)| p == src) {
+            self.ex.clip = None;
+        }
+        self.ex.open = self.ex.open.iter().map(|p| rebase_path(p, src, to).unwrap_or_else(|| p.clone())).collect();
+        self.renamed_in_tabs(src, to);
+        self.explorer_reveal(to);
+        self.refresh();
+    }
+
+    /// The mouse went down on row `i`: it may be dragged onto a folder.
+    pub fn explorer_drag_start(&mut self, i: usize, x: i32, y: i32) {
+        self.ex.drag_src = self.ex.rows.get(i).map(|r| r.path.clone());
+        self.ex.drop_dir = None;
+        self.ex.dragging = false;
+        if self.ex.drag_src.is_some() {
+            self.drag = Some(Drag::Explorer(x, y));
+        }
+    }
+
+    /// Dragging a row: finds the folder under the mouse it would move into (a file row stands
+    /// for its folder, the space below the rows for the root), scrolling at the list's edges.
+    pub fn explorer_drag(&mut self, sx: i32, sy: i32, x: i32, y: i32) {
+        let Some(src) = self.ex.drag_src.clone() else { return };
+        if !self.ex.dragging {
+            if (x - sx).abs().max((y - sy).abs()) < self.s(6) {
+                return;
+            }
+            self.ex.dragging = true;
+            self.hide_tip();
+        }
+        let r = self.l.explorer;
+        let rh22 = self.s(22);
+        if y < r.top + self.s(8) {
+            self.scroll_by(Area::Explorer, -rh22);
+        } else if y > r.bottom - self.s(8) {
+            self.scroll_by(Area::Explorer, rh22);
+        }
+        let inside = x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+        let k = (y - r.top + self.scroll[Area::Explorer as usize]).max(0) / rh22;
+        let target = match self.ex.rows.get(k as usize) {
+            _ if !inside => None,
+            Some(row) if row.dir => Some(row.path.clone()),
+            Some(row) => Some(row.path.rsplit_once('/').map(|(p, _)| p.to_string()).unwrap_or_default()),
+            None => Some(String::new()),
+        };
+        // its own folder, itself and the folders inside it are no place to move it to
+        let parent = src.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+        let target = target.filter(|t| t != parent && rebase_path(t, &src, "").is_none());
+        if target != self.ex.drop_dir {
+            self.ex.drop_dir = target;
+            self.invalidate();
+        }
+    }
+
+    /// The mouse button went up after a drag: moves the row into the folder under the mouse,
+    /// after asking like VS Code's `explorer.confirmDragAndDrop`; with Ctrl held it is copied.
+    pub fn explorer_drop(&mut self) {
+        let (src, dir) = (self.ex.drag_src.take(), self.ex.drop_dir.take());
+        let dragging = std::mem::take(&mut self.ex.dragging);
+        self.invalidate();
+        let (Some(src), Some(dir), true) = (src, dir, dragging) else { return };
+        if crate::key_down(windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL) {
+            return self.explorer_transfer(src, dir, true);
+        }
+        let into = if dir.is_empty() { self.folder().and_then(|f| f.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default() } else { short_name(&dir).to_string() };
+        let msg = format!("Are you sure you want to move '{}' into '{into}'?", short_name(&src));
+        self.confirm(&msg, "", &["Move"], move |a, _| a.explorer_transfer(src, dir, false));
+    }
+
+    /// "Find in Folder..." (Shift+Alt+F) of row `i`: the Search view, limited to that folder
+    /// (a file's folder).
+    pub fn explorer_find_in_folder(&mut self, i: usize) {
+        let dir = self.explorer_dir_of(i);
+        self.search_in_folder(&dir);
+    }
 }
 
 #[cfg(test)]
@@ -649,9 +1017,13 @@ mod tests {
         assert_eq!(split_lines("a\r\nb\r\nc"), (vec!["a".to_string(), "b".into(), "c".into()], true));
         // one stray CRLF doesn't make an LF file CRLF
         assert_eq!(split_lines("a\nb\r\nc\nd\n"), (vec!["a".to_string(), "b".into(), "c".into(), "d".into(), "".into()], false));
-        // only the '\r' of a line break goes; a lone trailing '\r' stays
-        assert_eq!(split_lines("a\r\r\nb\r"), (vec!["a\r".to_string(), "b\r".into()], true));
+        // a lone '\r' is a line break too (old Mac files), and counts for CRLF like in VS Code
+        assert_eq!(split_lines("a\r\r\nb\r"), (vec!["a".to_string(), "".into(), "b".into(), "".into()], true));
+        assert_eq!(split_lines("a\rb\rc"), (vec!["a".to_string(), "b".into(), "c".into()], true));
+        assert_eq!(split_lines("a\rb\nc\nd"), (vec!["a".to_string(), "b".into(), "c".into(), "d".into()], false));
         assert_eq!(split_lines(""), (vec![String::new()], false));
+        let ends: Vec<&str> = lines_with_ends("x\r\ny\rz\n").map(|(_, e)| e).collect();
+        assert_eq!(ends, ["\r\n", "\r", "\n", ""]);
     }
 
     #[test]
@@ -692,6 +1064,71 @@ mod tests {
         assert_eq!(rebase_path("src/ab.rs", "src/a", "lib"), None);
         assert_eq!(rebase_path("src/a", "src/a", "lib"), Some("lib".into()));
         assert_eq!(rebase_path("src/a/b.rs", "src/a", ""), Some("b.rs".into()));
+    }
+
+    #[test]
+    fn compacts_single_folder_chains() {
+        let dir = std::env::temp_dir().join(format!("devdeck-ex-compact-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src/a/b")).unwrap();
+        std::fs::create_dir_all(dir.join("lib/x")).unwrap();
+        std::fs::create_dir_all(dir.join("empty")).unwrap();
+        std::fs::write(dir.join("src/a/b/m.rs"), "x").unwrap();
+        std::fs::write(dir.join("lib/top.rs"), "x").unwrap();
+        let rows = build_rows(&dir, &HashSet::new());
+        let got: Vec<(&str, &str)> = rows.iter().map(|r| (r.name.as_str(), r.path.as_str())).collect();
+        assert_eq!(got, [("empty", "empty"), ("lib", "lib"), ("src/a/b", "src/a/b")]);
+        // expanded by the deepest folder
+        let open: HashSet<String> = ["src/a/b".to_string(), "lib".to_string()].into();
+        let rows = build_rows(&dir, &open);
+        let got: Vec<(&str, u8)> = rows.iter().map(|r| (r.name.as_str(), r.depth)).collect();
+        assert_eq!(got, [("empty", 0), ("lib", 0), ("x", 1), ("top.rs", 1), ("src/a/b", 0), ("m.rs", 1)]);
+        let c = rows.iter().find(|r| r.name == "src/a/b").unwrap();
+        assert_eq!(c.parent(), None);
+        assert!(c.covers("src") && c.covers("src/a") && c.covers("src/a/b") && !c.covers("src/a/b/m.rs"));
+        let x = rows.iter().find(|r| r.name == "x").unwrap();
+        assert_eq!(x.parent(), Some("lib"));
+        let ex = Explorer { rows, sel: Some("src/a".into()), ..Default::default() };
+        assert_eq!(ex.sel_index(), Some(4));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn type_to_navigate() {
+        let names = ["src", "Cargo.toml", "build.rs", "CHANGELOG.md", "README.md"];
+        // a first letter starts after the focused row and wraps around
+        assert_eq!(type_nav(&names, Some(1), "c", true), Some(3));
+        assert_eq!(type_nav(&names, Some(3), "c", true), Some(1));
+        // more letters keep a row that still matches
+        assert_eq!(type_nav(&names, Some(1), "ca", false), Some(1));
+        assert_eq!(type_nav(&names, Some(1), "ch", false), Some(3));
+        assert_eq!(type_nav(&names, None, "r", true), Some(4));
+        assert_eq!(type_nav(&names, Some(0), "z", true), None);
+    }
+
+    #[test]
+    fn names_pasted_copies_like_vs_code() {
+        assert_eq!(copy_name("a.txt", false), "a copy.txt");
+        assert_eq!(copy_name("a copy.txt", false), "a copy 2.txt");
+        assert_eq!(copy_name("a copy 9.txt", false), "a copy 10.txt");
+        assert_eq!(copy_name("a.b.txt", false), "a.b copy.txt");
+        assert_eq!(copy_name(".gitignore", false), ".gitignore copy");
+        assert_eq!(copy_name("src.old", true), "src.old copy");
+        assert_eq!(copy_name("copy", false), "copy copy");
+        assert_eq!(copy_name("a copyx", false), "a copyx copy");
+    }
+
+    #[test]
+    fn copies_folders_recursively() {
+        let dir = std::env::temp_dir().join(format!("devdeck-ex-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("a/b")).unwrap();
+        std::fs::write(dir.join("a/b/f.txt"), "hi").unwrap();
+        copy_all(&dir.join("a"), &dir.join("a copy"), 0).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("a copy/b/f.txt")).unwrap(), "hi");
+        // an existing target is not overwritten
+        assert!(copy_all(&dir.join("a"), &dir.join("a copy"), 0).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

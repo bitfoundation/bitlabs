@@ -38,6 +38,8 @@ pub enum PickMode {
     Other,
     Palette,
     Files,
+    /// The editor tabs in most recently used order (Ctrl+Tab).
+    Editors,
 }
 
 #[derive(Default)]
@@ -251,7 +253,7 @@ impl App {
         let mut deco = HashMap::new();
         if let Some(s) = self.status() {
             // the working tree state wins over the staged one, a conflict over both
-            for g in [Group::Staged, Group::Changes, Group::Merge] {
+            for g in [Group::Staged, Group::Changes, Group::Untracked, Group::Merge] {
                 for f in s.files.iter().filter(|f| f.group == g) {
                     deco.insert(f.path.clone(), f.kind);
                 }
@@ -526,9 +528,9 @@ impl App {
         }
     }
 
-    /// Ctrl was released in an open picker: opens the item Ctrl+P moved to.
+    /// Ctrl was released in an open picker: opens the item Ctrl+P (Ctrl+Tab) moved to.
     pub fn pick_ctrl_up(&mut self) -> bool {
-        if self.qo.nav && self.pick_mode == PickMode::Files {
+        if self.qo.nav && matches!(self.pick_mode, PickMode::Files | PickMode::Editors) {
             self.qo.nav = false;
             self.accept_overlay(None);
             return true;

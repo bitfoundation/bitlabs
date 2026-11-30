@@ -60,6 +60,9 @@ struct Edit {
     /// (cursor, anchor) before the edit.
     before: (Pos, Pos),
     kind: EditKind,
+    /// The step switches the line ending used when saving (Change End of Line Sequence)
+    /// instead of changing text.
+    eol: bool,
 }
 
 /// Identifies a file view's text for as long as the view lives (the find widget's matches
@@ -93,7 +96,7 @@ pub struct EditState {
     /// Undo depth that matches the file on disk (None: no state matches).
     saved_at: Option<usize>,
     /// The next edit starts a new undo step instead of extending the last one.
-    seal: bool,
+    pub(crate) seal: bool,
     /// High surrogate of a character typed as two WM_CHAR messages.
     pub surrogate: u16,
     /// (message time, line) of the last double click: a third click on that line soon after
@@ -105,6 +108,12 @@ pub struct EditState {
     /// The find widget's Find in Selection range in this text: every edit, undo and redo moves
     /// it along, so it keeps covering the same text however the text changes.
     pub find_scope: Option<(Pos, Pos)>,
+    /// Visual rows of the long lines with word wrap.
+    pub segs: crate::wrap::SegCache,
+    /// Cursor Undo (Ctrl+U): the earlier (cursor, anchor) of caret moves that were not edits,
+    /// and the last one seen with its text version.
+    pub(crate) cursor_hist: Vec<(Pos, Pos)>,
+    pub(crate) cursor_seen: Option<(Pos, Pos, u64)>,
 }
 
 impl EditState {
@@ -139,16 +148,59 @@ pub fn vcol(s: &str, col: usize) -> usize {
 
 /// Char column closest to visual column `target` (rounding to the nearer edge).
 pub fn col_at_vcol(s: &str, target2: usize) -> usize {
+    col_at_vcol_from(s, (0, 0, 0), target2)
+}
+
+/// A known point of a line: (char column, visual column, byte offset), like a wrapped row's
+/// start. Walks along a line start there instead of at the line's start.
+pub type At = (usize, usize, usize);
+
+/// `col_at_vcol` starting from `at` (at or before the target).
+pub fn col_at_vcol_from(s: &str, at: At, target2: usize) -> usize {
     // target2 is in half columns so a click on a char's right half lands after it
-    let mut v = 0;
-    for (i, ch) in s.chars().enumerate() {
+    let (mut i, mut v, b) = at;
+    for ch in s[b..].chars() {
         let w = if ch == '\t' { TAB - v % TAB } else { 1 };
         if target2 < v * 2 + w {
             return i;
         }
         v += w;
+        i += 1;
     }
-    char_len(s)
+    i
+}
+
+/// The cells (tabs expanded, one char per cell) of visual columns `from..to` of `s`, walking
+/// from `at` (at or before `from`), and the point where the first of them starts: at or left
+/// of `from`, when a tab crosses it. The chars before are counted, not stored, so painting the
+/// end of a huge one-line file allocates only what is in view.
+pub fn display_range(s: &str, at: At, from: usize, to: usize) -> (Vec<char>, At) {
+    let mut out = Vec::new();
+    let (mut i, mut v, b0) = at;
+    let mut start = None;
+    for (b, ch) in s[b0..].char_indices() {
+        if v >= to {
+            start.get_or_insert((i, v, b0 + b));
+            break;
+        }
+        let w = if ch == '\t' { TAB - v % TAB } else { 1 };
+        if v + w > from {
+            if start.is_none() {
+                start = Some((i, v, b0 + b));
+                out.reserve(to - from);
+            }
+            // the part of a tab left of `from` is not a cell of the range
+            let skip = from.saturating_sub(v);
+            if ch == '\t' {
+                out.extend(std::iter::repeat_n(' ', w - skip));
+            } else {
+                out.push(ch);
+            }
+        }
+        v += w;
+        i += 1;
+    }
+    (out, start.unwrap_or((i, v, s.len())))
 }
 
 /// Line text with tabs expanded, one char per cell, up to `max` cells (or a bit past it
@@ -208,14 +260,85 @@ fn shift_indent(indent: &str, outdent: bool, tabs: bool, spaces: usize) -> Strin
     }
 }
 
+/// VS Code's default `editor.wordSeparators`: with spaces and tabs, the chars that end a word.
+/// Every other char is part of words (`€foo` is one word).
+pub const WORD_SEPARATORS: &str = "`~!@#$%^&*()-=+[{]}\\|;:'\",.<>/?";
+
+/// Class of a char for words (VS Code's WordCharacterClassifier): 0 whitespace (and line
+/// breaks), 1 separator, 2 word char.
 pub fn class(ch: char) -> u8 {
-    if ch.is_alphanumeric() || ch == '_' {
-        2
-    } else if ch.is_whitespace() {
+    if matches!(ch, ' ' | '\t' | '\n' | '\r') {
         0
-    } else {
+    } else if ch.is_ascii() && WORD_SEPARATORS.contains(ch) {
         1
+    } else {
+        2
     }
+}
+
+/// A word of VS Code's word operations: a run of word chars or of separators.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Word {
+    start: usize,
+    end: usize,
+    /// 1 separators, 2 word chars.
+    kind: u8,
+    /// Class of the char on the far side of the word from where the search started.
+    next: u8,
+}
+
+impl Word {
+    /// A single separator before a word char (the '.' of `a.b`): word moves skip it.
+    fn lone_separator(&self) -> bool {
+        self.kind == 1 && self.end - self.start == 1 && self.next == 2
+    }
+}
+
+/// End of the run of class `kind` starting at char column `col` (byte `b`) of `line`.
+fn run_end(line: &str, kind: u8, col: usize, b: usize) -> usize {
+    col + line[b..].chars().take_while(|c| class(*c) == kind).count()
+}
+
+/// Start of the run of class `kind` ending at char column `col` (byte `b`) of `line`.
+fn run_start(line: &str, kind: u8, col: usize, b: usize) -> usize {
+    col - line[..b].chars().rev().take_while(|c| class(*c) == kind).count()
+}
+
+/// The word before char column `col` (VS Code's _findPreviousWordOnLine).
+fn prev_word(line: &str, col: usize) -> Option<Word> {
+    let b = bidx(line, col);
+    let mut kind = 0;
+    let mut i = col;
+    for (at, ch) in line[..b].char_indices().rev() {
+        i -= 1;
+        let c = class(ch);
+        if (c == 0 && kind != 0) || (c != 0 && kind != 0 && c != kind) {
+            let after = at + ch.len_utf8();
+            return Some(Word { start: i + 1, end: run_end(line, kind, i + 1, after), kind, next: c });
+        }
+        if c != 0 {
+            kind = c;
+        }
+    }
+    (kind != 0).then(|| Word { start: 0, end: run_end(line, kind, 0, 0), kind, next: 0 })
+}
+
+/// The word at or after char column `col` (VS Code's _findNextWordOnLine).
+fn next_word(line: &str, col: usize) -> Option<Word> {
+    let b = bidx(line, col);
+    let mut kind = 0;
+    let mut i = col;
+    for (at, ch) in line[b..].char_indices() {
+        let c = class(ch);
+        if (c == 0 && kind != 0) || (c != 0 && kind != 0 && c != kind) {
+            return Some(Word { start: run_start(line, kind, i, b + at), end: i, kind, next: c });
+        }
+        if c != 0 {
+            kind = c;
+        }
+        i += 1;
+    }
+    (kind != 0).then(|| Word { start: run_start(line, kind, i, line.len()), end: i, kind, next: 0 })
 }
 
 /// Position after `text` inserted at `start`.
@@ -305,28 +428,45 @@ pub fn replace(lines: &mut Vec<String>, a: Pos, b: Pos, text: &str) -> Pos {
     end_of(a, text)
 }
 
+/// The smallest edit of whole lines that turns `old` into `new`: (from, to, text) for `apply`,
+/// None when they are the same. The lines both start and end with stay out of it, so the undo
+/// step of a reload holds only what changed.
+pub fn diff_lines(old: &[String], new: &[String]) -> Option<(Pos, Pos, String)> {
+    let (no, nn) = (old.len(), new.len());
+    let p = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    if p == no && p == nn {
+        return None;
+    }
+    let q = old[p..].iter().rev().zip(new[p..].iter().rev()).take_while(|(a, b)| a == b).count();
+    let (mid_old, mid_new) = (p..no - q, &new[p..nn - q]);
+    let joined = mid_new.join("\n");
+    let len = |l: usize| char_len(&old[l]);
+    Some(match (mid_old.is_empty(), mid_new.is_empty()) {
+        // lines changed: their text
+        (false, false) => ((p, 0), (no - q - 1, len(no - q - 1)), joined),
+        // lines added: before the first line kept at the end, or after the last one
+        (true, _) if q > 0 => ((p, 0), (p, 0), joined + "\n"),
+        (true, _) => ((p - 1, len(p - 1)), (p - 1, len(p - 1)), format!("\n{joined}")),
+        // lines removed, with one line break
+        (false, true) if q > 0 => ((p, 0), (no - q, 0), String::new()),
+        (false, true) => ((p - 1, len(p - 1)), (no - 1, len(no - 1)), String::new()),
+    })
+}
+
 /// Decodes file bytes for the editor: (text, encoding, lossless). Returns None for binary
 /// content. `lossless` is false when invalid sequences were replaced, so saving would
 /// change bytes the user didn't touch.
 pub fn decode(bytes: &[u8]) -> Option<(String, Enc, bool)> {
-    let utf16 = |be: bool| {
-        let body = &bytes[2..];
-        let units: Vec<u16> = body.chunks_exact(2).map(|c| if be { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) }).collect();
-        let ok = body.len() % 2 == 0 && char::decode_utf16(units.iter().copied()).all(|r| r.is_ok());
-        (String::from_utf16_lossy(&units), ok)
-    };
     // UTF-32 (its BOM starts like UTF-16 LE's) is not decoded: shown as binary, so it is never
     // edited and saved as UTF-16
     if bytes.starts_with(&[0xFF, 0xFE, 0, 0]) || bytes.starts_with(&[0, 0, 0xFE, 0xFF]) {
         return None;
     }
-    if bytes.starts_with(&[0xFF, 0xFE]) {
-        let (s, ok) = utf16(false);
-        return Some((s, Enc::Utf16Le, ok));
-    }
-    if bytes.starts_with(&[0xFE, 0xFF]) {
-        let (s, ok) = utf16(true);
-        return Some((s, Enc::Utf16Be, ok));
+    for (bom, enc) in [([0xFF, 0xFE], Enc::Utf16Le), ([0xFE, 0xFF], Enc::Utf16Be)] {
+        if bytes.starts_with(&bom) {
+            let (s, ok) = decode_as(bytes, enc);
+            return Some((s, enc, ok));
+        }
     }
     let (body, enc) = match bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         Some(b) => (b, Enc::Utf8Bom),
@@ -338,6 +478,27 @@ pub fn decode(bytes: &[u8]) -> Option<(String, Enc, bool)> {
     match std::str::from_utf8(body) {
         Ok(s) => Some((s.to_string(), enc, true)),
         Err(_) => Some((String::from_utf8_lossy(body).into_owned(), enc, false)),
+    }
+}
+
+/// Decodes file bytes with encoding `enc` (Reopen with Encoding; a BOM of that encoding is
+/// skipped): (text, lossless).
+pub fn decode_as(bytes: &[u8], enc: Enc) -> (String, bool) {
+    match enc {
+        Enc::Utf8 | Enc::Utf8Bom => {
+            let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+            match std::str::from_utf8(body) {
+                Ok(s) => (s.to_string(), true),
+                Err(_) => (String::from_utf8_lossy(body).into_owned(), false),
+            }
+        }
+        Enc::Utf16Le | Enc::Utf16Be => {
+            let be = enc == Enc::Utf16Be;
+            let body = bytes.strip_prefix(if be { &[0xFE, 0xFF] } else { &[0xFF, 0xFE] }).unwrap_or(bytes);
+            let units: Vec<u16> = body.chunks_exact(2).map(|c| if be { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) }).collect();
+            let ok = body.len() % 2 == 0 && char::decode_utf16(units.iter().copied()).all(|r| r.is_ok());
+            (String::from_utf16_lossy(&units), ok)
+        }
     }
 }
 
@@ -370,7 +531,7 @@ pub fn encode_text(text: &str, enc: Enc) -> Vec<u8> {
 // ------------------------------------------------------------------ FileView editing
 
 impl FileView {
-    fn clamp(&self, p: Pos) -> Pos {
+    pub(crate) fn clamp(&self, p: Pos) -> Pos {
         let line = p.0.min(self.lines.len().saturating_sub(1));
         (line, p.1.min(char_len(&self.lines[line])))
     }
@@ -433,12 +594,9 @@ impl FileView {
             _ => false,
         };
         if !merged {
-            ed.undo.push(Edit { at: a, old, new: text.to_string(), before, kind });
-            if ed.undo.len() > MAX_UNDO {
-                ed.undo.remove(0);
-                ed.saved_at = ed.saved_at.and_then(|s| s.checked_sub(1));
-            }
+            self.push_undo(Edit { at: a, old, new: text.to_string(), before, kind, eol: false });
         }
+        let ed = &mut self.ed;
         ed.redo.clear();
         // a word and the space after it are one undo step, like VS Code
         ed.seal = kind == EditKind::Other || text.contains('\n') || (kind == EditKind::Type && text.ends_with([' ', '\t']));
@@ -447,8 +605,39 @@ impl FileView {
         ed.want_vcol = None;
     }
 
+    fn push_undo(&mut self, e: Edit) {
+        let ed = &mut self.ed;
+        ed.undo.push(e);
+        if ed.undo.len() > MAX_UNDO {
+            ed.undo.remove(0);
+            ed.saved_at = ed.saved_at.and_then(|s| s.checked_sub(1));
+        }
+    }
+
+    /// Change End of Line Sequence: the line ending the file is saved with, as an undo step
+    /// that makes the file dirty, like VS Code.
+    pub fn set_eol(&mut self, crlf: bool) {
+        if self.ed.crlf == crlf || !self.ed.editable {
+            return;
+        }
+        if self.ed.saved_at.is_some_and(|s| s > self.ed.undo.len()) {
+            self.ed.saved_at = None;
+        }
+        let before = (self.ed.cur, self.ed.anchor);
+        self.push_undo(Edit { at: (0, 0), old: String::new(), new: String::new(), before, kind: EditKind::Other, eol: true });
+        self.ed.redo.clear();
+        self.ed.crlf = crlf;
+        self.ed.seal = true;
+    }
+
     pub fn undo(&mut self) -> bool {
         let Some(e) = self.ed.undo.pop() else { return false };
+        if e.eol {
+            self.ed.crlf = !self.ed.crlf;
+            self.ed.redo.push(e);
+            self.ed.seal = true;
+            return true;
+        }
         let end = end_of(e.at, &e.new);
         self.replace_text(e.at, end, &e.old);
         self.ed.cur = e.before.0;
@@ -463,6 +652,12 @@ impl FileView {
 
     pub fn redo(&mut self) -> bool {
         let Some(e) = self.ed.redo.pop() else { return false };
+        if e.eol {
+            self.ed.crlf = !self.ed.crlf;
+            self.ed.undo.push(e);
+            self.ed.seal = true;
+            return true;
+        }
         let end = end_of(e.at, &e.old);
         let to = self.replace_text(e.at, end, &e.new);
         self.ed.cur = to;
@@ -481,6 +676,60 @@ impl FileView {
     pub fn mark_clean(&mut self) {
         self.ed.saved_at = Some(self.ed.undo.len());
         self.ed.seal = true;
+    }
+
+    /// Takes in the text of `new`, a reload of this clean file after it changed on disk, as
+    /// one undo step, like VS Code: Ctrl+Z brings the old text back, the view stays clean, and
+    /// the caret stays on its text. False (nothing done) when the reload has to replace the
+    /// view instead.
+    pub fn reload_from(&mut self, new: &mut FileView) -> bool {
+        let fits = self.ed.editable && new.ed.editable && !self.ed.dirty() && self.path == new.path && self.change.is_none() && new.change.is_none() && self.conflicts.is_empty() && new.conflicts.is_empty();
+        if !fits {
+            return false;
+        }
+        if let Some((a, b, text)) = diff_lines(&self.lines, &new.lines) {
+            let (cur, anchor) = (self.ed.cur, self.ed.anchor);
+            self.ed.seal = true;
+            self.apply(a, b, &text, EditKind::Other);
+            let end = self.ed.cur;
+            let keep = |p: Pos| shift_range((p, p), a, b, end).0;
+            self.ed.cur = self.clamp(keep(cur));
+            self.ed.anchor = self.clamp(keep(anchor));
+        }
+        self.ed.enc = new.ed.enc;
+        self.ed.crlf = new.ed.crlf;
+        self.mtime = new.mtime;
+        self.mark_clean();
+        true
+    }
+
+    /// Cursor Undo: remembers the caret / selection before it moved (not by an edit), keeping
+    /// the last 50 like VS Code. Called after caret moves; a move this missed (Go to Line, a
+    /// find match) is caught on the next call, as the state it saw last differs.
+    pub fn track_cursor(&mut self) {
+        let ed = &mut self.ed;
+        let now = (ed.cur, ed.anchor, ed.version);
+        if let Some((c, a, v)) = ed.cursor_seen {
+            if v == now.2 && (c, a) != (now.0, now.1) && ed.cursor_hist.last() != Some(&(c, a)) {
+                ed.cursor_hist.push((c, a));
+                if ed.cursor_hist.len() > 50 {
+                    ed.cursor_hist.remove(0);
+                }
+            }
+        }
+        ed.cursor_seen = Some(now);
+    }
+
+    /// Cursor Undo (Ctrl+U): back to the caret / selection before the last move.
+    pub fn cursor_undo(&mut self) -> bool {
+        self.track_cursor();
+        let Some((c, a)) = self.ed.cursor_hist.pop() else { return false };
+        self.ed.cur = self.clamp(c);
+        self.ed.anchor = self.clamp(a);
+        self.ed.want_vcol = None;
+        self.ed.seal = true;
+        self.ed.cursor_seen = Some((self.ed.cur, self.ed.anchor, self.ed.version));
+        true
     }
 
     /// Moves the caret; `extend` keeps the anchor (Shift).
@@ -504,40 +753,29 @@ impl FileView {
         self.insert(text, kind);
     }
 
+    /// Ctrl+Left (VS Code's cursorWordLeft): the start of the word before `p`, skipping a
+    /// single separator between words (`a.b.c|` goes to `c`, `b`, `a`); from a line's start,
+    /// the last word of the line above.
     pub fn word_left(&self, p: Pos) -> Pos {
-        if p.1 == 0 {
-            return if p.0 == 0 { p } else { (p.0 - 1, char_len(&self.lines[p.0 - 1])) };
+        let (l, c) = if p.1 == 0 && p.0 > 0 { (p.0 - 1, char_len(&self.lines[p.0 - 1])) } else { p };
+        let line = &self.lines[l];
+        let mut w = prev_word(line, c);
+        if let Some(x) = w.filter(|x| x.lone_separator()) {
+            w = prev_word(line, x.start);
         }
-        let chars: Vec<char> = self.lines[p.0].chars().collect();
-        let mut i = p.1.min(chars.len());
-        while i > 0 && class(chars[i - 1]) == 0 {
-            i -= 1;
-        }
-        if i > 0 {
-            let c = class(chars[i - 1]);
-            while i > 0 && class(chars[i - 1]) == c {
-                i -= 1;
-            }
-        }
-        (p.0, i)
+        (l, w.map_or(0, |w| w.start))
     }
 
+    /// Ctrl+Right (VS Code's cursorWordEndRight): the end of the word after `p`, skipping a
+    /// single separator between words; from a line's end, the first word of the line below.
     pub fn word_right(&self, p: Pos) -> Pos {
-        let chars: Vec<char> = self.lines[p.0].chars().collect();
-        if p.1 >= chars.len() {
-            return if p.0 + 1 < self.lines.len() { (p.0 + 1, 0) } else { p };
+        let (l, c) = if p.1 >= char_len(&self.lines[p.0]) && p.0 + 1 < self.lines.len() { (p.0 + 1, 0) } else { p };
+        let line = &self.lines[l];
+        let mut w = next_word(line, c);
+        if let Some(x) = w.filter(|x| x.lone_separator()) {
+            w = next_word(line, x.end);
         }
-        let mut i = p.1;
-        while i < chars.len() && class(chars[i]) == 0 {
-            i += 1;
-        }
-        if i < chars.len() {
-            let c = class(chars[i]);
-            while i < chars.len() && class(chars[i]) == c {
-                i += 1;
-            }
-        }
-        (p.0, i)
+        (l, w.map_or(char_len(line), |w| w.end))
     }
 
     /// Up / Down (`delta` rows, a page for Page Up / Down): the position `delta` visual rows
@@ -546,10 +784,11 @@ impl FileView {
     pub fn vmove(&mut self, cols: Option<usize>, delta: isize) -> Pos {
         let cur = self.ed.cur;
         let last = self.lines.len() - 1;
-        let mut segs = crate::wrap::segments(&self.lines[cur.0], cols);
+        let mut segs = self.segs(cur.0, cols);
         let mut k = crate::wrap::seg_of(&segs, cur.1);
         let lines = &self.lines;
-        let want = *self.ed.want_vcol.get_or_insert_with(|| vcol(&lines[cur.0], cur.1) - segs[k].vs);
+        // the screen column in the row, past a continuation row's indentation
+        let want = *self.ed.want_vcol.get_or_insert_with(|| segs[k].x + vcol(&lines[cur.0], cur.1) - segs[k].vs);
         let mut line = cur.0;
         for _ in 0..delta.unsigned_abs() {
             if delta < 0 {
@@ -557,7 +796,7 @@ impl FileView {
                     k -= 1;
                 } else if line > 0 {
                     line -= 1;
-                    segs = crate::wrap::segments(&self.lines[line], cols);
+                    segs = self.segs(line, cols);
                     k = segs.len() - 1;
                 } else if delta == -1 {
                     return (0, 0);
@@ -568,7 +807,7 @@ impl FileView {
                 k += 1;
             } else if line < last {
                 line += 1;
-                segs = crate::wrap::segments(&self.lines[line], cols);
+                segs = self.segs(line, cols);
                 k = 0;
             } else if delta == 1 {
                 return (last, char_len(&self.lines[last]));
@@ -577,6 +816,40 @@ impl FileView {
             }
         }
         (line, crate::wrap::col_in_seg(&self.lines[line], &segs, k, want * 2))
+    }
+
+    /// Home (VS Code's cursorHome): on a wrapped line's continuation row, the row's first
+    /// non-blank char first; otherwise smart Home on the line: its first non-blank char, then
+    /// column 0.
+    pub fn home_pos(&self, cols: Option<usize>) -> Pos {
+        let cur = self.ed.cur;
+        let line = &self.lines[cur.0];
+        let first = line.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+        let segs = self.segs(cur.0, cols);
+        let k = crate::wrap::seg_of(&segs, cur.1);
+        if k > 0 {
+            let g = segs[k];
+            let row_first = g.s + line[bidx(line, g.s)..].chars().take(g.e - g.s).take_while(|c| *c == ' ' || *c == '\t').count();
+            let row_first = if row_first == g.e { g.s } else { row_first };
+            if cur.1 != row_first {
+                return (cur.0, row_first);
+            }
+        }
+        (cur.0, if cur.1 == first { 0 } else { first })
+    }
+
+    /// End (VS Code's cursorEnd): on a wrapped line's row other than the last, the row's end
+    /// first (before its last char, which the caret can't follow on the same row), then the
+    /// line's end.
+    pub fn end_pos(&self, cols: Option<usize>) -> Pos {
+        let cur = self.ed.cur;
+        let len = char_len(&self.lines[cur.0]);
+        let segs = self.segs(cur.0, cols);
+        let k = crate::wrap::seg_of(&segs, cur.1);
+        if k + 1 < segs.len() && segs[k].e > segs[k].s && cur.1 != segs[k].e - 1 {
+            return (cur.0, segs[k].e - 1);
+        }
+        (cur.0, len)
     }
 
     /// Up / Down / Page Up / Page Down without Shift on a selection: like VS Code, the caret
@@ -644,8 +917,14 @@ impl FileView {
             let ws = line[..bidx(line, cur.1)].chars().rev().take_while(|c| *c == ' ' || *c == '\t').count();
             if ws >= 2 {
                 (cur.0, cur.1 - ws)
+            } else if cur.1 > 0 {
+                // VS Code's deleteWordLeft: to the start of the word before (a separator alone
+                // is a word here, unlike Ctrl+Left)
+                (cur.0, prev_word(line, cur.1).map_or(0, |w| w.start))
+            } else if cur.0 > 0 {
+                (cur.0 - 1, char_len(&self.lines[cur.0 - 1]))
             } else {
-                self.word_left(cur)
+                return;
             }
         } else if cur.1 > 0 {
             (cur.0, cur.1 - 1)
@@ -668,10 +947,18 @@ impl FileView {
             // like VS Code, spaces / tabs after the caret go alone (not with the word after them)
             let line = &self.lines[cur.0];
             let ws = line[bidx(line, cur.1)..].chars().take_while(|c| *c == ' ' || *c == '\t').count();
+            let len = char_len(line);
             if ws > 0 {
                 (cur.0, cur.1 + ws)
+            } else if cur.1 < len {
+                // VS Code's deleteWordRight: to the end of the word after
+                (cur.0, next_word(line, cur.1).map_or(len, |w| w.end))
+            } else if cur.0 + 1 < self.lines.len() {
+                // at a line's end: the line break and the indentation after it
+                let next = &self.lines[cur.0 + 1];
+                (cur.0 + 1, next_word(next, 0).map_or(char_len(next), |w| w.start))
             } else {
-                self.word_right(cur)
+                return;
             }
         } else if cur.1 < char_len(&self.lines[cur.0]) {
             (cur.0, cur.1 + 1)
@@ -728,6 +1015,13 @@ impl FileView {
             self.insert(&unit, EditKind::Other);
             return;
         }
+        self.shift_lines(outdent);
+    }
+
+    /// Indents or outdents the lines of the selection (the caret's line without one) by one
+    /// tab stop: Tab / Shift+Tab on lines, Indent Line / Outdent Line (Ctrl+] / Ctrl+[).
+    pub fn shift_lines(&mut self, outdent: bool) {
+        let sel = self.sel();
         let (a, b) = sel.unwrap_or((self.ed.cur, self.ed.cur));
         // a selection ending at column 0 doesn't include that line
         let last = if b.0 > a.0 && b.1 == 0 { b.0 - 1 } else { b.0 };
@@ -854,7 +1148,7 @@ impl App {
         self.overlay.is_none() && self.focus == Focus::Main && self.editable_view() && unsafe { GetFocus() } == self.hwnd
     }
 
-    fn fv(&mut self) -> Option<&mut FileView> {
+    pub(crate) fn fv(&mut self) -> Option<&mut FileView> {
         match &mut self.view {
             MainView::File(f) if f.ed.editable => Some(f),
             _ => None,
@@ -881,7 +1175,7 @@ impl App {
         // wrapped: the caret's visual row, and nothing to scroll sideways
         if let Some(cols) = self.wrap_cols().filter(|_| self.wrap_map().is_some()) {
             let MainView::File(f) = &self.view else { return };
-            let segs = crate::wrap::segments(&f.lines[line], Some(cols));
+            let segs = f.segs(line, Some(cols));
             let v = crate::wrap::vrow(self.wrap_map(), line) + crate::wrap::seg_of(&segs, f.ed.cur.1);
             self.reveal_vrow(v);
             self.hscroll = 0;
@@ -900,14 +1194,19 @@ impl App {
 
     /// Called after a change to the text: pins a preview tab (an edited file stays open,
     /// like VS Code) and keeps the caret visible.
-    fn after_edit(&mut self) {
+    pub(crate) fn after_edit(&mut self) {
         if let Some(t) = self.tabs.get_mut(self.tab_active) {
             t.preview = false;
         }
+        // the Search view's results follow the edited text, once typing pauses
+        self.search_note_edit();
         self.after_move();
     }
 
-    fn after_move(&mut self) {
+    pub(crate) fn after_move(&mut self) {
+        if let Some(f) = self.fv() {
+            f.track_cursor();
+        }
         self.reveal_caret();
         self.invalidate();
     }
@@ -928,7 +1227,7 @@ impl App {
         let rel = x - self.text_x0(f.lines.len());
         let half = ((rel.max(0) * 2) / self.fonts.mono_w.max(1)) as usize;
         if let Some(cols) = self.wrap_cols().filter(|_| m.is_some()) {
-            let segs = crate::wrap::segments(&f.lines[line], Some(cols));
+            let segs = f.segs(line, Some(cols));
             return Some((line, crate::wrap::col_in_seg(&f.lines[line], &segs, sub.min(segs.len() - 1), half)));
         }
         Some((line, col_at_vcol(&f.lines[line], half)))
@@ -936,6 +1235,10 @@ impl App {
 
     pub fn editor_click(&mut self, x: i32, y: i32, shift: bool) {
         self.focus = Focus::Main;
+        // a change marker in the gutter opens the change's menu
+        if !shift && self.qd_click(x, y) {
+            return;
+        }
         let Some(p) = self.editor_pos_at(x, y) else { return };
         let now = unsafe { GetMessageTime() } as u32;
         if let Some(f) = self.fv() {
@@ -948,6 +1251,7 @@ impl App {
             }
             f.move_to(p, shift);
             f.ed.want_vcol = None;
+            f.track_cursor();
         }
         self.drag = Some(Drag::EditSelect);
         self.invalidate();
@@ -973,6 +1277,7 @@ impl App {
         if let Some(f) = self.fv() {
             f.select_word(p);
             f.ed.dbl_at = Some((now, p.0));
+            f.track_cursor();
         }
         self.invalidate();
     }
@@ -1072,19 +1377,12 @@ impl App {
                 page_scroll = 1;
             }
             (0x24, _) => {
-                let p = if ctrl {
-                    (0, 0)
-                } else {
-                    // smart Home: first non-blank char, then column 0
-                    let first = f.lines[cur.0].chars().take_while(|c| *c == ' ' || *c == '\t').count();
-                    (cur.0, if cur.1 == first { 0 } else { first })
-                };
+                let p = if ctrl { (0, 0) } else { f.home_pos(cols) };
                 f.move_to(p, shift);
                 f.ed.want_vcol = None;
             }
             (0x23, _) => {
-                let l = if ctrl { last } else { cur.0 };
-                let p = (l, line_len(f, l));
+                let p = if ctrl { (last, line_len(f, last)) } else { f.end_pos(cols) };
                 f.move_to(p, shift);
                 f.ed.want_vcol = None;
             }
@@ -1147,6 +1445,14 @@ impl App {
             }
             (0x56, true) if !shift => return self.editor_paste(),
             (0x2D, false) if shift => return self.editor_paste(),
+            // VS Code's line commands (editlines.rs)
+            (0x4B, true) if shift => return self.editor_cmd(Cmd::DeleteLines), // Ctrl+Shift+K
+            (0x4C, true) if !shift => return self.editor_cmd(Cmd::ExpandLineSelection), // Ctrl+L
+            (0xBF, true) if !shift => return self.editor_cmd(Cmd::CommentLine), // Ctrl+/
+            (0xDD, true) if !shift => return self.editor_cmd(Cmd::IndentLines), // Ctrl+]
+            (0xDB, true) if !shift => return self.editor_cmd(Cmd::OutdentLines), // Ctrl+[
+            (0xDC, true) if shift => return self.editor_cmd(Cmd::JumpToBracket), // Ctrl+Shift+\
+            (0x55, true) if !shift => return self.editor_cmd(Cmd::CursorUndo), // Ctrl+U
             _ => {
                 // F-keys and Ctrl shortcuts (Ctrl+S, Ctrl+P, ...) go on to the global keys;
                 // everything else stays in the editor
@@ -1190,10 +1496,12 @@ impl App {
         let MainView::File(f) = &self.view else { return Vec::new() };
         let wrap = m.check_cmd("Word Wrap", self.st.word_wrap, Cmd::ToggleWordWrap);
         // a read-only file: finding and wrapping only
+        let run = m.cmd("Run Selected Text in Active Terminal", Cmd::RunSelectedText);
         if !f.ed.editable {
-            return vec![m.cmd("Find", Cmd::Find), MenuItem::Sep, wrap];
+            return vec![m.cmd("Find", Cmd::Find), MenuItem::Sep, run, wrap];
         }
         let (has_sel, can_undo, can_redo, dirty) = (f.sel().is_some(), !f.ed.undo.is_empty(), !f.ed.redo.is_empty(), f.ed.dirty());
+        let changes = self.qd.current(f) && !self.qd.changes.is_empty();
         vec![
             m.it_if("Undo\tCtrl+Z", can_undo, |a| {
                 a.editor_key(0x5A, true, false);
@@ -1222,6 +1530,11 @@ impl App {
             m.cmd("Find", Cmd::Find),
             m.cmd("Replace", Cmd::Replace),
             wrap,
+            MenuItem::Sep,
+            run,
+            MenuItem::Sep,
+            m.cmd_if("Next Change", changes, Cmd::ShowNextChange),
+            m.cmd_if("Previous Change", changes, Cmd::ShowPrevChange),
             MenuItem::Sep,
             m.it_if("Save\tCtrl+S", dirty, |a| a.save_active()),
             m.it_if("Revert File", dirty, |a| a.revert_file()),
@@ -1262,6 +1575,7 @@ impl App {
     /// All and the unsaved-changes dialog never clobber outside edits.
     pub fn save_tab(&mut self, i: usize, force: bool) -> bool {
         let Some(root) = self.folder() else { return false };
+        let (trim, final_nl) = (self.st.trim_trailing_ws, self.st.final_newline);
         let Some(f) = self.tab_file_mut(i) else { return true };
         if !f.ed.editable {
             return true;
@@ -1270,6 +1584,14 @@ impl App {
             let name = f.title.clone();
             self.error(format!("'{name}' has been changed on disk since it was opened. Use Ctrl+S to overwrite it."));
             return false;
+        }
+        // VS Code's save participants (files.trimTrailingWhitespace, files.insertFinalNewline):
+        // undoable edits made just before writing
+        if trim {
+            f.trim_trailing_whitespace();
+        }
+        if final_nl {
+            f.insert_final_newline();
         }
         match write_view(&root, f) {
             Ok(()) => {
@@ -1386,6 +1708,7 @@ impl App {
 
     /// Paints an editable file: line numbers, current line, selection, text and caret.
     pub fn paint_editor(&mut self, g: &Gfx) {
+        self.qd_update();
         let body = self.l.main_body;
         let lh = self.line_h();
         let scroll = self.scroll[Area::Main as usize];
@@ -1410,50 +1733,79 @@ impl App {
         let text_left = x0 + self.hscroll;
         let first = crate::wrap::row_at(m, (scroll / lh).max(0) as usize).0;
         let mut caret = None;
+        // the bracket next to the caret and its match get a box (VS Code's editor.matchBrackets)
+        let brackets = f.bracket_pair();
+        let bracket_c = blend_colorref(self.t.editor, self.t.fg, 0.45);
         for li in first..count {
             let y0 = top + crate::wrap::vrow(m, li) as i32 * lh - scroll;
             if y0 >= body.bottom {
                 break;
             }
             let line = &f.lines[li];
-            let segs = crate::wrap::segments(line, cols);
+            let segs = f.segs(li, cols);
             let nseg = segs.len();
             if sel.is_none() && li == cur.0 {
                 g.fill(&rect(body.left, y0, body.right - self.s(12), y0 + nseg as i32 * lh), line_bg);
             }
             let no_color = if li == cur.0 { self.t.fg } else { self.t.line_no };
             g.text_in(&rect(body.left, y0, body.left + num_w - self.s(8), y0 + lh), &(li + 1).to_string(), self.fonts.mono, no_color, DT_LINE | DT_RIGHT);
-            // the cells up to the last row in view
+            // the rows in view, and the cells they show (not the ones scrolled out above or to
+            // the left: a huge one-line file would allocate all of them on every paint)
             let last_vis = (((body.bottom - y0) / lh).max(0) as usize).min(nseg - 1);
-            let cells = display_chars(line, if cols.is_some() { segs[last_vis].ve } else { skip + visible });
+            let first_vis = (((body.top - y0) / lh).max(0) as usize).min(last_vis);
+            let (cells_v0, walk) = if cols.is_some() {
+                let g0 = segs[first_vis];
+                (g0.vs, (g0.s, g0.vs, g0.b))
+            } else {
+                (skip, (0, 0, 0))
+            };
+            let (cells, start) = display_range(line, walk, cells_v0, if cols.is_some() { segs[last_vis].ve } else { skip + visible });
+            // the selection's visual columns on this line, worked out once, not per row; the
+            // line break of a selected line shows as one extra cell
+            let sel_cols = sel.filter(|(a, b)| li >= a.0 && li <= b.0).map(|(a, b)| {
+                let c0 = if li == a.0 { vcol(line, a.1) } else { 0 };
+                let c1 = if li == b.0 {
+                    vcol(line, b.1)
+                } else if cols.is_some() {
+                    segs[nseg - 1].ve + 1
+                } else {
+                    vcol(line, char_len(line)) + 1
+                };
+                (c0 as i32, c1 as i32)
+            });
             let caret_seg = (li == cur.0).then(|| crate::wrap::seg_of(&segs, cur.1));
-            for (k, sg) in segs.iter().enumerate().take(last_vis + 1) {
+            for (k, sg) in segs.iter().enumerate().take(last_vis + 1).skip(first_vis) {
                 let y = y0 + k as i32 * lh;
                 if y + lh <= body.top {
                     continue;
                 }
-                // a row's own x origin and clip, so ranges past its ends are cut off
-                let (x0, clip) = if cols.is_some() {
-                    let right = if k + 1 == nseg { clip.right } else { (text_left + (sg.ve - sg.vs) as i32 * mw).min(clip.right) };
-                    (text_left - sg.vs as i32 * mw, rect(text_left, y, right, y + lh))
+                // a row's own x origin and clip, so ranges past its ends are cut off; a
+                // continuation row starts at the line's indentation
+                let (x0, clip, from) = if cols.is_some() {
+                    let left = text_left + sg.x as i32 * mw;
+                    let right = if k + 1 == nseg { clip.right } else { (left + (sg.ve - sg.vs) as i32 * mw).min(clip.right) };
+                    (left - sg.vs as i32 * mw, rect(left, y, right, y + lh), (sg.s, sg.vs, sg.b))
                 } else {
-                    (x0, rect(clip.left, y, clip.right, y + lh))
+                    (x0, rect(clip.left, y, clip.right, y + lh), start)
                 };
-                self.paint_find_line(g, li, line, y, x0, &clip, false);
-                if let Some((a, b)) = sel.filter(|(a, b)| li >= a.0 && li <= b.0) {
-                    let c0 = if li == a.0 { vcol(line, a.1) } else { 0 } as i32;
-                    // the line break of a selected line shows as one extra cell
-                    let c1 = if li == b.0 { vcol(line, b.1) as i32 } else { vcol(line, char_len(line)) as i32 + 1 };
+                self.paint_find_row(g, li, line, y, x0, &clip, false, from);
+                if let Some((c0, c1)) = sel_cols {
                     let r = rect((x0 + c0 * mw).max(clip.left), y, (x0 + c1 * mw).min(clip.right), y + lh);
                     if r.right > r.left {
                         g.fill(&r, sel_bg);
                     }
                 }
-                self.paint_find_line(g, li, line, y, x0, &clip, true);
-                let (from, to) = if cols.is_some() { (sg.vs, sg.ve) } else { (skip, skip + visible) };
-                let to = to.min(cells.len());
-                if from < to {
-                    g.text_cells(x0 + from as i32 * mw, y + self.s(1), &cells[from..to], mw, self.fonts.mono, self.t.fg, &clip);
+                self.paint_find_row(g, li, line, y, x0, &clip, true, from);
+                for p in brackets.iter().flat_map(|(a, b)| [a, b]).filter(|p| p.0 == li && crate::wrap::seg_of(&segs, p.1) == k) {
+                    let bx = x0 + vcol(line, p.1) as i32 * mw;
+                    if bx >= clip.left && bx < clip.right {
+                        g.frame(&rect(bx, y, bx + mw, y + lh), bracket_c);
+                    }
+                }
+                let (from_v, to_v) = if cols.is_some() { (sg.vs, sg.ve) } else { (skip, skip + visible) };
+                let (a, b) = (from_v - cells_v0, (to_v - cells_v0).min(cells.len()));
+                if a < b {
+                    g.text_cells(x0 + from_v as i32 * mw, y + self.s(1), &cells[a..b], mw, self.fonts.mono, self.t.fg, &clip);
                 }
                 if let Some(l) = self.link.filter(|l| l.at == crate::link::At::Editor && l.line == li) {
                     g.hline((x0 + vcol(line, l.s) as i32 * mw).max(clip.left), (x0 + vcol(line, l.e) as i32 * mw).min(clip.right), y + lh - 2, self.t.fg);
@@ -1468,6 +1820,7 @@ impl App {
                 g.fill(&rect(x, y, x + self.s(2).max(2), y + lh), self.t.fg_strong);
             }
         }
+        self.qd_paint_gutter(g);
         self.hits.push((rect(body.left, body.top, body.right - self.s(12), body.bottom), Hit::EditorText));
     }
 }
@@ -1711,14 +2064,132 @@ pub(crate) mod tests {
     fn word_moves_and_cut_line() {
         let f = view("foo.bar  baz");
         assert_eq!(f.word_right((0, 0)), (0, 3));
-        assert_eq!(f.word_right((0, 3)), (0, 4));
+        // a single separator between words is skipped, like VS Code
+        assert_eq!(f.word_right((0, 3)), (0, 7));
         assert_eq!(f.word_right((0, 7)), (0, 12));
         assert_eq!(f.word_left((0, 12)), (0, 9));
+        let f = view("a.b.c");
+        let mut p = (0, 5);
+        let mut stops = Vec::new();
+        while p != (0, 0) {
+            p = f.word_left(p);
+            stops.push(p.1);
+        }
+        assert_eq!(stops, [4, 2, 0]);
+        // runs of separators are words of their own; the separator set is VS Code's
+        let f = view("x == €foo_1 ->y");
+        assert_eq!(f.word_right((0, 1)), (0, 4));
+        assert_eq!(f.word_right((0, 4)), (0, 11));
+        assert_eq!(f.word_left((0, 11)), (0, 5));
+        assert_eq!(f.word_right((0, 11)), (0, 14));
+        assert_eq!(f.word_left((0, 15)), (0, 14));
+        // across line ends: to the first / last word of the next / previous line
+        let f = view("ab\n  cd ef");
+        assert_eq!(f.word_right((0, 2)), (1, 4));
+        assert_eq!(f.word_left((1, 0)), (0, 0));
         let mut f = view("a\nb\nc");
         f.move_to((1, 0), false);
         assert_eq!(f.copy_text(), "b\r\n");
         f.cut();
         assert_eq!(text(&f), "a\nc");
+    }
+
+    #[test]
+    fn word_deletes_follow_vs_code() {
+        // Ctrl+Backspace stops at every word (a separator alone too)
+        let mut f = view("a.b.c");
+        f.move_to((0, 5), false);
+        f.backspace(true);
+        assert_eq!(text(&f), "a.b.");
+        f.backspace(true);
+        assert_eq!(text(&f), "a.b");
+        // Ctrl+Delete at a line end: the line break and the indentation after it
+        let mut f = view("x\n    y z");
+        f.move_to((0, 1), false);
+        f.delete(true);
+        assert_eq!(text(&f), "xy z");
+        f.delete(true);
+        assert_eq!(text(&f), "x z");
+        let mut f = view("€foo bar");
+        f.select_word((0, 2));
+        assert_eq!(f.selected_text().as_deref(), Some("€foo"));
+    }
+
+    #[test]
+    fn home_and_end_go_by_wrapped_row_first() {
+        // rows "    aaaa ", "    bbbb ", "    cc" with the continuation rows indented
+        let mut f = view("    aaaa bbbb cc");
+        let cols = Some(10);
+        let segs = f.segs(0, cols);
+        assert_eq!(segs.iter().map(|g| (g.s, g.x)).collect::<Vec<_>>(), [(0, 0), (9, 4), (14, 4)]);
+        f.move_to((0, 11), false);
+        assert_eq!(f.home_pos(cols), (0, 9));
+        f.move_to((0, 9), false);
+        assert_eq!(f.home_pos(cols), (0, 4));
+        f.move_to((0, 4), false);
+        assert_eq!(f.home_pos(cols), (0, 0));
+        f.move_to((0, 10), false);
+        assert_eq!(f.end_pos(cols), (0, 13));
+        f.move_to((0, 13), false);
+        assert_eq!(f.end_pos(cols), (0, 16));
+        assert_eq!(f.end_pos(None), (0, 16));
+        // Up / Down keep the screen column, past the indentation of continuation rows
+        f.move_to((0, 10), false);
+        assert_eq!(f.vmove(cols, -1), (0, 5));
+        f.ed.want_vcol = None;
+        f.move_to((0, 5), false);
+        assert_eq!(f.vmove(cols, 1), (0, 10));
+    }
+
+    #[test]
+    fn reload_is_an_undo_step_and_stays_clean() {
+        let mut f = view("a\nb\nc\nd");
+        f.move_to((3, 1), false);
+        let mut new = view("a\nB\nB2\nc\nd");
+        new.mtime = Some(std::time::SystemTime::UNIX_EPOCH);
+        assert!(f.reload_from(&mut new));
+        assert_eq!(text(&f), "a\nB\nB2\nc\nd");
+        assert!(!f.ed.dirty());
+        // the caret stays on its text
+        assert_eq!(f.ed.cur, (4, 1));
+        assert_eq!(f.mtime, new.mtime);
+        f.undo();
+        assert_eq!(text(&f), "a\nb\nc\nd");
+        assert!(f.ed.dirty());
+        // a dirty view is never reloaded
+        assert!(!f.reload_from(&mut view("x")));
+        for (old, new) in [("a\nb", "a\nb\nc"), ("a\nb\nc", "a\nb"), ("a\nb", "x\na\nb"), ("a\nb\nc", "b\nc"), ("a", "b"), ("a\nb", "a\nb")] {
+            let mut f = view(old);
+            assert!(f.reload_from(&mut view(new)));
+            assert_eq!(text(&f), new);
+            f.undo();
+            assert_eq!(text(&f), old);
+        }
+        assert_eq!(diff_lines(&["x".into()], &["x".into()]), None);
+    }
+
+    #[test]
+    fn line_ending_change_is_undoable() {
+        let mut f = view("a\nb");
+        f.set_eol(true);
+        assert!(f.ed.crlf && f.ed.dirty());
+        f.undo();
+        assert!(!f.ed.crlf && !f.ed.dirty());
+        f.redo();
+        assert!(f.ed.crlf);
+        assert_eq!(encode(&f.lines, f.ed.enc, f.ed.crlf), b"a\r\nb");
+    }
+
+    #[test]
+    fn display_range_skips_the_cells_before_it() {
+        assert_eq!(display_range("a\tbc", (0, 0, 0), 2, 6).0, [' ', ' ', 'b', 'c']);
+        assert_eq!(display_range("a\tbc", (0, 0, 0), 2, 6).1, (1, 1, 1));
+        assert_eq!(display_range("abcdef", (2, 2, 2), 3, 5), (vec!['d', 'e'], (3, 3, 3)));
+        assert_eq!(display_range("ab", (0, 0, 0), 5, 9).0, Vec::<char>::new());
+        let long = "é".repeat(100_000);
+        let (cells, at) = display_range(&long, (0, 0, 0), 99_990, 100_005);
+        assert_eq!((cells.len(), at), (10, (99_990, 99_990, 199_980)));
+        assert_eq!(col_at_vcol_from("ab\tc", (2, 2, 2), 7), 3);
     }
 
     #[test]

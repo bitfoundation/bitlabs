@@ -5,9 +5,13 @@
 //! in their tab. Results show as a tree of files and matching lines; Replace All (or the
 //! replace buttons of a file or a match) changes the files on disk, or the text of the tabs
 //! they are open in (saved when they had no unsaved changes, so one Ctrl+Z still undoes it).
+//! "files to include" / "files to exclude" limit the search with glob patterns (`glob.rs`), and
+//! the results follow files that change afterwards (on disk, or edited in a tab) without
+//! searching everything again.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::time::SystemTime;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -42,6 +46,10 @@ pub const S_REPLACE_INPUT: u8 = 7;
 pub const S_REFRESH: u8 = 8;
 pub const S_CLEAR: u8 = 9;
 pub const S_COLLAPSE: u8 = 10;
+/// The "..." toggle of the include / exclude boxes (VS Code's "Toggle Search Details").
+pub const S_DETAILS: u8 = 11;
+pub const S_INCLUDE_INPUT: u8 = 12;
+pub const S_EXCLUDE_INPUT: u8 = 13;
 
 /// Row actions (`Hit::SearchAct`).
 pub const A_REPLACE: u8 = 0;
@@ -90,6 +98,16 @@ pub struct SQuery {
     pub case: bool,
     pub word: bool,
     pub regex: bool,
+    /// "files to include" / "files to exclude".
+    pub include: String,
+    pub exclude: String,
+}
+
+/// Results of files that changed since the search: each file's matches again (none: it no
+/// longer matches, or is gone) and whether that is all of them.
+pub struct SUpdate {
+    gen: u64,
+    files: Vec<(String, Vec<SMatch>, bool)>,
 }
 
 pub struct SearchView {
@@ -119,10 +137,28 @@ pub struct SearchView {
     current: Arc<AtomicU64>,
     pub find_edit: HWND,
     pub repl_edit: HWND,
-    /// Where the edit controls are (x, y, width, height), None while hidden.
-    placed: [Option<[i32; 4]>; 2],
+    /// The "files to include" and "files to exclude" boxes.
+    pub glob_edits: [HWND; 2],
+    pub include: String,
+    pub exclude: String,
+    /// The include / exclude boxes are shown.
+    pub show_details: bool,
+    /// Where the edit controls are (x, y, width, height), None while hidden: the search,
+    /// replace, include and exclude boxes.
+    placed: [Option<[i32; 4]>; 4],
     /// A match opened in a tab that is still loading: (view gen, range) selected when it loads.
     pub pending: Option<(u64, Range)>,
+    /// The search timer runs for typing in a box (a new search), not for an edited file.
+    typed: bool,
+    /// When the search, or the last update of its results, started: files changed on disk
+    /// since then are searched again.
+    stamp: Option<SystemTime>,
+    /// The text version of each file tab when it was last searched.
+    vers: HashMap<String, u64>,
+    /// Changed files are being searched again; `recheck`: look again when that (or the
+    /// search) is done, files changed meanwhile.
+    updating: bool,
+    recheck: bool,
 }
 
 impl Default for SearchView {
@@ -147,8 +183,17 @@ impl Default for SearchView {
             current: Arc::new(AtomicU64::new(0)),
             find_edit: null_mut(),
             repl_edit: null_mut(),
-            placed: [None; 2],
+            glob_edits: [null_mut(); 2],
+            include: String::new(),
+            exclude: String::new(),
+            show_details: false,
+            placed: [None; 4],
             pending: None,
+            typed: false,
+            stamp: None,
+            vers: HashMap::new(),
+            updating: false,
+            recheck: false,
         }
     }
 }
@@ -175,7 +220,38 @@ impl SearchView {
     }
 
     fn query(&self) -> SQuery {
-        SQuery { text: self.query.clone(), case: self.case, word: self.word, regex: self.regex }
+        SQuery { text: self.query.clone(), case: self.case, word: self.word, regex: self.regex, include: self.include.clone(), exclude: self.exclude.clone() }
+    }
+
+    /// The edit control of box `k` (0 search, 1 replace, 2 include, 3 exclude).
+    fn edit(&self, k: usize) -> HWND {
+        match k {
+            0 => self.find_edit,
+            1 => self.repl_edit,
+            _ => self.glob_edits[(k - 2).min(1)],
+        }
+    }
+}
+
+/// Dismissed matches stay dismissed when a file's matches are found again after it changed:
+/// old and new matches are paired up in order by their line's text and the matched text, so
+/// matches added or removed elsewhere in the file don't shift them (with as many matches as
+/// before, an unpaired one takes the flag of the one at its place).
+fn carry_dismissed(old: &[SMatch], new: &mut [SMatch]) {
+    if !old.iter().any(|m| m.dismissed) {
+        return;
+    }
+    let same_count = old.len() == new.len();
+    let mut k = 0;
+    for (i, m) in new.iter_mut().enumerate() {
+        match old[k.min(old.len())..].iter().position(|o| o.preview == m.preview && o.hl == m.hl) {
+            Some(off) => {
+                m.dismissed = old[k + off].dismissed;
+                k += off + 1;
+            }
+            None if same_count => m.dismissed = old[i].dismissed,
+            None => {}
+        }
     }
 }
 
@@ -229,7 +305,9 @@ fn read_lines(root: &Path, rel: &str) -> Option<Vec<String>> {
 /// Runs a search on the folder's files with a few threads; stops early when `current` no longer
 /// holds `gen` (a newer search started).
 fn run(root: &Path, repo: bool, q: &SQuery, buffers: &HashMap<String, Vec<String>>, gen: u64, current: &AtomicU64) -> (Vec<SFile>, bool) {
-    let files = crate::quickopen::list_files(root, repo);
+    let filter = crate::glob::Filter::new(&q.include, &q.exclude);
+    let mut files = crate::quickopen::list_files(root, repo);
+    files.retain(|p| filter.keeps(p));
     let next = AtomicUsize::new(0);
     let total = AtomicUsize::new(0);
     let capped = std::sync::atomic::AtomicBool::new(false);
@@ -295,10 +373,92 @@ fn run(root: &Path, repo: bool, q: &SQuery, buffers: &HashMap<String, Vec<String
     (out, capped)
 }
 
-/// Subclass of the search and replace boxes (single-line EDIT controls); `id` 6 is the replace box.
+/// The files the search would list at or under `paths`: tracked or untracked and not ignored
+/// (in a folder without a repository, not in a hidden folder or node_modules). Tracked files
+/// deleted from disk are listed too.
+fn listed(root: &Path, repo: bool, paths: &[&str]) -> HashSet<String> {
+    let mut out = HashSet::new();
+    if repo {
+        // in batches, so the command line stays short
+        for chunk in paths.chunks(200) {
+            let mut args: Vec<String> = ["ls-files", "-z", "-c", "-o", "--exclude-standard", "--"].iter().map(|s| s.to_string()).collect();
+            args.extend(chunk.iter().map(|p| format!(":(literal){p}")));
+            let a: Vec<&str> = args.iter().map(String::as_str).collect();
+            out.extend(crate::git::run(root, &a, None, true).text().split('\0').filter(|s| !s.is_empty()).map(String::from));
+        }
+        return out;
+    }
+    let skip = |name: &str| name.starts_with('.') || name == "node_modules";
+    let mut stack: Vec<String> = paths.iter().filter(|p| !p.split('/').rev().skip(1).any(skip)).map(|p| p.to_string()).collect();
+    while let Some(p) = stack.pop() {
+        match std::fs::read_dir(root.join(&p)) {
+            Ok(rd) => {
+                for e in rd.flatten() {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if !(e.file_type().is_ok_and(|t| t.is_dir()) && skip(&name)) && out.len() < 50_000 {
+                        stack.push(format!("{p}/{name}"));
+                    }
+                }
+            }
+            Err(_) if root.join(&p).is_file() => {
+                out.insert(p);
+            }
+            Err(_) => {}
+        }
+    }
+    out
+}
+
+/// Searches the files that changed since the search again. `names`: the paths the file
+/// watcher reported (None: too many, so every file modified at `stamp` or later); `tabs`: the
+/// tabs whose text changed (their unsaved text, or the file when they have none); `dirty`:
+/// files searched as their tab has them, whatever happens on disk; `results`: the files with
+/// matches (one that is gone, or under a folder that is, loses them).
+#[allow(clippy::too_many_arguments)]
+fn update(root: &Path, repo: bool, q: &SQuery, names: Option<Vec<String>>, tabs: Vec<(String, Option<Vec<String>>)>, dirty: &HashSet<String>, results: &[String], stamp: Option<SystemTime>) -> Vec<(String, Vec<SMatch>, bool)> {
+    let mut out = Vec::new();
+    let Ok(Some(mut search)) = find::Search::new(&q.text, q.case, q.word, q.regex) else { return out };
+    let filter = crate::glob::Filter::new(&q.include, &q.exclude);
+    let tab_paths: HashSet<&str> = tabs.iter().map(|(p, _)| p.as_str()).collect();
+    let (mut disk, searchable): (Vec<String>, HashSet<String>) = match names {
+        Some(names) => {
+            let specs: Vec<&str> = names.iter().map(String::as_str).chain(tab_paths.iter().copied()).collect();
+            let listed = listed(root, repo, &specs);
+            let gone = results.iter().filter(|r| names.iter().any(|n| crate::explorer::is_under(r, n)));
+            (listed.iter().cloned().chain(gone.cloned()).collect(), listed)
+        }
+        None => {
+            let all: HashSet<String> = crate::quickopen::list_files(root, repo).into_iter().collect();
+            let newer = |p: &&String| std::fs::metadata(root.join(p.as_str())).and_then(|m| m.modified()).map_or(true, |t| stamp.is_none_or(|s| t >= s));
+            let gone = results.iter().filter(|r| !all.contains(*r));
+            (all.iter().filter(newer).chain(gone).cloned().collect(), all)
+        }
+    };
+    disk.sort_unstable();
+    disk.dedup();
+    let mut found = |path: String, lines: Option<Vec<String>>| {
+        let (m, more) = lines.map(|l| file_matches(&mut search, &l, MAX_RESULTS)).unwrap_or_default();
+        out.push((path, m, !more));
+    };
+    for p in disk.into_iter().filter(|p| !tab_paths.contains(p.as_str()) && !dirty.contains(p) && filter.keeps(p)) {
+        let lines = read_lines(root, &p);
+        found(p, lines);
+    }
+    for (p, text) in tabs {
+        // a file the search lists (an ignored file opened from the Explorer isn't searched)
+        if filter.keeps(&p) && (searchable.contains(&p) || results.contains(&p)) {
+            let lines = text.or_else(|| read_lines(root, &p));
+            found(p, lines);
+        }
+    }
+    out
+}
+
+/// Subclass of the search, replace, include and exclude boxes (single-line EDIT controls,
+/// `id` 5 to 8).
 unsafe extern "system" fn search_edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, id: usize, main: usize) -> LRESULT {
     let main = main as HWND;
-    let repl = id == 6;
+    let which = id.saturating_sub(5);
     match msg {
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let vk = wp as u16;
@@ -306,7 +466,7 @@ unsafe extern "system" fn search_edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp:
                 return DefSubclassProc(hwnd, msg, wp, lp);
             }
             let (ctrl, shift, alt) = (crate::key_down(VK_CONTROL), crate::key_down(VK_SHIFT), crate::key_down(VK_MENU));
-            if crate::with_app(main, |a| a.search_edit_key(vk, ctrl, shift, alt, repl)).unwrap_or(false) {
+            if crate::with_app(main, |a| a.search_edit_key(vk, ctrl, shift, alt, which)).unwrap_or(false) {
                 let mut m: MSG = std::mem::zeroed();
                 PeekMessageW(&mut m, hwnd, WM_CHAR, WM_CHAR, PM_REMOVE);
                 PeekMessageW(&mut m, hwnd, WM_SYSCHAR, WM_SYSCHAR, PM_REMOVE);
@@ -326,6 +486,10 @@ struct Geo {
     find_in: RECT,
     repl_in: RECT,
     repl_all: RECT,
+    /// The "..." toggle of the include / exclude boxes, their labels and the boxes.
+    details: RECT,
+    labels: [RECT; 2],
+    globs: [RECT; 2],
     msg: RECT,
     list: RECT,
     opt_w: i32,
@@ -353,9 +517,21 @@ impl App {
             (z, z)
         };
         let below = if self.srch.show_replace { repl_in.bottom } else { find_in.bottom };
-        let msg = rect(sb.left + self.s(20), below + self.s(4), sb.right - self.s(12), below + self.s(26));
+        // like VS Code, the "..." button on its own row under the boxes, then the include and
+        // exclude boxes with their labels
+        let details = rect(right - self.s(24), below + self.s(2), right, below + self.s(20));
+        let (mut labels, mut globs) = ([z; 2], [z; 2]);
+        let mut y = details.bottom;
+        if self.srch.show_details {
+            for k in 0..2 {
+                labels[k] = rect(left, y, right, y + self.s(18));
+                globs[k] = rect(left, labels[k].bottom, right, labels[k].bottom + ih);
+                y = globs[k].bottom + self.s(2);
+            }
+        }
+        let msg = rect(sb.left + self.s(20), y + self.s(2), sb.right - self.s(12), y + self.s(24));
         let list = rect(sb.left, msg.bottom + self.s(2), sb.right, sb.bottom.max(msg.bottom + self.s(2)));
-        Geo { toggle: rect(sb.left + self.s(4), find_in.top, sb.left + self.s(20), below), find_in, repl_in, repl_all, msg, list, opt_w: self.s(22) }
+        Geo { toggle: rect(sb.left + self.s(4), find_in.top, sb.left + self.s(20), below), find_in, repl_in, repl_all, details, labels, globs, msg, list, opt_w: self.s(22) }
     }
 
     /// The results list's rectangle (for the layout).
@@ -371,26 +547,27 @@ impl App {
         let empty = win::wz("");
         unsafe {
             let hinst = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null());
-            for (k, cue) in [(0usize, "Search"), (1, "Replace")] {
+            // VS Code's placeholders
+            for (k, cue) in [(0usize, "Search"), (1, "Replace"), (2, "e.g. *.ts, src/**/include"), (3, "e.g. *.ts, src/**/exclude")] {
                 let h = CreateWindowExW(0, class.as_ptr(), empty.as_ptr(), WS_CHILD | ES_AUTOHSCROLL as u32, 0, 0, 10, 10, self.hwnd, (106 + k) as HMENU, hinst, std::ptr::null());
                 SetWindowSubclass(h, Some(search_edit_proc), 5 + k, self.hwnd as usize);
                 SendMessageW(h, WM_SETFONT, self.fonts.ui as WPARAM, 1);
                 let c = win::wz(cue);
                 SendMessageW(h, 0x1501 /* EM_SETCUEBANNER */, 1, c.as_ptr() as isize);
                 win::set_control_theme(h, self.t.dark);
-                if k == 0 {
-                    self.srch.find_edit = h;
-                } else {
-                    self.srch.repl_edit = h;
+                match k {
+                    0 => self.srch.find_edit = h,
+                    1 => self.srch.repl_edit = h,
+                    _ => self.srch.glob_edits[k - 2] = h,
                 }
             }
         }
     }
 
     /// Where the edit controls go (x, y, width, height): the boxes' space left of their toggles.
-    fn search_edit_rects(&self) -> [Option<[i32; 4]>; 2] {
+    fn search_edit_rects(&self) -> [Option<[i32; 4]>; 4] {
         if !self.search_visible() {
-            return [None; 2];
+            return [None; 4];
         }
         let geo = self.search_geo();
         let eh = self.s(18);
@@ -398,7 +575,13 @@ impl App {
             let x = r.left + self.s(5);
             Some([x, r.top + (rh(&r) - eh) / 2, r.right - self.s(5) - geo.opt_w * n - x, eh])
         };
-        [one(geo.find_in, 3), if self.srch.show_replace { one(geo.repl_in, 1) } else { None }]
+        let details = self.srch.show_details;
+        [
+            one(geo.find_in, 3),
+            if self.srch.show_replace { one(geo.repl_in, 1) } else { None },
+            if details { one(geo.globs[0], 0) } else { None },
+            if details { one(geo.globs[1], 0) } else { None },
+        ]
     }
 
     /// Moves / shows / hides the edit controls to follow the view.
@@ -408,7 +591,7 @@ impl App {
         }
         let want = self.search_edit_rects();
         for (k, want) in want.into_iter().enumerate() {
-            let h = if k == 0 { self.srch.find_edit } else { self.srch.repl_edit };
+            let h = self.srch.edit(k);
             if want == self.srch.placed[k] {
                 continue;
             }
@@ -432,10 +615,17 @@ impl App {
         }
     }
 
-    fn search_focus_edit(&mut self, repl: bool) {
+    /// Puts the keyboard in box `which` (0 search, 1 replace, 2 include, 3 exclude; the
+    /// search box when that one is hidden).
+    fn search_focus_edit(&mut self, which: usize) {
         self.search_edits();
         self.search_place();
-        let h = if repl && self.srch.show_replace { self.srch.repl_edit } else { self.srch.find_edit };
+        let shown = match which {
+            1 => self.srch.show_replace,
+            2 | 3 => self.srch.show_details,
+            _ => true,
+        };
+        let h = self.srch.edit(if shown { which } else { 0 });
         self.focus = Focus::Search;
         unsafe {
             if IsWindowVisible(h) != 0 {
@@ -493,7 +683,23 @@ impl App {
         }
         win::set_text(self.srch.repl_edit, &self.srch.replace_text.clone());
         let to_replace = replace && !self.srch.query.is_empty();
-        self.search_focus_edit(to_replace);
+        self.search_focus_edit(usize::from(to_replace));
+    }
+
+    /// "Find in Folder..." of the Explorer: the Search view with "files to include" set to
+    /// folder `rel` ("./src/ui", like VS Code; the root clears it), searching right away when
+    /// there is a query.
+    pub fn search_in_folder(&mut self, rel: &str) {
+        self.show_search(false);
+        self.srch.show_details = true;
+        self.srch.include = if rel.is_empty() { String::new() } else { format!("./{rel}") };
+        self.layout();
+        win::set_text(self.srch.glob_edits[0], &self.srch.include.clone());
+        win::set_text(self.srch.find_edit, &self.srch.query.clone());
+        if !self.srch.query.is_empty() {
+            self.search_start();
+        }
+        self.search_focus_edit(0);
     }
 
     /// Typing in the search box: searches once typing pauses.
@@ -503,8 +709,33 @@ impl App {
             return;
         }
         self.srch.query = t;
+        self.srch.typed = true;
         unsafe {
             SetTimer(self.hwnd, TIMER_SEARCH, TYPE_DELAY_MS, None);
+        }
+    }
+
+    /// Typing in the include / exclude boxes: searches again once typing pauses.
+    pub fn search_globs_changed(&mut self) {
+        let (inc, exc) = (win::get_text(self.srch.glob_edits[0]), win::get_text(self.srch.glob_edits[1]));
+        if inc == self.srch.include && exc == self.srch.exclude {
+            return;
+        }
+        self.srch.include = inc;
+        self.srch.exclude = exc;
+        self.srch.typed = true;
+        unsafe {
+            SetTimer(self.hwnd, TIMER_SEARCH, TYPE_DELAY_MS, None);
+        }
+    }
+
+    /// The text of a file tab was edited: its matches are updated once typing pauses (the
+    /// search's typing delay, so no timer runs without results).
+    pub fn search_note_edit(&mut self) {
+        if self.srch.done.is_some() || self.srch.running {
+            unsafe {
+                SetTimer(self.hwnd, TIMER_SEARCH, TYPE_DELAY_MS, None);
+            }
         }
     }
 
@@ -513,13 +744,145 @@ impl App {
         self.invalidate();
     }
 
-    /// The typing delay passed.
+    /// The typing delay passed: a new search for typing in the boxes, the edited files'
+    /// matches for typing in an editor.
     pub fn search_timer(&mut self) {
         unsafe {
             KillTimer(self.hwnd, TIMER_SEARCH);
         }
-        if self.srch.done.as_ref() != Some(&self.srch.query()) || self.srch.running {
+        if !std::mem::take(&mut self.srch.typed) {
+            self.search_files_changed();
+        } else if self.srch.done.as_ref() != Some(&self.srch.query()) || self.srch.running {
             self.search_start();
+        }
+    }
+
+    /// Files changed (on disk, seen by the file watcher, or edited in a tab): the results
+    /// follow them, like VS Code's, by searching just those files again (in the background).
+    /// Their dismissed matches stay dismissed, and the selection and scroll position stay.
+    /// Nothing happens while the view has no search.
+    pub fn search_files_changed(&mut self) {
+        if self.srch.running || self.srch.updating {
+            self.srch.recheck = true;
+            return;
+        }
+        let Some(q) = self.srch.done.clone().filter(|q| *q == self.srch.query()) else { return };
+        let Some(root) = self.folder() else { return };
+        // tabs whose text changed since it was searched: their unsaved text, or the file once
+        // saved (a tab opened since, without edits, is the file as searched)
+        let mut tabs = Vec::new();
+        let mut dirty = HashSet::new();
+        for i in 0..self.tabs.len() {
+            let Some(f) = self.tab_file(i) else { continue };
+            let d = f.ed.dirty();
+            if d {
+                dirty.insert(f.path.clone());
+            }
+            let old = self.srch.vers.get(&f.path).copied();
+            if old != Some(f.ed.version) && (d || old.is_some()) && !tabs.iter().any(|(p, _)| p == &f.path) {
+                tabs.push((f.path.clone(), d.then(|| f.lines.clone())));
+            }
+        }
+        self.srch.vers = (0..self.tabs.len()).filter_map(|i| self.tab_file(i)).map(|f| (f.path.clone(), f.ed.version)).collect();
+        // on disk: the paths the file watcher reported since the search (a file with unsaved
+        // changes is searched as it is in its tab)
+        let names = self.take_watched_changes();
+        if names.as_ref().is_some_and(|n| n.is_empty()) && tabs.is_empty() {
+            return;
+        }
+        let results: Vec<String> = self.srch.files.iter().map(|f| f.path.clone()).collect();
+        let stamp = self.srch.stamp.replace(SystemTime::now());
+        self.srch.updating = true;
+        let (gen, tx, hwnd, repo) = (self.srch.gen, self.tx.clone(), self.hwnd as isize, self.repo.is_some());
+        std::thread::spawn(move || {
+            let files = update(&root, repo, &q, names, tabs, &dirty, &results, stamp);
+            let _ = tx.send(JobResult::SearchUpdate(SUpdate { gen, files }));
+            post(hwnd);
+        });
+    }
+
+    /// Starts (or stops) listing the paths the file watcher sees change, for following them.
+    fn watch_changes(&self, on: bool) {
+        if let Some(w) = self.watcher.iter().find(|w| !w.git_dir) {
+            if let Ok(mut c) = w.changed.lock() {
+                *c = crate::watch::Changed { on, ..Default::default() };
+            }
+        }
+    }
+
+    /// The paths the file watcher saw change since the last call; None when it couldn't keep
+    /// them all (or wasn't listing them, as after opening another folder).
+    fn take_watched_changes(&self) -> Option<Vec<String>> {
+        let w = self.watcher.iter().find(|w| !w.git_dir)?;
+        let mut c = w.changed.lock().ok()?;
+        let all = c.on && !c.overflow;
+        let paths = std::mem::take(&mut c.paths);
+        c.on = true;
+        c.overflow = false;
+        all.then(|| paths.into_iter().collect())
+    }
+
+
+    /// The changed files were searched again: their results replace the old ones (dismissed
+    /// matches stay dismissed), new files go in at their place, and the selection stays on
+    /// what it showed.
+    pub fn on_search_update(&mut self, u: SUpdate) {
+        if u.gen != self.srch.gen {
+            return;
+        }
+        self.srch.updating = false;
+        if !u.files.is_empty() {
+            let s = &mut self.srch;
+            let sel = s.sel.and_then(|i| s.rows.get(i).copied()).map(|r| match r {
+                SRow::File(fi) => (s.files[fi].path.clone(), None),
+                SRow::Match(fi, mi) => (s.files[fi].path.clone(), Some(s.files[fi].matches[mi].range)),
+            });
+            for (path, mut matches, mut complete) in u.files {
+                let at = s.files.iter().position(|f| f.path == path);
+                if let Some(fi) = at {
+                    carry_dismissed(&s.files[fi].matches, &mut matches);
+                }
+                let others: usize = s.files.iter().enumerate().filter(|&(k, _)| Some(k) != at).map(|(_, f)| f.matches.len()).sum();
+                let room = MAX_RESULTS.saturating_sub(others);
+                if matches.len() > room {
+                    matches.truncate(room);
+                    complete = false;
+                    s.capped = true;
+                }
+                match at {
+                    Some(fi) if matches.is_empty() => {
+                        s.files.remove(fi);
+                    }
+                    Some(fi) => {
+                        s.files[fi].matches = matches;
+                        s.files[fi].complete = complete;
+                    }
+                    None if matches.is_empty() => {}
+                    None => {
+                        // the search lists files by their path, ignoring case
+                        let key = path.to_lowercase();
+                        let pos = s.files.partition_point(|f| f.path.to_lowercase() < key);
+                        s.files.insert(pos, SFile { path, matches, complete });
+                    }
+                }
+            }
+            s.rebuild_rows();
+            if let Some((p, range)) = sel {
+                let (files, rows) = (&s.files, &s.rows);
+                let same = rows.iter().position(|r| match *r {
+                    SRow::File(fi) => range.is_none() && files[fi].path == p,
+                    SRow::Match(fi, mi) => files[fi].path == p && Some(files[fi].matches[mi].range) == range,
+                });
+                let file = || rows.iter().position(|r| matches!(*r, SRow::File(fi) if files[fi].path == p));
+                if let Some(i) = same.or_else(file) {
+                    s.sel = Some(i);
+                }
+            }
+            self.clamp_scroll(Area::Search);
+            self.invalidate();
+        }
+        if std::mem::take(&mut self.srch.recheck) {
+            self.search_files_changed();
         }
     }
 
@@ -533,6 +896,10 @@ impl App {
         self.srch.current.store(gen, Ordering::Relaxed);
         let q = self.srch.query();
         self.srch.error = None;
+        // an update of the old results is dropped when it arrives
+        self.srch.typed = false;
+        self.srch.updating = false;
+        self.srch.recheck = false;
         let root = self.folder();
         if q.text.is_empty() || root.is_none() {
             self.srch.running = false;
@@ -541,6 +908,7 @@ impl App {
             self.srch.capped = false;
             self.srch.sel = None;
             self.srch.rebuild_rows();
+            self.watch_changes(false);
             self.invalidate();
             return;
         }
@@ -550,12 +918,17 @@ impl App {
             self.srch.done = None;
             self.srch.files.clear();
             self.srch.rebuild_rows();
+            self.watch_changes(false);
             self.invalidate();
             return;
         }
         let root = root.unwrap();
         // files with unsaved changes are searched as they are in their tab
         let buffers: HashMap<String, Vec<String>> = (0..self.tabs.len()).filter_map(|i| self.tab_file(i)).filter(|f| f.ed.dirty()).map(|f| (f.path.clone(), f.lines.clone())).collect();
+        // what the search sees, for following the files that change after it
+        self.srch.vers = (0..self.tabs.len()).filter_map(|i| self.tab_file(i)).map(|f| (f.path.clone(), f.ed.version)).collect();
+        self.srch.stamp = Some(SystemTime::now());
+        self.watch_changes(true);
         self.srch.running = true;
         let (tx, hwnd, repo, current) = (self.tx.clone(), self.hwnd as isize, self.repo.is_some(), self.srch.current.clone());
         std::thread::spawn(move || {
@@ -581,6 +954,10 @@ impl App {
         self.srch.rebuild_rows();
         self.clamp_scroll(Area::Search);
         self.invalidate();
+        // files changed while it ran
+        if std::mem::take(&mut self.srch.recheck) {
+            self.search_files_changed();
+        }
     }
 
     pub fn search_clear(&mut self) {
@@ -626,12 +1003,24 @@ impl App {
                     win::set_text(self.srch.repl_edit, &self.srch.replace_text.clone());
                 }
                 let to_replace = self.srch.show_replace;
-                self.search_focus_edit(to_replace);
+                self.search_focus_edit(usize::from(to_replace));
+            }
+            // like VS Code, hiding the boxes keeps their patterns in use
+            S_DETAILS => {
+                self.srch.show_details = !self.srch.show_details;
+                self.layout();
+                if self.srch.show_details {
+                    win::set_text(self.srch.glob_edits[0], &self.srch.include.clone());
+                    win::set_text(self.srch.glob_edits[1], &self.srch.exclude.clone());
+                    self.search_focus_edit(2);
+                }
             }
             S_CASE | S_WORD | S_REGEX | S_PRESERVE => self.search_toggle(what),
             S_REPLACE_ALL => self.search_replace(None),
-            S_FIND_INPUT => self.search_focus_edit(false),
-            S_REPLACE_INPUT => self.search_focus_edit(true),
+            S_FIND_INPUT => self.search_focus_edit(0),
+            S_REPLACE_INPUT => self.search_focus_edit(1),
+            S_INCLUDE_INPUT => self.search_focus_edit(2),
+            S_EXCLUDE_INPUT => self.search_focus_edit(3),
             S_REFRESH => self.search_start(),
             S_CLEAR => self.search_clear(),
             S_COLLAPSE => self.search_collapse_all(),
@@ -652,6 +1041,7 @@ impl App {
                 S_REFRESH => "Refresh",
                 S_CLEAR => "Clear Search Results",
                 S_COLLAPSE => "Collapse All / Expand All",
+                S_DETAILS => "Toggle Search Details",
                 _ => return None,
             }
             .into(),
@@ -983,8 +1373,9 @@ impl App {
 
     // -------------------------------------------------------------- keys
 
-    /// Keys in the search / replace boxes; true when handled.
-    pub fn search_edit_key(&mut self, vk: u16, ctrl: bool, shift: bool, alt: bool, repl: bool) -> bool {
+    /// Keys in the search, replace, include and exclude boxes (`which` 0 to 3); true when
+    /// handled.
+    pub fn search_edit_key(&mut self, vk: u16, ctrl: bool, shift: bool, alt: bool, which: usize) -> bool {
         match vk {
             // Enter: search now; Ctrl+Alt+Enter: replace all
             0x0D => {
@@ -1004,13 +1395,14 @@ impl App {
                 self.invalidate();
                 true
             }
-            // Tab: search box, replace box, results
+            // Tab: the shown boxes in order, then the results (Shift+Tab goes back)
             0x09 if !ctrl && !alt => {
-                match (repl, shift) {
-                    (false, false) if self.srch.show_replace => self.search_focus_edit(true),
-                    (true, true) => self.search_focus_edit(false),
-                    (false, true) => {}
-                    _ => self.search_focus_results(),
+                let shown = [true, self.srch.show_replace, self.srch.show_details, self.srch.show_details];
+                let next = if shift { (0..which).rev().find(|&k| shown[k]) } else { (which + 1..4).find(|&k| shown[k]) };
+                match next {
+                    Some(k) => self.search_focus_edit(k),
+                    None if !shift => self.search_focus_results(),
+                    None => {}
                 }
                 true
             }
@@ -1025,7 +1417,7 @@ impl App {
             }
             0x43 | 0x57 | 0x52 | 0x50 if alt && !ctrl => self.search_alt_key(vk),
             0x41 if ctrl && !shift && !alt => {
-                let h = if repl { self.srch.repl_edit } else { self.srch.find_edit };
+                let h = self.srch.edit(which);
                 unsafe {
                     SendMessageW(h, 0x00B1, 0, -1);
                 }
@@ -1033,14 +1425,14 @@ impl App {
             }
             // Ctrl+Shift+F / Ctrl+Shift+H in the view: its search / replace box
             0x46 if ctrl && shift && !alt => {
-                self.search_focus_edit(false);
+                self.search_focus_edit(0);
                 true
             }
             0x48 if ctrl && shift && !alt => {
                 self.srch.show_replace = true;
                 self.layout();
                 win::set_text(self.srch.repl_edit, &self.srch.replace_text.clone());
-                self.search_focus_edit(true);
+                self.search_focus_edit(1);
                 true
             }
             // the other shortcuts work as anywhere else; Ctrl+C / V / X / Z go to the box
@@ -1081,7 +1473,7 @@ impl App {
         let n = self.srch.rows.len();
         if n == 0 || !self.search_visible() {
             if vk == 0x26 || vk == 0x0D {
-                self.search_focus_edit(false);
+                self.search_focus_edit(0);
             }
             return;
         }
@@ -1090,7 +1482,7 @@ impl App {
         let next = match vk {
             // Up on the first row goes back to the search box
             0x26 if c == 0 => {
-                self.search_focus_edit(false);
+                self.search_focus_edit(0);
                 return;
             }
             0x26 => Some(c - 1),
@@ -1170,14 +1562,27 @@ impl App {
         // the input boxes, with their option toggles inside on the right
         let focus = unsafe { GetFocus() };
         let error = self.srch.error.is_some();
-        let mut boxes = vec![(geo.find_in, false, S_FIND_INPUT)];
+        let mut boxes = vec![(geo.find_in, 0, S_FIND_INPUT)];
         if self.srch.show_replace {
-            boxes.push((geo.repl_in, true, S_REPLACE_INPUT));
+            boxes.push((geo.repl_in, 1, S_REPLACE_INPUT));
         }
-        for (r, repl, what) in boxes {
-            let edit = if repl { self.srch.repl_edit } else { self.srch.find_edit };
+        // the "..." toggle, then the include / exclude boxes with their labels
+        let r = geo.details;
+        if hover == Hit::Search(S_DETAILS) {
+            g.round_rect(&r, s2 + 1, t.toolbar_hover, None);
+        }
+        g.icon(&r, '\u{E712}', self.fonts.icon_small, t.fg);
+        hits.push((r, Hit::Search(S_DETAILS)));
+        if self.srch.show_details {
+            for (k, label) in ["files to include", "files to exclude"].into_iter().enumerate() {
+                g.text_in(&geo.labels[k], label, self.fonts.small, t.fg_dim, DT_LINE);
+                boxes.push((geo.globs[k], 2 + k, if k == 0 { S_INCLUDE_INPUT } else { S_EXCLUDE_INPUT }));
+            }
+        }
+        for (r, which, what) in boxes {
+            let edit = self.srch.edit(which);
             g.fill(&r, t.input_bg);
-            let border = if !repl && error {
+            let border = if which == 0 && error {
                 t.error
             } else if focus == edit && !edit.is_null() {
                 t.focus
@@ -1186,7 +1591,11 @@ impl App {
             };
             g.frame(&r, border);
             hits.push((r, Hit::Search(what)));
-            let opts: &[(u8, &str, bool)] = if repl { &[(S_PRESERVE, "AB", self.srch.preserve)] } else { &[(S_CASE, "Aa", self.srch.case), (S_WORD, "ab", self.srch.word), (S_REGEX, ".*", self.srch.regex)] };
+            let opts: &[(u8, &str, bool)] = match which {
+                0 => &[(S_CASE, "Aa", self.srch.case), (S_WORD, "ab", self.srch.word), (S_REGEX, ".*", self.srch.regex)],
+                1 => &[(S_PRESERVE, "AB", self.srch.preserve)],
+                _ => &[],
+            };
             let oy = r.top + (rh(&r) - self.s(20)) / 2;
             let mut ox = r.right - self.s(3) - geo.opt_w * opts.len() as i32;
             for &(w, label, on) in opts {
@@ -1451,8 +1860,8 @@ fn replace_on_disk(
 /// only changes where text was replaced: lines the replacement keeps one to one keep theirs,
 /// and line breaks it adds or removes take the file's usual ending.
 fn with_line_ends(text: &str, lines: &[String], first: usize, last: usize, new: &str, crlf: bool) -> String {
-    let n = text.matches('\n').count();
-    let ends: Vec<&str> = text.split('\n').enumerate().map(|(k, l)| if k == n { "" } else if l.ends_with('\r') { "\r\n" } else { "\n" }).collect();
+    // the same line breaks split_lines found ("\r\n", "\n" or a lone "\r")
+    let ends: Vec<&str> = crate::explorer::lines_with_ends(text).map(|(_, e)| e).collect();
     let nl = if crlf { "\r\n" } else { "\n" };
     let parts: Vec<&str> = new.split('\n').collect();
     let same = parts.len() == last - first + 1;
@@ -1477,7 +1886,7 @@ mod tests {
     use super::*;
 
     fn q(text: &str, case: bool, word: bool, regex: bool) -> SQuery {
-        SQuery { text: text.into(), case, word, regex }
+        SQuery { text: text.into(), case, word, regex, ..Default::default() }
     }
 
     #[test]
@@ -1498,6 +1907,9 @@ mod tests {
         assert_eq!(run("a\r\nfoo\r\nb\n", "foo", "x\\ny", true), "a\r\nx\r\ny\r\nb\n");
         // a match across lines: the line ending after it stays
         assert_eq!(run("a\r\nb\nc\r\n", "a\\nb", "ab", true), "ab\nc\r\n");
+        // lone CRs (old Mac files) are line breaks, and stay where nothing was replaced
+        assert_eq!(run("a\rfoo\rb\r", "foo", "bar", false), "a\rbar\rb\r");
+        assert_eq!(run("foo\rb", "^b", "c", true), "foo\rc");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1575,6 +1987,75 @@ mod tests {
         let (files, capped) = run(&root, false, &q("x", true, false, false), &none, 1, &current);
         assert_eq!(files.iter().map(|f| f.matches.len()).sum::<usize>(), MAX_RESULTS);
         assert!(capped);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn sm(preview: &str, dismissed: bool) -> SMatch {
+        SMatch { range: ((0, 0), (0, 1)), preview: preview.into(), hl: (0, 1), dismissed }
+    }
+
+    fn flags(v: &[SMatch]) -> Vec<bool> {
+        v.iter().map(|m| m.dismissed).collect()
+    }
+
+    #[test]
+    fn dismissed_matches_stay_dismissed() {
+        let old = [sm("a", false), sm("b", true), sm("c", false)];
+        // a match added before the dismissed one
+        let mut new = [sm("x", false), sm("a", false), sm("b", false), sm("c", false)];
+        carry_dismissed(&old, &mut new);
+        assert_eq!(flags(&new), [false, false, true, false]);
+        // one removed before it
+        let mut new = [sm("b", false), sm("c", false)];
+        carry_dismissed(&old, &mut new);
+        assert_eq!(flags(&new), [true, false]);
+        // as many matches as before, the dismissed one's line edited: by its place
+        let mut new = [sm("a", false), sm("b!", false), sm("c", false)];
+        carry_dismissed(&old, &mut new);
+        assert_eq!(flags(&new), [false, true, false]);
+    }
+
+    #[test]
+    fn include_exclude_and_changed_files() {
+        let root = std::env::temp_dir().join(format!("devdeck-test-search-glob-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src/deep")).unwrap();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        for f in ["src/a.rs", "src/deep/b.md", "docs/c.md", "d.txt"] {
+            std::fs::write(root.join(f), "foo\n").unwrap();
+        }
+        let current = AtomicU64::new(1);
+        let none = HashMap::new();
+        let mut query = q("foo", false, false, false);
+        query.include = "src, *.md".into();
+        query.exclude = "deep".into();
+        let (files, _) = run(&root, false, &query, &none, 1, &current);
+        let mut got: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        got.sort();
+        assert_eq!(got, ["docs/c.md", "src/a.rs"]);
+        // changed files: the reported paths (a folder stands for the files in it) are searched
+        // again, a tab's unsaved text instead of its file, and a file that is gone (or in a
+        // folder that is) loses its matches; excluded files stay out
+        std::fs::create_dir_all(root.join("src/sub")).unwrap();
+        std::fs::write(root.join("src/sub/e.rs"), "foo foo foo\n").unwrap();
+        let results = vec!["docs/c.md".to_string(), "src/a.rs".to_string(), "src/old/x.rs".to_string()];
+        let names = vec!["src/sub".to_string(), "src/old".to_string(), "src/deep/b.md".to_string()];
+        let tabs = vec![("src/a.rs".to_string(), Some(vec!["foo foo".to_string()]))];
+        let none = HashSet::new();
+        let mut up = update(&root, false, &query, Some(names), tabs.clone(), &none, &results, None);
+        up.sort_by(|a, b| a.0.cmp(&b.0));
+        let got: Vec<(&str, usize)> = up.iter().map(|(p, m, _)| (p.as_str(), m.len())).collect();
+        assert_eq!(got, [("src/a.rs", 2), ("src/old/x.rs", 0), ("src/sub/e.rs", 3)]);
+        // a file with unsaved changes is not read from disk
+        let dirty: HashSet<String> = ["src/sub/e.rs".to_string()].into();
+        let up = update(&root, false, &query, Some(vec!["src/sub/e.rs".to_string()]), Vec::new(), &dirty, &results, None);
+        assert!(up.is_empty());
+        // too many changes to list: the files modified since `stamp`
+        let later = SystemTime::now() + std::time::Duration::from_secs(3600);
+        let up = update(&root, false, &query, None, Vec::new(), &none, &results, Some(later));
+        assert_eq!(up.iter().map(|(p, ..)| p.as_str()).collect::<Vec<_>>(), ["src/old/x.rs"]);
+        let up = update(&root, false, &query, None, Vec::new(), &none, &results, None);
+        assert_eq!(up.iter().filter(|(_, m, _)| !m.is_empty()).count(), 3);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

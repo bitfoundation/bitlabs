@@ -35,6 +35,12 @@ pub struct TermSession {
     /// Working directory it was started in when not the open folder ("Open in Integrated
     /// Terminal"); a restart after the shell exits starts there again.
     pub cwd: Option<PathBuf>,
+    /// Its find widget, once opened (VS Code keeps one per terminal).
+    pub find: Option<Box<crate::term_find::TermFind>>,
+    /// The mouse button held down that was reported to an application tracking the mouse,
+    /// and the cell (col, row, from 1) of its last report, so a motion is reported once a cell.
+    pub mouse_btn: Option<u8>,
+    pub mouse_cell: (usize, usize),
 }
 
 impl TermSession {
@@ -177,13 +183,13 @@ impl App {
         let id = self.term_next_id;
         self.term_next_id += 1;
         match Pty::spawn(&shell.cmd, &cwd, cols as u16, rows as u16, self.hwnd, WM_TERM, self.term_pending.clone()) {
-            Ok((pty, rx)) => TermSession { id, pty: Some(pty), rx, screen: Screen::new(cols, rows), shell, exited: None, custom_name: None, editor, scroll: 0, wheel_acc: 0, sel: None, cwd: dir },
+            Ok((pty, rx)) => TermSession { id, pty: Some(pty), rx, screen: Screen::new(cols, rows), shell, exited: None, custom_name: None, editor, scroll: 0, wheel_acc: 0, sel: None, cwd: dir, find: None, mouse_btn: None, mouse_cell: (0, 0) },
             Err(e) => {
                 let mut screen = Screen::new(cols, rows);
                 screen.feed(format!("\x1b[31m{e}\x1b[0m\r\n").as_bytes());
                 let (_, rx) = std::sync::mpsc::channel();
                 self.error(e.clone());
-                TermSession { id, pty: None, rx, screen, shell, exited: Some(e), custom_name: None, editor, scroll: 0, wheel_acc: 0, sel: None, cwd: dir }
+                TermSession { id, pty: None, rx, screen, shell, exited: Some(e), custom_name: None, editor, scroll: 0, wheel_acc: 0, sel: None, cwd: dir, find: None, mouse_btn: None, mouse_cell: (0, 0) }
             }
         }
     }
@@ -659,6 +665,41 @@ impl App {
 
     pub fn term_paste(&mut self) {
         let Some(text) = win::get_clipboard(self.hwnd) else { return };
+        let Some(i) = self.term_target() else { return };
+        let bracketed = self.terms[i].screen.bracketed_paste;
+        // VS Code's terminal.integrated.enableMultiLinePasteWarning ("auto"): several lines
+        // into a shell that would run them one by one ask first
+        let n = term::paste_warning_lines(&text, bracketed);
+        if n == 0 || !self.st.terminal_paste_warning || self.terms[i].exited.is_some() {
+            self.term_paste_text(&text);
+            return;
+        }
+        let id = self.terms[i].id;
+        let mut preview: Vec<&str> = text.lines().take(3).collect();
+        if n > 3 {
+            preview.push("...");
+        }
+        let detail = preview.join("\n");
+        self.confirm(&format!("Are you sure you want to paste {n} lines of text into the terminal?"), &detail, &["Paste", "Paste as One Line", "Paste, Don't Ask Again"], move |app, choice| {
+            // the terminal the text was pasted into, which gets the keyboard back
+            let Some(k) = app.term_index(id) else { return };
+            app.focus = Focus::Terminal;
+            app.term_editor_focus = app.terms[k].editor;
+            if !app.terms[k].editor {
+                app.term_active = k;
+            }
+            if choice == 2 {
+                app.st.terminal_paste_warning = false;
+                app.st.save();
+            }
+            // "Paste as one line" drops the line breaks, as VS Code does
+            app.term_paste_text(&if choice == 1 { text.replace(['\r', '\n'], "") } else { text });
+        });
+    }
+
+    /// Pastes `text` into the terminal that gets input, in a bracketed paste when its shell
+    /// asked for one.
+    fn term_paste_text(&mut self, text: &str) {
         let text = text.replace("\r\n", "\r").replace('\n', "\r");
         let bracketed = self.term().map(|t| t.screen.bracketed_paste).unwrap_or(false);
         // ESC can't be in pasted text: an `ESC[201~` in it would end the paste early and run
@@ -695,9 +736,14 @@ impl App {
     /// Keyboard input while a terminal has focus. Returns true when handled.
     pub fn term_key(&mut self, vk: u16, ctrl: bool, shift: bool, alt: bool) -> bool {
         let in_editor = self.target_in_editor();
+        if self.term_find_key(vk, ctrl, shift, alt) {
+            return true;
+        }
         // workbench shortcuts that win over the shell (like VS Code's defaults)
         let cmd = match (vk, ctrl, shift) {
             (0x50, true, true) | (0x70, false, false) => Some(Cmd::Palette),
+            // VS Code's commandsToSkipShell has find: Ctrl+F opens the terminal's find widget
+            (0x46, true, false) if !alt => Some(Cmd::TermFocusFind),
             (0x50, true, false) if !alt => Some(Cmd::GotoFile),
             (0xC0, true, false) if alt => Some(Cmd::NewTerminal),
             (0xC0, true, false) => Some(Cmd::ToggleTerminal),
@@ -712,8 +758,8 @@ impl App {
             (0x41, true, true) => Some(Cmd::ClaudeNew),
             (0x4F, true, true) => Some(Cmd::CodexNew),
             (0x55, true, true) => Some(Cmd::CursorNew),
-            (0x09, true, false) => Some(Cmd::NextEditor),
-            (0x09, true, true) => Some(Cmd::PrevEditor),
+            (0x09, true, false) => Some(Cmd::QuickOpenRecentEditor),
+            (0x09, true, true) => Some(Cmd::QuickOpenLeastRecentEditor),
             // Ctrl+W / Ctrl+F4 close a terminal tab like any other tab
             (0x57 | 0x73, true, false) if in_editor => Some(Cmd::CloseEditor),
             // Ctrl+Shift+W closes all editor tabs, from the panel too
@@ -728,6 +774,11 @@ impl App {
         if let Some(c) = cmd {
             win::drop_char(self.hwnd);
             self.exec(c);
+            return true;
+        }
+        // no other key reaches the shell while the find widget's box has the keyboard
+        if self.term_find_focused() {
+            win::drop_char(self.hwnd);
             return true;
         }
         if ctrl && vk == 0x43 && (shift || self.term().map(|t| t.sel.is_some()).unwrap_or(false)) {
@@ -787,6 +838,12 @@ impl App {
         } else {
             String::from_utf16_lossy(&[ch])
         };
+        if self.term_find_focused() {
+            if !alt {
+                s.chars().for_each(|c| self.term_find_char(c));
+            }
+            return;
+        }
         let mut data = Vec::new();
         if alt {
             data.push(0x1b);
@@ -802,9 +859,23 @@ impl App {
         }
     }
 
-    /// Mouse wheel over terminal `i`: 3 lines a notch, and the part of a line that small
-    /// (touchpad) deltas add up to is kept for the next one.
-    pub fn term_wheel(&mut self, i: usize, delta: i32) {
+    /// Mouse wheel over terminal `i` at `x`, `y`: 3 lines a notch, and the part of a line that
+    /// small (touchpad) deltas add up to is kept for the next one. An application that tracks
+    /// the mouse gets a wheel button per notch instead (Shift+wheel still scrolls the history).
+    pub fn term_wheel(&mut self, i: usize, delta: i32, x: i32, y: i32) {
+        if self.terms.get(i).is_some_and(|t| t.screen.mouse != 0) && !crate::key_down(windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT) {
+            let t = &mut self.terms[i];
+            if (t.wheel_acc > 0) != (delta > 0) {
+                t.wheel_acc = 0;
+            }
+            t.wheel_acc = t.wheel_acc.saturating_add(delta);
+            let notches = t.wheel_acc / 120;
+            t.wheel_acc %= 120;
+            for _ in 0..notches.unsigned_abs().min(10) {
+                self.term_mouse_report(i, x, y, if notches > 0 { 64 } else { 65 }, false);
+            }
+            return;
+        }
         let Some(t) = self.terms.get_mut(i) else { return };
         let lines = term::wheel_lines(&mut t.wheel_acc, delta);
         if lines != 0 {
@@ -827,6 +898,149 @@ impl App {
         }
         let max = t.screen.scrollback.len() as i32;
         t.scroll = (t.scroll as i32 + lines).clamp(0, max) as usize;
+        self.invalidate();
+    }
+
+    /// The terminal under client point `x`, `y` (by the last paint's hit areas).
+    fn term_under(&self, x: i32, y: i32) -> Option<usize> {
+        match self.hit_test(x, y) {
+            Hit::TermBody => self.panel_term(),
+            Hit::EditorTerm => self.editor_term(),
+            _ => None,
+        }
+    }
+
+    /// The cell of terminal `i`'s grid under client point `x`, `y`, as (col, row) counted from
+    /// 1 and kept inside the grid (a drag goes on outside it).
+    fn term_grid_cell(&self, i: usize, x: i32, y: i32) -> (usize, usize) {
+        let t = &self.terms[i];
+        let r = self.term_rect_of(t.editor);
+        let (cw, ch) = self.term_cell();
+        let col = ((x - r.left).max(0) / cw) as usize;
+        let row = ((y - r.top).max(0) / ch) as usize;
+        (col.min(t.screen.cols - 1) + 1, row.min(t.screen.rows - 1) + 1)
+    }
+
+    /// Reports mouse event `code` (see `term::mouse_report`) at `x`, `y`, with the Alt and Ctrl
+    /// state, to the application in terminal `i`; true when its mouse mode reports it.
+    fn term_mouse_report(&mut self, i: usize, x: i32, y: i32, code: u8, release: bool) -> bool {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_MENU};
+        let (col, row) = self.term_grid_cell(i, x, y);
+        let mods = if crate::key_down(VK_MENU) { 8 } else { 0 } | if crate::key_down(VK_CONTROL) { 16 } else { 0 };
+        let t = &mut self.terms[i];
+        let Some(data) = term::mouse_report(t.screen.mouse, t.screen.mouse_enc, code | mods, col, row, release) else { return false };
+        t.mouse_cell = (col, row);
+        if let Some(p) = &t.pty {
+            p.write(&data);
+        }
+        true
+    }
+
+    /// Mouse button `button` (0 left, 1 middle, 2 right) pressed (`down`) or released at `x`, `y`.
+    /// When the application in the terminal there tracks the mouse (DECSET 1000 / 1002 / 1003,
+    /// as tmux, vim or htop turn on) it gets the button instead of a selection, a paste or a
+    /// menu; Shift keeps the click for selecting, like xterm and VS Code. True when the button
+    /// went to the application. A press also takes the keyboard from the find widget's box.
+    pub fn term_mouse_button(&mut self, x: i32, y: i32, button: u8, down: bool, shift: bool) -> bool {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+        if !down {
+            // the release goes where the press went, wherever the pointer is now
+            let Some(i) = self.terms.iter().position(|t| t.mouse_btn == Some(button)) else { return false };
+            self.terms[i].mouse_btn = None;
+            if button != 0 {
+                unsafe {
+                    ReleaseCapture();
+                }
+            }
+            self.term_mouse_report(i, x, y, button, true);
+            return true;
+        }
+        let Some(i) = self.term_under(x, y) else { return false };
+        if let Some(f) = self.terms[i].find.as_mut() {
+            f.focused = false;
+        }
+        if self.terms[i].screen.mouse == 0 || shift {
+            return false;
+        }
+        if button != 0 {
+            // (the left button's press already took the keyboard and the mouse)
+            self.focus = Focus::Terminal;
+            self.term_editor_focus = self.terms[i].editor;
+            unsafe {
+                SetFocus(self.hwnd);
+                SetCapture(self.hwnd);
+            }
+        }
+        self.terms[i].mouse_btn = Some(button);
+        self.term_mouse_report(i, x, y, button, false);
+        self.invalidate();
+        true
+    }
+
+    /// The pointer moved to `x`, `y`: an application tracking motion gets it once per cell
+    /// (DECSET 1002 while a button it got is down, 1003 always, and not while Shift selects).
+    pub fn term_mouse_motion(&mut self, x: i32, y: i32) {
+        if self.terms.iter().all(|t| t.mouse_btn.is_none() && t.screen.mouse != 1003) {
+            return;
+        }
+        let (i, button) = match self.terms.iter().position(|t| t.mouse_btn.is_some()) {
+            Some(i) => (i, self.terms[i].mouse_btn.unwrap_or(0)),
+            None => {
+                if self.drag.is_some() || crate::key_down(windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT) {
+                    return;
+                }
+                let Some(i) = self.term_under(x, y) else { return };
+                (i, 3)
+            }
+        };
+        if self.term_grid_cell(i, x, y) != self.terms[i].mouse_cell {
+            self.term_mouse_report(i, x, y, 32 + button, false);
+        }
+    }
+
+    /// The terminal's own commands, which run without a repository too; false for the others.
+    pub fn term_exec(&mut self, c: Cmd) -> bool {
+        match c {
+            Cmd::TermFocusFind => self.term_find_open(),
+            Cmd::TermFindNext | Cmd::TermFindPrev => match self.term_target() {
+                Some(i) if self.terms[i].find.as_ref().is_some_and(|f| f.open) => self.term_find_move(i, c == Cmd::TermFindPrev),
+                _ => self.term_find_open(),
+            },
+            Cmd::RunSelectedText => self.run_selected_text(),
+            // undoes "Paste, Don't Ask Again" of the multi-line paste warning
+            Cmd::AskBeforeMultiLinePaste => {
+                self.st.terminal_paste_warning = true;
+                self.st.save();
+                self.info("Pasting several lines into a terminal will ask again first.");
+            }
+            _ => return false,
+        }
+        self.invalidate();
+        true
+    }
+
+    /// "Terminal: Run Selected Text In Active Terminal": runs the editor's selection, or the
+    /// caret's line without one, in the panel's active terminal (a new one when there is none),
+    /// which is shown; the keyboard stays in the editor, like VS Code.
+    pub fn run_selected_text(&mut self) {
+        let MainView::File(f) = &self.view else {
+            self.info("There is no active editor to run text from.");
+            return;
+        };
+        let text = f.selected_text().unwrap_or_else(|| f.lines[f.ed.cur.0.min(f.lines.len() - 1)].clone());
+        let focus = self.focus;
+        self.show_terminal(false);
+        let Some(i) = self.panel_term() else { return };
+        if self.terms[i].exited.is_some() {
+            self.restart_terminal(i);
+        }
+        let t = &mut self.terms[i];
+        if let Some(p) = &t.pty {
+            p.write(&term::run_input(&text, t.screen.bracketed_paste));
+        }
+        t.scroll = 0;
+        t.sel = None;
+        self.focus = focus;
         self.invalidate();
     }
 
@@ -900,7 +1114,12 @@ impl App {
         self.paint_term_tabs(g);
         let focused = self.focus == Focus::Terminal && !self.term_editor_focus && unsafe { GetFocus() } == self.hwnd;
         match self.panel_term() {
-            Some(i) => self.paint_term_session(g, i, false, focused),
+            Some(i) => {
+                // new output may have moved the find widget's matches
+                self.term_find_update(i);
+                self.paint_term_session(g, i, false, focused);
+                self.paint_term_find(g, false);
+            }
             None => g.text_in(&self.term_rect_of(false), "Starting terminal...", self.fonts.ui, self.t.fg_dim, win::DT_LINE),
         }
     }
@@ -910,11 +1129,15 @@ impl App {
         let area = self.term_area_of(true);
         self.hits.push((area, Hit::EditorTerm));
         let focused = self.focus == Focus::Terminal && self.term_editor_focus && unsafe { GetFocus() } == self.hwnd;
+        self.term_find_update(i);
         self.paint_term_session(g, i, true, focused);
+        self.paint_term_find(g, true);
     }
 
     fn paint_term_session(&self, g: &Gfx, i: usize, editor: bool, focused: bool) {
         let Some(t) = self.terms.get(i) else { return };
+        // the keyboard is in the find widget's box: the cursor shows as unfocused
+        let focused = focused && !t.find.as_ref().is_some_and(|f| f.open && f.focused);
         let area = self.term_area_of(editor);
         let r = self.term_rect_of(editor);
         let bg_default = if editor { self.t.editor } else { self.t.sidebar };
@@ -926,28 +1149,43 @@ impl App {
         let saved = g.clip(&area);
         let sel_bg = if self.t.dark { crate::theme::hex(0x264F78) } else { crate::theme::hex(0xADD6FF) };
         let mut run: Vec<char> = Vec::with_capacity(sc.cols);
+        // the find widget's matches and its current one
+        let tf = t.find.as_ref().filter(|f| f.open && !f.matches.is_empty());
+        let cur = tf.and_then(|f| f.current(sc.trimmed));
+        let mut found: Vec<(usize, usize, bool)> = Vec::new();
         for row in 0..sc.rows {
             let li = top + row;
             let Some(line) = sc.line(li) else { continue };
             let y = r.top + row as i32 * chh;
+            // the matches on this row, as (start col, end col, current)
+            found.clear();
+            if let Some(f) = tf {
+                let m = &f.matches;
+                for &(a, b) in m[m.partition_point(|x| x.1 <= (li, 0))..].iter().take_while(|x| x.0 < (li + 1, 0)) {
+                    found.push((if a.0 == li { a.1 } else { 0 }, if b.0 == li { b.1 } else { usize::MAX }, Some((a, b)) == cur));
+                }
+            }
+            let hl = |col: usize| found.iter().find(|f| col >= f.0 && col < f.1).map(|f| f.2);
             let mut c = 0usize;
             while c < sc.cols {
                 let cell = line.get(c).copied().unwrap_or_default();
                 let in_sel = |col: usize| sel.map(|(s, e)| (li, col) >= s && (li, col) < e && s != e).unwrap_or(false);
                 let selected = in_sel(c);
+                let lit = hl(c);
                 // collect a run of cells with identical attributes
                 run.clear();
                 let start = c;
                 while c < sc.cols {
                     let cc = line.get(c).copied().unwrap_or_default();
-                    if cc.fg != cell.fg || cc.bg != cell.bg || cc.flags != cell.flags || in_sel(c) != selected || (c > start && cc.mark != 0) {
+                    let marks = sc.has_marks(&cc);
+                    if cc.fg != cell.fg || cc.bg != cell.bg || cc.flags != cell.flags || in_sel(c) != selected || hl(c) != lit || (c > start && marks) {
                         break;
                     }
                     run.push(cc.ch);
                     c += 1;
                     // a char with combining marks is drawn on its own, followed by them, so text
                     // shaping places them on it; they draw in its cells
-                    if cc.mark != 0 {
+                    if marks {
                         if line.get(c).is_some_and(|n| n.ch == '\0') {
                             run.push('\0');
                             c += 1;
@@ -965,6 +1203,8 @@ impl App {
                 }
                 if selected {
                     bg = sel_bg;
+                } else if let Some(current) = lit {
+                    bg = if current { self.t.find_current } else { self.t.find_match };
                 }
                 let x = r.left + start as i32 * cw;
                 let run_rect = rect(x, y, r.left + c as i32 * cw, y + chh);
@@ -997,7 +1237,7 @@ impl App {
             if focused {
                 let cell = sc.lines[sc.cy].get(sc.cx).copied().unwrap_or_default();
                 g.fill(&cr, self.t.fg);
-                if cell.ch != ' ' || cell.mark != 0 {
+                if cell.ch != ' ' || sc.has_marks(&cell) {
                     let chars: Vec<char> = std::iter::once(cell.ch).chain(sc.mark(&cell).chars()).collect();
                     g.text_cells(x, y, &chars, cw, self.fonts.mono, bg_default, &cr);
                 }
@@ -1015,6 +1255,18 @@ impl App {
             let pos = total - rows - scroll as i32;
             let ty = area.top + ((h - th) as f32 * pos as f32 / (total - rows) as f32) as i32;
             g.fill(&rect(area.right - self.s(10), ty, area.right, ty + th), self.t.scroll_thumb);
+        }
+        // the find matches on the scroll bar, like the editor's
+        if let Some(f) = tf.filter(|_| total > 0) {
+            let (h, mh) = (rh(&area) as i64, self.s(2).max(2));
+            let mut last = i32::MIN;
+            for &((l, _), _) in &f.matches {
+                let y = area.top + ((l as i64 * 2 + 1) * h / (total as i64 * 2)) as i32;
+                if y != last {
+                    last = y;
+                    g.fill(&rect(area.right - self.s(6), y - mh / 2, area.right, y - mh / 2 + mh), self.t.find_mark);
+                }
+            }
         }
     }
 

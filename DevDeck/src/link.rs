@@ -208,8 +208,14 @@ impl App {
                 }
                 let li = sc.total_lines() - sc.rows - t.scroll.min(sc.scrollback.len()) + row;
                 let (cells, pos, col) = wrapped_cells(sc, li, ((x - r.left) / cw.max(1)) as usize)?;
+                // relative paths are looked up from the shell's current folder first, as it
+                // reports it, then from the folder the terminal started in
+                let bases: Vec<PathBuf> = sc.cwd.iter().chain(t.cwd.iter()).cloned().chain(folder.clone()).collect();
+                if let Some(l) = hyperlink(sc, &cells, &pos, col, t.id, &bases) {
+                    return Some(l);
+                }
                 term = Some((cells.iter().map(|c| sc.mark(c)).collect(), pos));
-                (At::Term(t.id), li, cells.iter().map(|c| c.ch).collect(), col, t.cwd.iter().cloned().collect())
+                (At::Term(t.id), li, cells.iter().map(|c| c.ch).collect(), col, bases)
             }
             Hit::EditorText => {
                 let MainView::File(f) = &self.view else { return None };
@@ -326,6 +332,33 @@ fn wrapped_cells(sc: &crate::term::Screen, li: usize, col: usize) -> Option<(Vec
         pos.extend((0..l.len()).map(|c| (i, c)));
     }
     Some((cells, pos, at?))
+}
+
+/// The OSC 8 hyperlink on cell `col` of a terminal's `cells` (as `wrapped_cells` joined them,
+/// `pos` their (line, col)), over the cells around it that carry the same link, and what it
+/// opens. The same rules as for links in text apply: only a web or mail URL opens in the
+/// browser, a `file:` URI is a path of this machine checked like any other (never a network
+/// one, nor a host's), and another scheme (`javascript:`, an app's protocol) doesn't link.
+fn hyperlink(sc: &crate::term::Screen, cells: &[crate::term::Cell], pos: &[(usize, usize)], col: usize, id: u64, bases: &[PathBuf]) -> Option<(Link, Target)> {
+    let uri = sc.link(&cells[col])?;
+    let low = uri.to_ascii_lowercase();
+    let target = if ["http://", "https://", "ftp://", "mailto:"].iter().any(|p| low.starts_with(p)) {
+        Target::Url(uri.to_string())
+    } else if low.starts_with("file:") {
+        let path = crate::term::local_path(&crate::term::file_uri_path(uri.split(['#', '?']).next()?)?)?;
+        target(&path, false, bases)?
+    } else {
+        return None;
+    };
+    let same = |c: &crate::term::Cell| sc.link(c) == Some(uri);
+    let (mut s, mut e) = (col, col + 1);
+    while s > 0 && same(&cells[s - 1]) {
+        s -= 1;
+    }
+    while e < cells.len() && same(&cells[e]) {
+        e += 1;
+    }
+    Some((Link { at: At::Term(id), line: pos[s].0, s: pos[s].1, end: pos[e - 1].0, e: pos[e - 1].1 + 1 }, target))
 }
 
 /// Whether the file at (real path) `p` is a document, image or media file that is safe to open
@@ -449,6 +482,34 @@ mod tests {
         // the matched text itself isn't the link, nor a path without a line number
         assert_eq!(link("src/link.rs:55:pub", 16), None);
         assert_eq!(link("src/link.rs:pub", 2), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// An OSC 8 hyperlink links its cells, also wrapped; only web and mail URLs and local files
+    /// link, and its text needn't look like a link.
+    #[test]
+    fn osc8_hyperlinks() {
+        let mut s = crate::term::Screen::new(6, 3);
+        s.feed(b"> \x1b]8;;https://x.dev/\x07click me\x1b]8;;\x07 \x1b]8;;javascript:alert(1)\x07js\x1b]8;;\x07");
+        let at = |li: usize, col: usize| {
+            let (cells, pos, i) = wrapped_cells(&s, li, col)?;
+            let (l, t) = hyperlink(&s, &cells, &pos, i, 1, &[])?;
+            Some(((l.line, l.s), (l.end, l.e), matches!(t, Target::Url(u) if u == "https://x.dev/")))
+        };
+        assert_eq!(at(0, 3), Some(((0, 2), (1, 4), true)));
+        assert_eq!(at(1, 1), at(0, 3));
+        assert_eq!(at(0, 1), None);
+        assert_eq!(at(1, 5), None);
+        assert_eq!(at(2, 0), None);
+        let d = std::env::temp_dir().join(format!("devdeck-osc8-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("a b.txt"), "x").unwrap();
+        let uri = format!("file:///{}", d.join("a b.txt").display().to_string().replace('\\', "/").replace(' ', "%20"));
+        let mut s = crate::term::Screen::new(20, 2);
+        s.feed(format!("\x1b]8;;{uri}\x07a.txt\x1b]8;;\x07 \x1b]8;;file://192.0.2.1/C:/x.txt\x07net\x1b]8;;\x07").as_bytes());
+        let (cells, pos, i) = wrapped_cells(&s, 0, 1).unwrap();
+        assert!(matches!(hyperlink(&s, &cells, &pos, i, 1, &[]), Some((_, Target::Path(p, None))) if p.ends_with("a b.txt")));
+        assert!(hyperlink(&s, &cells, &pos, 7, 1, &[]).is_none());
         let _ = std::fs::remove_dir_all(&d);
     }
 

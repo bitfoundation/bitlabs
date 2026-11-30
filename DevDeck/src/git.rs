@@ -329,6 +329,9 @@ pub enum Group {
     Merge,
     Staged,
     Changes,
+    /// Untracked files, when they are shown apart from Changes (VS Code's
+    /// `git.untrackedChanges: separate`, see `scm.rs`).
+    Untracked,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -362,11 +365,12 @@ impl FileChange {
             Kind::Copied => 'C',
             Kind::TypeChanged => 'T',
             Kind::Untracked => 'U',
-            Kind::Conflict => '!',
+            Kind::Conflict => crate::scm::conflict_letter(&self.xy),
         }
     }
     pub fn tooltip(&self) -> &'static str {
         match (self.group, self.kind) {
+            (_, Kind::Conflict) => crate::scm::conflict_label(&self.xy),
             (Group::Staged, Kind::Modified) => "Index Modified",
             (Group::Staged, Kind::Added) => "Index Added",
             (Group::Staged, Kind::Deleted) => "Index Deleted",
@@ -374,7 +378,6 @@ impl FileChange {
             (_, Kind::Modified) => "Modified",
             (_, Kind::Deleted) => "Deleted",
             (_, Kind::Untracked) => "Untracked",
-            (_, Kind::Conflict) => "Conflict",
             (_, Kind::Added) => "Added",
             (_, Kind::Renamed) => "Renamed",
             (_, Kind::Copied) => "Copied",
@@ -507,6 +510,9 @@ pub fn status(root: &Path) -> GitResult<Status> {
             let msg: Vec<&str> = m.lines().filter(|l| !l.starts_with('#')).collect();
             s.merge_msg = Some(msg.join("\n").trim().to_string());
         }
+    } else if s.rebasing {
+        // the message of the commit being replayed, like VS Code's `rebaseCommit`
+        s.merge_msg = crate::scm::rebase_msg(&gd);
     }
     let r = run(root, &["remote"], None, true);
     s.remotes = r.text().lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();

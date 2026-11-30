@@ -384,7 +384,10 @@ impl App {
             return;
         }
         self.pick(&format!("Select the upstream branch for '{name}'"), items, move |app, it| {
-            app.git_op("Set Upstream", vec!["branch".into(), format!("--set-upstream-to={}", &it.data[2..]), name.clone()]);
+            // the full name when a local branch is named like the remote branch ("origin/x"),
+            // which git would take instead
+            let up = ref_arg_of(app.repo.as_ref().map(|r| r.refs.as_slice()).unwrap_or(&[]), &it.data);
+            app.git_op("Set Upstream", vec!["branch".into(), format!("--set-upstream-to={up}"), name.clone()]);
         });
     }
 
@@ -558,6 +561,30 @@ impl App {
         });
     }
 
+    /// Deletes tags on a remote (`git push <remote> --delete refs/tags/<t>...`), picking the
+    /// remote when there are several. The local tags stay.
+    pub fn delete_remote_tags(&mut self, names: Vec<String>) {
+        let remotes = self.remotes();
+        let go = move |app: &mut App, remote: String| {
+            let n = names.len();
+            let msg = if n == 1 { format!("Are you sure you want to delete the tag '{}' on the remote '{remote}'?", names[0]) } else { format!("Are you sure you want to delete {n} tags on the remote '{remote}'?") };
+            let detail = if n == 1 { "The local tag is kept.".to_string() } else { format!("{}\nThe local tags are kept.", name_list(&names, 15)) };
+            let names = names.clone();
+            app.confirm(&msg, &detail, &[if n == 1 { "Delete Remote Tag" } else { "Delete Remote Tags" }], move |app, _| {
+                let specs = names.iter().map(|t| format!("refs/tags/{t}"));
+                app.git_op("Delete Remote Tag", [vec!["push".to_string(), remote, "--delete".into()], specs.collect()].concat());
+            });
+        };
+        match remotes.len() {
+            0 => self.warn("This repository has no remotes configured."),
+            1 => go(self, remotes[0].clone()),
+            _ => {
+                let items = remotes.iter().map(|r| pi(r.clone(), "", '\u{E753}', r.clone())).collect();
+                self.pick("Pick a remote to delete the tags from:", items, move |app, it| go(app, it.data.clone()));
+            }
+        }
+    }
+
     pub fn push_tag(&mut self, name: String) {
         let remotes = self.remotes();
         let go = move |app: &mut App, remote: String| app.git_op("Pushing", vec!["push".into(), remote, format!("refs/tags/{name}")]);
@@ -624,6 +651,8 @@ impl App {
             v.push(MenuItem::Sep);
             v.push(m.it(&format!("Push {k} Tag{s}"), move |a| a.push_tags_named(t)));
             v.push(m.it(&format!("Delete {k} Tag{s}..."), move |a| a.delete_tags(t2)));
+            let t3: Vec<String> = tags.iter().map(|r| r.name.clone()).collect();
+            v.push(m.it_if(&format!("Delete {k} Remote Tag{s}..."), !self.remotes().is_empty(), move |a| a.delete_remote_tags(t3)));
         }
         v.push(MenuItem::Sep);
         let text = names.join("\n");
@@ -738,8 +767,12 @@ impl App {
                         v.push(m.it("Push Tag", move |a| a.push_tag(nn)));
                         let nn = n();
                         v.push(m.it("Delete Tag...", move |a| a.delete_tag_named(nn)));
+                        let nn = n();
+                        v.push(m.it_if("Delete Remote Tag...", !self.remotes().is_empty(), move |a| a.delete_remote_tags(vec![nn])));
                     }
                 }
+                let arg = ref_arg(self.repo.as_ref().map(|r| r.refs.as_slice()).unwrap_or(&[]), rf.kind, &rf.name);
+                self.compare_menu_items(m, &mut v, arg, rf.name.clone(), is_cur);
                 v.push(MenuItem::Sep);
                 let nn = n();
                 v.push(m.it("Copy Name", move |a| win::set_clipboard(a.hwnd, &nn)));
