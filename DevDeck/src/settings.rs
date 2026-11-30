@@ -32,6 +32,8 @@ pub struct Settings {
     pub graph_all: bool,
     pub smart_commit: Option<bool>,
     pub confirm_sync: bool,
+    /// Push (and Commit & Push) of a branch without a remote branch asks before publishing it.
+    pub confirm_publish: bool,
     pub recent: Vec<String>,
     /// Titles of the commands run from the Command Palette, most recent first.
     pub recent_cmds: Vec<String>,
@@ -72,6 +74,7 @@ impl Default for Settings {
             graph_all: false,
             smart_commit: None,
             confirm_sync: true,
+            confirm_publish: true,
             recent: Vec::new(),
             recent_cmds: Vec::new(),
             added: Vec::new(),
@@ -127,6 +130,7 @@ impl Settings {
                 "graph_all" => s.graph_all = b,
                 "smart_commit" => s.smart_commit = if v.is_empty() { None } else { Some(b) },
                 "confirm_sync" => s.confirm_sync = b,
+                "confirm_publish" => s.confirm_publish = b,
                 "panel_terminal" => s.panel_terminal = b,
                 "terminal_shell" => s.terminal_shell = v.to_string(),
                 "recent" => s.recent = v.split('|').filter(|x| !x.is_empty()).map(String::from).collect(),
@@ -168,6 +172,7 @@ impl Settings {
             ("graph_all", b(self.graph_all)),
             ("smart_commit", self.smart_commit.map(b).unwrap_or_default()),
             ("confirm_sync", b(self.confirm_sync)),
+            ("confirm_publish", b(self.confirm_publish)),
             ("panel_terminal", b(self.panel_terminal)),
             ("terminal_shell", self.terminal_shell.clone()),
         ];
@@ -177,7 +182,7 @@ impl Settings {
         v
     }
 
-    pub fn save(&self) {
+    pub fn save(&mut self) {
         let p = path();
         if let Some(d) = p.parent() {
             let _ = std::fs::create_dir_all(d);
@@ -195,7 +200,6 @@ impl Settings {
         }
         out += &format!("recent={}\n", recent.join("|"));
         out += &format!("recent_cmds={}\n", recent_cmds.join("|"));
-        *base = mine;
         // write a temporary file and rename it over the settings, so a window starting at the
         // same moment never reads a half-written file and falls back to the defaults
         let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
@@ -212,7 +216,19 @@ impl Settings {
             std::fs::rename(&tmp, &p).is_err()
         }) {
             let _ = std::fs::remove_file(&tmp);
+            return;
         }
+        // only once written: after a failed write the next save still sees this window's
+        // changes as changes, instead of writing the values on disk over them
+        *base = mine;
+        // the file has this window's changes now: from here on the file is the list, so a
+        // folder another window removes later stays removed, and newer folders it opened stay
+        // above this window's older ones
+        self.recent = recent;
+        self.recent_cmds = recent_cmds;
+        self.added.clear();
+        self.added_cmds.clear();
+        self.forget.clear();
     }
 
     /// The recent folders and commands: the file's lists (other windows add to and remove from

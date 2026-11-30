@@ -472,7 +472,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_ENDSESSION => {
             if wp != 0 {
-                with_app(hwnd, |a| save_placement(hwnd, a));
+                // logoff / shutdown: no WM_CLOSE follows, so the recently opened files are kept now
+                with_app(hwnd, |a| {
+                    save_placement(hwnd, a);
+                    a.save_history();
+                });
             }
             0
         }
@@ -513,6 +517,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_LBUTTONUP => {
             with_app(hwnd, |a| a.on_lbutton_up());
+            0
+        }
+        // another window took the mouse during a drag (Alt+Tab, a credential prompt): the button
+        // up goes there, so the drag ends here, or moving the mouse would keep dragging
+        WM_CAPTURECHANGED => {
+            if lp as HWND != hwnd {
+                with_app(hwnd, |a| {
+                    if a.drag.is_some() {
+                        a.on_lbutton_up();
+                    }
+                });
+            }
             0
         }
         WM_LBUTTONDBLCLK => {

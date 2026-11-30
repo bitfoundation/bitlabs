@@ -10,7 +10,7 @@ pub enum LK {
     NoNl,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DLine {
     pub kind: LK,
     /// Raw line content without the +/-/space prefix (may contain a trailing '\r').
@@ -19,7 +19,7 @@ pub struct DLine {
     pub new: u32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Hunk {
     pub old_start: u32,
     pub old_len: u32,
@@ -29,7 +29,7 @@ pub struct Hunk {
     pub lines: Vec<DLine>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct FileDiff {
     pub header: Vec<String>,
     pub hunks: Vec<Hunk>,
@@ -110,7 +110,7 @@ pub fn parse(text: &str) -> FileDiff {
 }
 
 /// One rendered row of the diff view.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub left: Option<LineId>,
     pub right: Option<LineId>,
@@ -179,10 +179,58 @@ pub fn build_rows(fd: &FileDiff, inline: bool) -> (Vec<Row>, Vec<Block>) {
     (rows, blocks)
 }
 
+/// The diff with each change block's lines in side-by-side pairs (first deleted line, first
+/// added line, second deleted line...) instead of git's order (all deleted lines, then all
+/// added ones), and the selection mapped onto it. A patch of some lines of a block then keeps
+/// each line where it was: with git's order, an unselected deleted line kept as context would
+/// land before every selected added line, so staging row 1 of `a b` -> `A B` would give
+/// `b A` instead of `A b`. Blocks with a "No newline" marker keep git's order.
+fn pair_lines(fd: &FileDiff, selected: &HashSet<LineId>) -> (FileDiff, HashSet<LineId>) {
+    let mut out = FileDiff { header: fd.header.clone(), hunks: Vec::with_capacity(fd.hunks.len()), binary: fd.binary };
+    let mut sel = HashSet::with_capacity(selected.len());
+    for (hi, h) in fd.hunks.iter().enumerate() {
+        let mut order: Vec<usize> = Vec::with_capacity(h.lines.len());
+        let mut li = 0;
+        while li < h.lines.len() {
+            if h.lines[li].kind == LK::Ctx {
+                order.push(li);
+                li += 1;
+                continue;
+            }
+            let start = li;
+            while li < h.lines.len() && h.lines[li].kind != LK::Ctx {
+                li += 1;
+            }
+            let block = start..li;
+            if block.clone().any(|k| h.lines[k].kind == LK::NoNl) {
+                order.extend(block);
+                continue;
+            }
+            let dels: Vec<usize> = block.clone().filter(|&k| h.lines[k].kind == LK::Del).collect();
+            let adds: Vec<usize> = block.filter(|&k| h.lines[k].kind == LK::Add).collect();
+            for k in 0..dels.len().max(adds.len()) {
+                order.extend(dels.get(k));
+                order.extend(adds.get(k));
+            }
+        }
+        let mut lines = Vec::with_capacity(h.lines.len());
+        for (new, &old) in order.iter().enumerate() {
+            lines.push(h.lines[old].clone());
+            if selected.contains(&(hi, old)) {
+                sel.insert((hi, new));
+            }
+        }
+        out.hunks.push(Hunk { lines, section: h.section.clone(), ..*h });
+    }
+    (out, sel)
+}
+
 /// Builds a patch containing only the selected change lines.
 /// `reverse == false`: patch is applied forward onto the old side (staging).
 /// `reverse == true`: patch is applied with `-R` onto the new side (unstaging / reverting).
 pub fn build_patch(fd: &FileDiff, selected: &HashSet<LineId>, reverse: bool) -> Option<String> {
+    let (paired, sel) = pair_lines(fd, selected);
+    let (fd, selected) = (&paired, &sel);
     let mut out = String::new();
     let has = |p: &str| fd.header.iter().any(|h| h.starts_with(p));
     let partial = fd.hunks.iter().enumerate().any(|(hi, h)| h.lines.iter().enumerate().any(|(li, l)| matches!(l.kind, LK::Add | LK::Del) && !selected.contains(&(hi, li))));
@@ -427,6 +475,61 @@ mod tests {
         let sel: HashSet<LineId> = [(0, 4), (0, 5)].into_iter().collect();
         let p = build_patch(&fd, &sel, true).unwrap();
         assert!(p.contains("@@ -1,4 +1,4 @@\n a\n B\n c\n-d\n+D\n"), "{p}");
+    }
+
+    /// Applies a unified diff body to `old` (hunks in order, no fuzz), for checking patches.
+    fn apply(old: &[&str], patch: &str) -> Vec<String> {
+        let fd = parse(patch);
+        let mut out: Vec<String> = Vec::new();
+        let mut at = 0usize;
+        for h in &fd.hunks {
+            let start = (h.old_start.max(1) - 1) as usize;
+            out.extend(old[at..start].iter().map(|s| s.to_string()));
+            at = start;
+            for l in &h.lines {
+                match l.kind {
+                    LK::Ctx => {
+                        assert_eq!(old[at], l.text, "context mismatch in {patch}");
+                        out.push(l.text.clone());
+                        at += 1;
+                    }
+                    LK::Del => {
+                        assert_eq!(old[at], l.text, "deleted line mismatch in {patch}");
+                        at += 1;
+                    }
+                    LK::Add => out.push(l.text.clone()),
+                    LK::NoNl => {}
+                }
+            }
+        }
+        out.extend(old[at..].iter().map(|s| s.to_string()));
+        out
+    }
+
+    #[test]
+    fn partial_lines_of_a_block_stay_in_place() {
+        // x a b y -> x A B y, as git prints it: both deletions, then both additions
+        let d = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,4 +1,4 @@\n x\n-a\n-b\n+A\n+B\n y\n";
+        let fd = parse(d);
+        let (rows, _) = build_rows(&fd, false);
+        let row = |r: usize| -> HashSet<LineId> { [rows[r].left, rows[r].right].into_iter().flatten().collect() };
+        let (old, new) = (["x", "a", "b", "y"], ["x", "A", "B", "y"]);
+        // staging row 1 (a | A) onto the old side
+        assert_eq!(apply(&old, &build_patch(&fd, &row(1), false).unwrap()), ["x", "A", "b", "y"]);
+        // staging row 2 (b | B)
+        assert_eq!(apply(&old, &build_patch(&fd, &row(2), false).unwrap()), ["x", "a", "B", "y"]);
+        // reverting row 2 in the working tree: the reverse patch applied to the new side
+        let rev = build_patch(&fd, &row(2), true).unwrap();
+        let swapped: String = rev
+            .lines()
+            .map(|l| match l.as_bytes().first() {
+                Some(b'+') if !l.starts_with("+++") => format!("-{}", &l[1..]),
+                Some(b'-') if !l.starts_with("---") => format!("+{}", &l[1..]),
+                _ => l.to_string(),
+            })
+            .map(|l| l + "\n")
+            .collect();
+        assert_eq!(apply(&new, &swapped), ["x", "A", "b", "y"]);
     }
 
     #[test]

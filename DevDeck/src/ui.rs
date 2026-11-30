@@ -157,7 +157,9 @@ impl App {
         let hdr = self.s(22);
         let bottom = l.sidebar.bottom;
         l.changes_header = rect(sx, avail_top, sx + sw, avail_top + self.s(22));
-        let edit_h = self.edit_lines * self.s(18) + self.s(8);
+        // a long message grows the box, but never past the side bar (a tall Full Width panel
+        // leaves it short): the box is a child window and would cover the panel
+        let edit_h = (self.edit_lines * self.s(18) + self.s(8)).min((bottom - avail_top - self.s(22 + 4 + 40)).max(self.s(26)));
         l.edit = rect(sx + self.s(20), l.changes_header.bottom + self.s(4), sx + sw - self.s(12), l.changes_header.bottom + self.s(4) + edit_h);
         let has_button = self.repo.is_some();
         l.button = if has_button { rect(l.edit.left, l.edit.bottom + self.s(6), l.edit.right, l.edit.bottom + self.s(6) + self.s(28)) } else { rect(l.edit.left, l.edit.bottom, l.edit.right, l.edit.bottom) };
@@ -240,7 +242,7 @@ impl App {
         }
         self.search_place();
         unsafe {
-            let show = self.repo.is_some() && mode != PanelMode::FullScreen && side && !explorer && !search;
+            let show = self.repo.is_some() && mode != PanelMode::FullScreen && side && !explorer && !search && l.edit.bottom <= l.sidebar.bottom;
             ShowWindow(self.commit_edit, if show { SW_SHOW } else { SW_HIDE });
             let pad_x = self.s(6);
             let pad_y = self.s(4);
@@ -425,6 +427,13 @@ impl App {
     pub fn clamp_scroll(&mut self, a: Area) {
         if a == Area::Main {
             self.wrap_update();
+            // a diff or read-only file whose longest line got shorter than the view (inline
+            // mode, a wider window, word wrap) must not stay scrolled sideways with no scroll
+            // bar to come back; the editor may scroll past the longest line to show the caret
+            let editor = matches!(&self.view, MainView::File(f) if f.ed.editable);
+            if !editor {
+                self.hscroll = self.hscroll.clamp(0, self.diff_hscroll_max().max(0));
+            }
         }
         let view = rh(&self.area_rect(a));
         let max = (self.content_h(a) - view).max(0);
@@ -1019,7 +1028,8 @@ impl App {
         if self.ops.iter().any(|o| o == "Syncing" || o == "Pushing" || o == "Pulling" || o == "Publishing") {
             return ("Syncing Changes...".into(), false, 1);
         }
-        if s.branch.is_some() && s.upstream.is_none() {
+        // a branch without commits (a new repository) has nothing to publish yet
+        if s.branch.is_some() && s.upstream.is_none() && s.head.is_some() {
             return ("\u{2601} Publish Branch".into(), true, 2);
         }
         if s.upstream.is_some() && (s.ahead > 0 || s.behind > 0) {
@@ -1169,7 +1179,7 @@ impl App {
                     g.icon(&xywh(x0, y, self.s(16), rh22), I_DOC, self.fonts.icon_small, self.t.fg_dim);
                     let name = short_name(&f.path).to_string();
                     // the folder is shown by the tree itself; list view shows it after the name
-                    let dir = if tree { String::new() } else { f.path.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default() };
+                    let dir = if tree { String::new() } else { f.path.trim_end_matches('/').rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default() };
                     let nx = x0 + self.s(22);
                     let letter_w = self.s(28);
                     let acts: Vec<(char, u8)> = if hovered || selected {
@@ -1775,7 +1785,13 @@ impl App {
                                     g.text_cells(text_left, ry + self.s(1), &cells[sg.vs..to], mw, self.fonts.mono, self.t.fg, &clip);
                                 }
                             } else {
-                                g.text_clip(tx, ry + self.s(1), &expand_tabs(&line.text), self.fonts.mono, self.t.fg, &clip);
+                                // on the same one-cell-per-char grid as selection, clicks and links
+                                // (a wide CJK glyph or an emoji would otherwise shift the rest)
+                                let skip = (hs / mw).max(0) as usize;
+                                let cells = crate::editor::display_chars(t, skip + (wdt / mw).max(0) as usize + 2);
+                                if skip < cells.len() {
+                                    g.text_cells(tx + skip as i32 * mw, ry + self.s(1), &cells[skip..], mw, self.fonts.mono, self.t.fg, &clip);
+                                }
                             }
                         }
                     }
@@ -1799,8 +1815,9 @@ impl App {
             }
             self.hits.push((rect(body.left, y, body.right - self.s(12), y + rows_h), Hit::DiffRow(i)));
             if let Some(b) = row.block {
-                if Some(b) == hover_block && (i == 0 || d.rows[i - 1].block != Some(b)) {
-                    block_btns.push((b, y));
+                // on the block's first row, or on the top row when that one is scrolled away
+                if Some(b) == hover_block && (i == 0 || i == first || d.rows[i - 1].block != Some(b)) {
+                    block_btns.push((b, y.max(body.top)));
                 }
             }
         }
@@ -1897,14 +1914,18 @@ impl App {
             }
             g.text_in(&rect(body.left, y, body.left + num_w - self.s(8), y + lh), &(li + 1).to_string(), self.fonts.mono, self.t.line_no, DT_LINE | DT_RIGHT);
             if cols.is_none() {
-                let text = expand_tabs(line);
                 let clip = rect(body.left + num_w, y, body.right - self.s(12), y + lh);
                 let x0 = text_left - self.hscroll;
                 self.paint_find_line(g, li, line, y, x0, &clip, false);
                 self.paint_find_line(g, li, line, y, x0, &clip, true);
-                g.text_clip(x0, y + self.s(1), &text, self.fonts.mono, self.t.fg, &clip);
+                // one cell per char, like the find highlights and clicks
+                let skip = (self.hscroll / mw).max(0) as usize;
+                let cells = crate::editor::display_chars(line, skip + (rw(&clip) / mw).max(0) as usize + 2);
+                if skip < cells.len() {
+                    g.text_cells(x0 + skip as i32 * mw, y + self.s(1), &cells[skip..], mw, self.fonts.mono, self.t.fg, &clip);
+                }
                 if let Some(lbl) = label {
-                    g.text(x0 + text.len() as i32 * mw, y + self.s(1), lbl, self.fonts.mono, self.t.fg_dim);
+                    g.text(x0 + crate::editor::vcol(line, usize::MAX) as i32 * mw, y + self.s(1), lbl, self.fonts.mono, self.t.fg_dim);
                 }
                 continue;
             }
@@ -2117,7 +2138,7 @@ impl App {
             if s.upstream.is_some() {
                 let spin = if self.ops.iter().any(|o| o == "Syncing" || o == "Pushing" || o == "Pulling" || o == "Fetching") { ["\u{25D0}", "\u{25D3}", "\u{25D1}", "\u{25D2}"][(self.spin % 4) as usize] } else { "\u{21BB}" };
                 left.push((format!("{spin} {}\u{2193} {}\u{2191}", s.behind, s.ahead), Some(Hit::StatusSync)));
-            } else if s.branch.is_some() {
+            } else if s.branch.is_some() && s.head.is_some() {
                 left.push(("\u{2601} Publish".into(), Some(Hit::Cmd(Cmd::Publish))));
             }
             if let Some((what, _)) = crate::app::op_in_progress(s) {
@@ -2284,6 +2305,7 @@ impl App {
             ToastAct::Open(url) => win::shell_open(&url),
             ToastAct::Run(shell) => {
                 self.toasts.remove(i);
+                self.hover_stale = true;
                 self.new_terminal(Some(shell));
             }
         }
@@ -3052,7 +3074,7 @@ impl App {
         };
         if let Some(t) = term {
             if let Some(i) = t {
-                self.term_scroll_at(i, (delta as f32 / 120.0 * 3.0) as i32);
+                self.term_wheel(i, delta);
             }
             return;
         }
@@ -3081,7 +3103,7 @@ impl App {
 
     fn select_file_row(&mut self, i: usize, ctrl: bool, shift: bool) {
         let Some(CRow::File(fi)) = self.crows.get(i).copied() else { return };
-        let f = self.file(fi).cloned().unwrap();
+        let Some(f) = self.file(fi).cloned() else { return };
         let key = (group_id(f.group), f.path.clone());
         if ctrl {
             if !self.sel.remove(&key) {
@@ -3093,8 +3115,7 @@ impl App {
             let (lo, hi) = (a.min(i), a.max(i));
             self.sel.clear();
             for r in lo..=hi {
-                if let Some(CRow::File(x)) = self.crows.get(r) {
-                    let ff = self.file(*x).unwrap();
+                if let Some(ff) = self.crows.get(r).and_then(|c| if let CRow::File(x) = c { self.file(*x) } else { None }) {
                     self.sel.insert((group_id(ff.group), ff.path.clone()));
                 }
             }
@@ -3129,8 +3150,7 @@ impl App {
     }
 
     fn open_row(&mut self, i: usize) {
-        if let Some(CRow::File(fi)) = self.crows.get(i).copied() {
-            let f = self.file(fi).cloned().unwrap();
+        if let Some(f) = self.crows.get(i).copied().and_then(|c| if let CRow::File(fi) = c { self.file(fi).cloned() } else { None }) {
             self.open_change(f, false);
         }
     }
@@ -3161,7 +3181,7 @@ impl App {
             4 => {
                 if let Some(r) = self.root() {
                     for f in files {
-                        win::shell_open(&r.join(&f.path).display().to_string());
+                        win::shell_open(&r.join(&f.path).display().to_string().replace('/', "\\"));
                     }
                 }
             }
@@ -3404,10 +3424,12 @@ impl App {
             Hit::ToastClose(i) => {
                 if i < self.toasts.len() {
                     self.toasts.remove(i);
+                    self.hover_stale = true;
                 }
             }
             Hit::ToastOutput => {
                 self.toasts.clear();
+                self.hover_stale = true;
                 if !self.st.output_visible {
                     self.exec(Cmd::ToggleOutput);
                 }
@@ -3679,6 +3701,11 @@ impl App {
 
     pub fn on_rbutton_up(&mut self, x: i32, y: i32) {
         self.hide_tip();
+        // behind a dialog or picker nothing has a menu: one of its actions could open another
+        // dialog in place of this one, whose answer would then be lost
+        if self.overlay.is_some() {
+            return;
+        }
         self.wrap_update();
         let hit = self.hit_test(x, y);
         if hit == Hit::TermBody || hit == Hit::EditorTerm {
@@ -3765,8 +3792,7 @@ impl App {
         }
         let items: Vec<MenuItem> = match hit {
             Hit::FileRow(i) | Hit::FileAct(i, _) => {
-                if let Some(CRow::File(fi)) = self.crows.get(i).copied() {
-                    let f = self.file(fi).cloned().unwrap();
+                if let Some(f) = self.crows.get(i).copied().and_then(|c| if let CRow::File(fi) = c { self.file(fi).cloned() } else { None }) {
                     let key = (group_id(f.group), f.path.clone());
                     if !self.sel.contains(&key) {
                         self.select_file_row(i, false, false);
@@ -3776,10 +3802,11 @@ impl App {
                 if files.is_empty() {
                     return;
                 }
-                let root = self.root().unwrap();
+                let Some(root) = self.root() else { return };
                 let first = files[0].clone();
                 let group = first.group;
-                let abs = root.join(&first.path).display().to_string();
+                // a Windows path (git's paths use '/'), for File Explorer and the clipboard
+                let abs = root.join(&first.path).display().to_string().replace('/', "\\");
                 let rel = first.path.clone();
                 let (f0, f1, f2, f3, f4, f5) = (files.clone(), files.clone(), files.clone(), files.clone(), files.clone(), files.clone());
                 let mut v = vec![
@@ -3886,7 +3913,8 @@ impl App {
                     v.push(m.it(&format!("Delete Tag {}", d.name), move |a| a.git_op("Delete Tag", vec!["tag".into(), "-d".into(), n])));
                 }
                 for d in c.refs.iter().filter(|d| d.kind == RefKind::Head && Some(&d.name) != branch.as_ref()) {
-                    let (n1, n2) = (d.name.clone(), d.name.clone());
+                    let n1 = crate::branches::ref_arg(self.repo.as_ref().map(|r| r.refs.as_slice()).unwrap_or(&[]), RefKind::Head, &d.name);
+                    let n2 = d.name.clone();
                     v.push(m.it(&format!("Merge {} into Current Branch", d.name), move |a| a.git_op("Merge", vec!["merge".into(), n1])));
                     v.push(m.it(&format!("Delete Branch {}", d.name), move |a| a.delete_branch(Some(n2))));
                 }
@@ -3940,7 +3968,7 @@ impl App {
 
     pub fn checkout_side(&mut self, files: Vec<git::FileChange>, side: &'static str) {
         let files: Vec<(String, String)> = files.iter().map(|f| (f.path.clone(), f.xy.clone())).collect();
-        self.op("Resolve", move |root| crate::app::resolve_side(root, &files, side), None, None);
+        self.op("Resolve", move |root| crate::app::accept_all(root, &files, side), None, None);
     }
 
     /// How far the diff scrolls sideways: until its longest line is in view, roughly (the
@@ -4087,6 +4115,13 @@ impl App {
             (0xC0, true, true) => Some(Cmd::ToggleEditorTerminal),           // Ctrl+Shift+`
             (0x76, false, false) => Some(Cmd::NextChange),                   // F7
             (0x76, false, true) => Some(Cmd::PrevChange),
+            // Ctrl+Alt+Enter is Replace All (in the find widget and the Search view), never Commit
+            (0x0D, true, _) if alt => {
+                if self.focus == Focus::Search {
+                    self.search_replace(None);
+                }
+                return self.focus == Focus::Search;
+            }
             (0x0D, true, _) => Some(if shift { Cmd::CommitAll } else { Cmd::Commit }),
             _ => None,
         };
@@ -4269,7 +4304,15 @@ impl App {
                 let open_dir = matches!(self.crows.get(cur), Some(CRow::Dir(d)) if self.cdirs.get(*d).map(|dr| !self.collapsed_dirs.contains(&(group_id(dr.group), dr.path.clone()))).unwrap_or(false));
                 if open_dir {
                     self.toggle_dir(cur, Some(false));
-                } else if !matches!(self.crows.get(cur), Some(CRow::Group(_))) {
+                } else if let Some(CRow::Group(g)) = self.crows.get(cur).copied() {
+                    // an open group collapses
+                    let id = group_id(g) as usize;
+                    if !self.collapsed[id] {
+                        self.collapsed[id] = true;
+                        self.rebuild_changes();
+                        self.clamp_scroll(Area::Changes);
+                    }
+                } else {
                     let depth = self.crow_depth.get(cur).copied().unwrap_or(0);
                     let parent = (0..cur).rev().find(|&r| match self.crows[r] {
                         CRow::Group(_) => true,
@@ -4282,8 +4325,17 @@ impl App {
                     }
                 }
             }
-            // Right: expand a collapsed folder
-            (0x27, false) => self.toggle_dir(cur, Some(true)),
+            // Right: expand a collapsed folder or group
+            (0x27, false) => match self.crows.get(cur).copied() {
+                Some(CRow::Group(g)) => {
+                    let id = group_id(g) as usize;
+                    if self.collapsed[id] {
+                        self.collapsed[id] = false;
+                        self.rebuild_changes();
+                    }
+                }
+                _ => self.toggle_dir(cur, Some(true)),
+            },
             (0x41, true) => {
                 // Ctrl+A select all files
                 if let Some(s) = self.status() {
@@ -4417,9 +4469,13 @@ impl App {
             0x28 => if self.graph_sel.is_none() { 0 } else { (cur + 1).min(n - 1) },
             0x24 => 0,
             0x23 => n - 1,
-            0x0D => {
+            0x21 => cur.saturating_sub(10),
+            0x22 => (cur + 10).min(n - 1),
+            // Enter opens the commit in a kept tab, Space in the preview tab (like a click)
+            0x0D | 0x20 => {
                 if let Some(c) = self.commits.get(cur).cloned() {
-                    self.open_commit(c, None, true);
+                    self.graph_sel = Some(cur);
+                    self.open_commit(c, None, vk == 0x0D);
                 }
                 return;
             }

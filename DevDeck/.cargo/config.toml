@@ -1,0 +1,4 @@
+# Link the C runtime statically so devdeck.exe does not depend on VCRUNTIME140.dll or the
+# Visual C++ Redistributable and runs on a clean Windows install.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

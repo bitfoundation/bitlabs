@@ -102,6 +102,9 @@ pub struct EditState {
     pub uid: Uid,
     /// Changes with every edit, undo and redo.
     pub version: u64,
+    /// The find widget's Find in Selection range in this text: every edit, undo and redo moves
+    /// it along, so it keeps covering the same text however the text changes.
+    pub find_scope: Option<(Pos, Pos)>,
 }
 
 impl EditState {
@@ -190,6 +193,21 @@ fn detect_indent(lines: &[String]) -> String {
     }
 }
 
+/// The indentation `indent` becomes with Tab (`outdent`: Shift+Tab) on selected lines, like VS
+/// Code's tab stops: the text moves to the next (previous) multiple of the indentation width,
+/// and the indentation is rebuilt in the file's unit (tabs, or `spaces` spaces), whatever mix of
+/// tabs and spaces it had.
+fn shift_indent(indent: &str, outdent: bool, tabs: bool, spaces: usize) -> String {
+    let width = if tabs { TAB } else { spaces.max(1) };
+    let v = vcol(indent, char_len(indent));
+    let stop = if outdent { v.saturating_sub(1) / width * width } else { (v / width + 1) * width };
+    if tabs {
+        "\t".repeat(stop / TAB)
+    } else {
+        " ".repeat(stop)
+    }
+}
+
 pub fn class(ch: char) -> u8 {
     if ch.is_alphanumeric() || ch == '_' {
         2
@@ -206,6 +224,29 @@ pub fn end_of(start: Pos, text: &str) -> Pos {
         None => (start.0, start.1 + char_len(text)),
         Some((_, last)) => (start.0 + text.matches('\n').count(), char_len(last)),
     }
+}
+
+/// Where a range from `s` to `e` goes when the text from `a` to `b` is replaced by text ending
+/// at `new_end`: like VS Code's decorations that grow when typing at their edges, text inserted
+/// at either end joins the range, and an end inside the replaced text goes to its start (`s`) or
+/// past the new text (`e`).
+pub fn shift_range((s, e): (Pos, Pos), a: Pos, b: Pos, new_end: Pos) -> (Pos, Pos) {
+    let after = |p: Pos| {
+        if p.0 == b.0 {
+            (new_end.0, p.1 - b.1 + new_end.1)
+        } else {
+            (p.0 + new_end.0 - b.0, p.1)
+        }
+    };
+    let s = if s <= a {
+        s
+    } else if s < b {
+        a
+    } else {
+        after(s)
+    };
+    let e = if e < a { e } else { after(e.max(b)) };
+    (s, e)
 }
 
 /// Number of chars between `a` and `b` (ordered), a line break counting as one.
@@ -274,6 +315,11 @@ pub fn decode(bytes: &[u8]) -> Option<(String, Enc, bool)> {
         let ok = body.len() % 2 == 0 && char::decode_utf16(units.iter().copied()).all(|r| r.is_ok());
         (String::from_utf16_lossy(&units), ok)
     };
+    // UTF-32 (its BOM starts like UTF-16 LE's) is not decoded: shown as binary, so it is never
+    // edited and saved as UTF-16
+    if bytes.starts_with(&[0xFF, 0xFE, 0, 0]) || bytes.starts_with(&[0, 0, 0xFE, 0xFF]) {
+        return None;
+    }
     if bytes.starts_with(&[0xFF, 0xFE]) {
         let (s, ok) = utf16(false);
         return Some((s, Enc::Utf16Le, ok));
@@ -297,7 +343,12 @@ pub fn decode(bytes: &[u8]) -> Option<(String, Enc, bool)> {
 
 /// The bytes written when saving `lines`.
 pub fn encode(lines: &[String], enc: Enc, crlf: bool) -> Vec<u8> {
-    let text = lines.join(if crlf { "\r\n" } else { "\n" });
+    encode_text(&lines.join(if crlf { "\r\n" } else { "\n" }), enc)
+}
+
+/// The bytes of `text` (line breaks included) in encoding `enc`.
+pub fn encode_text(text: &str, enc: Enc) -> Vec<u8> {
+    let text = text.to_string();
     match enc {
         Enc::Utf8 => text.into_bytes(),
         Enc::Utf8Bom => {
@@ -338,6 +389,18 @@ impl FileView {
         self.sel().map(|(a, b)| text_range(&self.lines, a, b))
     }
 
+    /// Every change of the text (edits, undo and redo) goes through here: it replaces the text
+    /// between `a` and `b` (ordered) with `text`, moves the find scope along and returns the end
+    /// of the inserted text.
+    fn replace_text(&mut self, a: Pos, b: Pos, text: &str) -> Pos {
+        let end = replace(&mut self.lines, a, b, text);
+        self.ed.version += 1;
+        if let Some(sc) = self.ed.find_scope.as_mut() {
+            *sc = shift_range(*sc, a, b, end);
+        }
+        end
+    }
+
     fn apply(&mut self, a: Pos, b: Pos, text: &str, kind: EditKind) {
         let (a, b) = (self.clamp(a.min(b)), self.clamp(a.max(b)));
         let old = text_range(&self.lines, a, b);
@@ -345,9 +408,8 @@ impl FileView {
             return;
         }
         let before = (self.ed.cur, self.ed.anchor);
-        let end = replace(&mut self.lines, a, b, text);
+        let end = self.replace_text(a, b, text);
         let ed = &mut self.ed;
-        ed.version += 1;
         if ed.saved_at.is_some_and(|s| s > ed.undo.len()) {
             ed.saved_at = None;
         }
@@ -388,8 +450,7 @@ impl FileView {
     pub fn undo(&mut self) -> bool {
         let Some(e) = self.ed.undo.pop() else { return false };
         let end = end_of(e.at, &e.new);
-        replace(&mut self.lines, e.at, end, &e.old);
-        self.ed.version += 1;
+        self.replace_text(e.at, end, &e.old);
         self.ed.cur = e.before.0;
         self.ed.anchor = e.before.1;
         self.ed.cur = self.clamp(self.ed.cur);
@@ -403,8 +464,7 @@ impl FileView {
     pub fn redo(&mut self) -> bool {
         let Some(e) = self.ed.redo.pop() else { return false };
         let end = end_of(e.at, &e.old);
-        let to = replace(&mut self.lines, e.at, end, &e.new);
-        self.ed.version += 1;
+        let to = self.replace_text(e.at, end, &e.new);
         self.ed.cur = to;
         self.ed.anchor = to;
         self.ed.undo.push(e);
@@ -519,6 +579,19 @@ impl FileView {
         (line, crate::wrap::col_in_seg(&self.lines[line], &segs, k, want * 2))
     }
 
+    /// Up / Down / Page Up / Page Down without Shift on a selection: like VS Code, the caret
+    /// moves from the selection's start (`up`) or end, not from where the caret is.
+    pub fn collapse_for_vmove(&mut self, up: bool) {
+        let Some((a, b)) = self.sel() else { return };
+        let p = if up { a } else { b };
+        // the column kept while moving up / down belongs to the caret
+        if p != self.ed.cur {
+            self.ed.want_vcol = None;
+        }
+        self.ed.cur = p;
+        self.ed.anchor = p;
+    }
+
     /// Selects the word (or run of spaces / punctuation) at `p`.
     pub fn select_word(&mut self, p: Pos) {
         let p = self.clamp(p);
@@ -554,6 +627,7 @@ impl FileView {
         self.ed.anchor = (0, 0);
         self.ed.cur = (last, char_len(&self.lines[last]));
         self.ed.seal = true;
+        self.ed.want_vcol = None;
     }
 
     /// Backspace (`word`: Ctrl+Backspace).
@@ -564,7 +638,15 @@ impl FileView {
         }
         let cur = self.ed.cur;
         let from = if word {
-            self.word_left(cur)
+            // like VS Code, two or more spaces / tabs before the caret go alone (not with the
+            // word before them)
+            let line = &self.lines[cur.0];
+            let ws = line[..bidx(line, cur.1)].chars().rev().take_while(|c| *c == ' ' || *c == '\t').count();
+            if ws >= 2 {
+                (cur.0, cur.1 - ws)
+            } else {
+                self.word_left(cur)
+            }
         } else if cur.1 > 0 {
             (cur.0, cur.1 - 1)
         } else if cur.0 > 0 {
@@ -583,7 +665,14 @@ impl FileView {
         }
         let cur = self.ed.cur;
         let to = if word {
-            self.word_right(cur)
+            // like VS Code, spaces / tabs after the caret go alone (not with the word after them)
+            let line = &self.lines[cur.0];
+            let ws = line[bidx(line, cur.1)..].chars().take_while(|c| *c == ' ' || *c == '\t').count();
+            if ws > 0 {
+                (cur.0, cur.1 + ws)
+            } else {
+                self.word_right(cur)
+            }
         } else if cur.1 < char_len(&self.lines[cur.0]) {
             (cur.0, cur.1 + 1)
         } else if cur.0 + 1 < self.lines.len() {
@@ -631,7 +720,9 @@ impl FileView {
             } else {
                 // spaces up to the next indentation stop
                 let n = self.ed.indent.len();
-                let v = vcol(&self.lines[self.ed.cur.0], self.ed.cur.1);
+                // from where the text goes: the start of a (part of a line) selection
+                let at = sel.map(|s| s.0).unwrap_or(self.ed.cur);
+                let v = vcol(&self.lines[at.0], at.1);
                 " ".repeat(n - v % n)
             };
             self.insert(&unit, EditKind::Other);
@@ -640,39 +731,44 @@ impl FileView {
         let (a, b) = sel.unwrap_or((self.ed.cur, self.ed.cur));
         // a selection ending at column 0 doesn't include that line
         let last = if b.0 > a.0 && b.1 == 0 { b.0 - 1 } else { b.0 };
-        let unit = self.ed.indent.clone();
-        let width = if unit == "\t" { TAB } else { unit.len() };
+        // like VS Code, empty lines are indented only when the selection covers one line
+        let empty_too = a.0 == last;
+        let tabs = self.ed.indent == "\t";
+        // (old, new) indentation length of each line, in chars (indentation is ASCII)
+        let mut lens: Vec<(usize, usize)> = Vec::with_capacity(last - a.0 + 1);
         let mut out: Vec<String> = Vec::with_capacity(last - a.0 + 1);
-        let mut shift: Vec<isize> = Vec::with_capacity(last - a.0 + 1);
         for l in &self.lines[a.0..=last] {
-            if outdent {
-                let n = if l.starts_with('\t') { 1 } else { l.chars().take(width).take_while(|c| *c == ' ').count() };
-                out.push(l[n..].to_string());
-                shift.push(-(n as isize));
-            } else if l.is_empty() {
-                out.push(String::new());
-                shift.push(0);
-            } else {
-                out.push(format!("{unit}{l}"));
-                shift.push(char_len(&unit) as isize);
-            }
+            let n = l.len() - l.trim_start_matches([' ', '\t']).len();
+            let skip = if outdent { n == 0 } else { l.is_empty() && !empty_too };
+            let new = if skip { l[..n].to_string() } else { shift_indent(&l[..n], outdent, tabs, self.ed.indent.len()) };
+            lens.push((n, new.len()));
+            out.push(format!("{new}{}", &l[n..]));
         }
-        if shift.iter().all(|s| *s == 0) {
+        if out.iter().zip(&self.lines[a.0..=last]).all(|(o, l)| o == l) {
             return;
         }
         let end_col = char_len(&self.lines[last]);
         let text = out.join("\n");
         let (cur, anchor) = (self.ed.cur, self.ed.anchor);
         self.apply((a.0, 0), (last, end_col), &text, EditKind::Other);
-        // keep the selection on the same text
+        // keep the selection on the same text: a column after the old indentation moves with the
+        // text, one inside it stays put (as far as the new indentation goes)
         let adj = |p: Pos| -> Pos {
-            if p.0 < a.0 || p.0 > last || p.1 == 0 {
+            if p.0 < a.0 || p.0 > last {
                 return p;
             }
-            (p.0, (p.1 as isize + shift[p.0 - a.0]).max(0) as usize)
+            let (o, n) = lens[p.0 - a.0];
+            (p.0, if p.1 >= o { p.1 - o + n } else { p.1.min(n) })
         };
-        self.ed.cur = self.clamp(adj(cur));
-        self.ed.anchor = self.clamp(adj(anchor));
+        let (mut c, mut an) = (adj(cur), adj(anchor));
+        // like VS Code, the start of a selection that starts in the indentation doesn't move right:
+        // the indentation added after it joins the selection
+        if sel.is_some() && a.1 <= lens[0].0 {
+            let start = if cur <= anchor { &mut c } else { &mut an };
+            start.1 = start.1.min(a.1);
+        }
+        self.ed.cur = self.clamp(c);
+        self.ed.anchor = self.clamp(an);
     }
 
     /// Text the clipboard gets for Copy / Cut: the selection, or the whole line.
@@ -726,7 +822,7 @@ fn set_line_clip(whole_line: bool) {
 }
 
 /// The file was changed on disk since the view loaded it (a deleted file is just saved again).
-fn changed_on_disk(root: &Path, f: &FileView) -> bool {
+pub(crate) fn changed_on_disk(root: &Path, f: &FileView) -> bool {
     let disk = crate::explorer::mtime(root, &f.path);
     disk.is_some() && f.mtime.is_some() && disk != f.mtime
 }
@@ -913,6 +1009,7 @@ impl App {
     pub fn editor_key(&mut self, vk: u16, ctrl: bool, shift: bool) -> bool {
         let page = (rh(&self.l.main_body) / self.line_h()).max(2) as usize - 1;
         let cols = self.wrap_cols().filter(|_| self.wrap_map().is_some());
+        let hwnd = self.hwnd;
         let Some(f) = self.fv() else { return false };
         let cur = f.ed.cur;
         let last = f.lines.len() - 1;
@@ -944,20 +1041,32 @@ impl App {
                 f.ed.want_vcol = None;
             }
             (0x26, false) => {
+                if !shift {
+                    f.collapse_for_vmove(true);
+                }
                 let p = f.vmove(cols, -1);
                 f.move_to(p, shift);
             }
             (0x28, false) => {
+                if !shift {
+                    f.collapse_for_vmove(false);
+                }
                 let p = f.vmove(cols, 1);
                 f.move_to(p, shift);
             }
             // Page Up / Down scroll the view by a page along with the caret
             (0x21, false) => {
+                if !shift {
+                    f.collapse_for_vmove(true);
+                }
                 let p = f.vmove(cols, -(page as isize));
                 f.move_to(p, shift);
                 page_scroll = -1;
             }
             (0x22, false) => {
+                if !shift {
+                    f.collapse_for_vmove(false);
+                }
                 let p = f.vmove(cols, page as isize);
                 f.move_to(p, shift);
                 page_scroll = 1;
@@ -1021,15 +1130,19 @@ impl App {
             (0x59, true) | (0x5A, true) => edited = f.redo(),
             (0x43, true) | (0x2D, true) if !shift => {
                 let (t, whole) = (f.copy_text(), f.sel().is_none());
-                win::set_clipboard(self.hwnd, &t);
-                set_line_clip(whole);
+                if win::try_set_clipboard(hwnd, &t) {
+                    set_line_clip(whole);
+                }
                 return true;
             }
             (0x58, true) | (0x2E, false) if vk == 0x58 || shift => {
+                // the text is only taken away once it is on the clipboard
                 let (t, whole) = (f.copy_text(), f.sel().is_none());
-                f.cut();
-                win::set_clipboard(self.hwnd, &t);
+                if !win::try_set_clipboard(hwnd, &t) {
+                    return true;
+                }
                 set_line_clip(whole);
+                f.cut();
                 edited = true;
             }
             (0x56, true) if !shift => return self.editor_paste(),
@@ -1207,10 +1320,30 @@ impl App {
 
     /// Discards the active file's changes and reloads it from disk.
     pub fn revert_file(&mut self) {
+        let Some(root) = self.folder() else { return };
         let Some(f) = self.fv() else { return };
-        f.mark_clean();
-        f.mtime = None;
-        self.reload_text_view_if_changed();
+        if f.change.is_some() {
+            return;
+        }
+        // read now, not on a thread: typing before a background reload arrived would drop it
+        // and leave the edits looking saved
+        let mut view = crate::explorer::load_text(&root, &f.path);
+        if let MainView::File(new) = &mut view {
+            if new.ed.editable && !new.lines.is_empty() {
+                // the caret stays where it was
+                let clamp = |p: Pos| {
+                    let l = p.0.min(new.lines.len() - 1);
+                    (l, p.1.min(char_len(&new.lines[l])))
+                };
+                new.ed.cur = clamp(f.ed.cur);
+                new.ed.anchor = clamp(f.ed.anchor);
+            }
+        }
+        // a load of this tab still running is older than this
+        self.view_gen += 1;
+        self.mark_tab_gen(self.view_gen);
+        self.view = view;
+        self.reveal_caret();
         self.invalidate();
     }
 
@@ -1459,6 +1592,119 @@ pub(crate) mod tests {
         f.move_to((2, 1), false);
         f.indent(false);
         assert_eq!(f.lines[2], "c ");
+    }
+
+    #[test]
+    fn indent_and_outdent_to_tab_stops() {
+        let mut f = view("      x\ny");
+        f.ed.indent = "    ".into();
+        f.move_to((0, 0), false);
+        f.move_to((1, 1), true);
+        f.indent(true);
+        // to the previous stop; a line without indentation stays
+        assert_eq!(text(&f), "    x\ny");
+        f.undo();
+        f.indent(false);
+        assert_eq!(text(&f), "        x\n    y");
+        // the selection keeps its text
+        assert_eq!((f.ed.anchor, f.ed.cur), ((0, 0), (1, 5)));
+        // a mixed indentation goes to the previous stop in the file's unit
+        let mut f = view("  \tx");
+        f.ed.indent = "    ".into();
+        f.move_to((0, 4), false);
+        f.indent(true);
+        assert_eq!(text(&f), "x");
+        assert_eq!(f.ed.cur, (0, 1));
+        let mut f = view("    x\n\ty");
+        f.ed.indent = "\t".into();
+        f.select_all();
+        f.indent(false);
+        assert_eq!(text(&f), "\t\tx\n\t\ty");
+        f.indent(true);
+        f.indent(true);
+        assert_eq!(text(&f), "x\ny");
+        // empty lines are indented only when the selection covers one line
+        let mut f = view("a\n\nb");
+        f.ed.indent = "    ".into();
+        f.select_all();
+        f.indent(false);
+        assert_eq!(text(&f), "    a\n\n    b");
+        let mut f = view("a\n\nb");
+        f.ed.indent = "    ".into();
+        f.move_to((1, 0), false);
+        f.move_to((2, 0), true);
+        f.indent(false);
+        assert_eq!(text(&f), "a\n    \nb");
+    }
+
+    #[test]
+    fn word_delete_whitespace_runs() {
+        // two or more spaces before the caret go alone, a single one with the word
+        let mut f = view("foo   ");
+        f.move_to((0, 6), false);
+        f.backspace(true);
+        assert_eq!(text(&f), "foo");
+        let mut f = view("foo \tbar");
+        f.move_to((0, 5), false);
+        f.backspace(true);
+        assert_eq!(text(&f), "foobar");
+        let mut f = view("foo bar ");
+        f.move_to((0, 8), false);
+        f.backspace(true);
+        assert_eq!(text(&f), "foo ");
+        // spaces after the caret go alone
+        let mut f = view("foo   bar");
+        f.move_to((0, 3), false);
+        f.delete(true);
+        assert_eq!(text(&f), "foobar");
+        let mut f = view("foo bar");
+        f.move_to((0, 3), false);
+        f.delete(true);
+        assert_eq!(text(&f), "foobar");
+        f.delete(true);
+        assert_eq!(text(&f), "foo");
+    }
+
+    #[test]
+    fn up_down_start_from_the_selection_ends() {
+        let mut f = view("abc\ndef\nghi");
+        f.move_to((0, 1), false);
+        f.move_to((1, 2), true);
+        f.collapse_for_vmove(false);
+        assert_eq!(f.vmove(None, 1), (2, 2));
+        // a selection made backwards: Up still starts from its start
+        f.move_to((2, 1), false);
+        f.move_to((1, 2), true);
+        f.collapse_for_vmove(true);
+        assert_eq!(f.sel(), None);
+        assert_eq!(f.vmove(None, -1), (0, 2));
+    }
+
+    #[test]
+    fn find_scope_follows_edits() {
+        let mut f = view("a\nbcd\ne");
+        f.ed.find_scope = Some(((1, 1), (1, 3)));
+        // a line inserted above moves it down, undo / redo move it back and forth
+        f.move_to((0, 0), false);
+        f.type_text("\n");
+        assert_eq!(f.ed.find_scope, Some(((2, 1), (2, 3))));
+        f.undo();
+        assert_eq!(f.ed.find_scope, Some(((1, 1), (1, 3))));
+        f.redo();
+        assert_eq!(f.ed.find_scope, Some(((2, 1), (2, 3))));
+        // typing inside or at its end grows it, before it moves it
+        f.move_to((2, 3), false);
+        f.type_text("x");
+        assert_eq!(f.ed.find_scope, Some(((2, 1), (2, 4))));
+        f.move_to((2, 0), false);
+        f.type_text("y");
+        assert_eq!(f.ed.find_scope, Some(((2, 2), (2, 5))));
+        // deleting text across its start keeps the rest
+        f.move_to((2, 0), false);
+        f.move_to((2, 3), true);
+        f.backspace(false);
+        assert_eq!(f.ed.find_scope, Some(((2, 0), (2, 2))));
+        assert_eq!(shift_range(((0, 2), (1, 1)), (0, 0), (1, 0), (0, 0)), ((0, 0), (0, 1)));
     }
 
     #[test]

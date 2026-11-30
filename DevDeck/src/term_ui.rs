@@ -29,6 +29,8 @@ pub struct TermSession {
     pub editor: bool,
     /// History scroll offset in lines (0 = following the output).
     pub scroll: usize,
+    /// Wheel movement not yet scrolled (in 1/120 lines): precision touchpads send small deltas.
+    pub wheel_acc: i32,
     pub sel: TermSel,
     /// Working directory it was started in when not the open folder ("Open in Integrated
     /// Terminal"); a restart after the shell exits starts there again.
@@ -175,13 +177,13 @@ impl App {
         let id = self.term_next_id;
         self.term_next_id += 1;
         match Pty::spawn(&shell.cmd, &cwd, cols as u16, rows as u16, self.hwnd, WM_TERM, self.term_pending.clone()) {
-            Ok((pty, rx)) => TermSession { id, pty: Some(pty), rx, screen: Screen::new(cols, rows), shell, exited: None, custom_name: None, editor, scroll: 0, sel: None, cwd: dir },
+            Ok((pty, rx)) => TermSession { id, pty: Some(pty), rx, screen: Screen::new(cols, rows), shell, exited: None, custom_name: None, editor, scroll: 0, wheel_acc: 0, sel: None, cwd: dir },
             Err(e) => {
                 let mut screen = Screen::new(cols, rows);
                 screen.feed(format!("\x1b[31m{e}\x1b[0m\r\n").as_bytes());
                 let (_, rx) = std::sync::mpsc::channel();
                 self.error(e.clone());
-                TermSession { id, pty: None, rx, screen, shell, exited: Some(e), custom_name: None, editor, scroll: 0, sel: None, cwd: dir }
+                TermSession { id, pty: None, rx, screen, shell, exited: Some(e), custom_name: None, editor, scroll: 0, wheel_acc: 0, sel: None, cwd: dir }
             }
         }
     }
@@ -306,7 +308,7 @@ impl App {
             let key = term_key(t.id);
             // the session is a panel terminal now, so closing the tab keeps it running
             if let Some(ti) = self.tabs.iter().position(|t| t.key == key) {
-                self.close_tab(ti);
+                self.close_tab_now(ti);
             }
         }
         self.term_active = i;
@@ -423,7 +425,7 @@ impl App {
         if t.editor {
             let key = term_key(t.id);
             if let Some(ti) = self.tabs.iter().position(|t| t.key == key) {
-                self.close_tab(ti); // removes the session too
+                self.close_tab_now(ti); // removes the session too (an explicit kill: not asked)
                 return;
             }
         }
@@ -559,8 +561,10 @@ impl App {
         for t in &mut self.terms {
             let Some((cols, rows)) = (if t.editor { editor } else { panel }) else { continue };
             if t.screen.cols != cols || t.screen.rows != rows {
+                // a shrink pushes top lines into a history that may be full
+                let mark = t.screen.history_mark();
                 t.screen.resize(cols, rows);
-                t.scroll = t.scroll.min(t.screen.scrollback.len());
+                t.screen.follow_history(mark, &mut t.scroll, &mut t.sel);
                 if let Some(p) = &t.pty {
                     p.resize(cols as u16, rows as u16);
                 }
@@ -578,7 +582,7 @@ impl App {
         let shown = [self.panel_term().filter(|_| self.terminal_visible()), self.editor_term()];
         let mut more = false;
         for (i, t) in self.terms.iter_mut().enumerate() {
-            let (before, trimmed) = (t.screen.scrolled_total, t.screen.trimmed);
+            let mark = t.screen.history_mark();
             let mut exited = false;
             // a budget per message: a flood of output (cat of a big log) lets the window paint
             // and take input in between
@@ -625,16 +629,8 @@ impl App {
                 t.exited = Some(msg);
                 any = true;
             }
-            // keep the viewport stable when scrolled up into history
-            if t.scroll > 0 {
-                let added = (t.screen.scrolled_total - before) as usize;
-                t.scroll = (t.scroll + added).min(t.screen.scrollback.len());
-            }
-            // lines dropped from a full history shift the absolute indexes the selection uses
-            let d = (t.screen.trimmed - trimmed) as usize;
-            if d > 0 {
-                t.sel = t.sel.and_then(|(a, b)| (a.0 >= d && b.0 >= d).then(|| ((a.0 - d, a.1), (b.0 - d, b.1))));
-            }
+            // keep the viewport and the selection on the same text
+            t.screen.follow_history(mark, &mut t.scroll, &mut t.sel);
         }
         if more && !self.term_pending.swap(true, Ordering::SeqCst) {
             unsafe {
@@ -678,13 +674,8 @@ impl App {
         if s == e {
             return None;
         }
-        let mut out = Vec::new();
-        for line in s.0..=e.0 {
-            let from = if line == s.0 { s.1 } else { 0 };
-            let to = if line == e.0 { e.1 } else { t.screen.cols };
-            out.push(t.screen.line_text(line, from, to).trim_end().to_string());
-        }
-        Some(out.join("\r\n"))
+        // lines the terminal wrapped copy as one
+        Some(t.screen.text(s, e))
     }
 
     pub fn term_copy(&mut self) -> bool {
@@ -807,6 +798,16 @@ impl App {
     /// Scrolls the terminal that gets input.
     pub fn term_scroll_by(&mut self, lines: i32) {
         if let Some(i) = self.term_target() {
+            self.term_scroll_at(i, lines);
+        }
+    }
+
+    /// Mouse wheel over terminal `i`: 3 lines a notch, and the part of a line that small
+    /// (touchpad) deltas add up to is kept for the next one.
+    pub fn term_wheel(&mut self, i: usize, delta: i32) {
+        let Some(t) = self.terms.get_mut(i) else { return };
+        let lines = term::wheel_lines(&mut t.wheel_acc, delta);
+        if lines != 0 {
             self.term_scroll_at(i, lines);
         }
     }
@@ -939,11 +940,21 @@ impl App {
                 let start = c;
                 while c < sc.cols {
                     let cc = line.get(c).copied().unwrap_or_default();
-                    if cc.fg != cell.fg || cc.bg != cell.bg || cc.flags != cell.flags || in_sel(c) != selected {
+                    if cc.fg != cell.fg || cc.bg != cell.bg || cc.flags != cell.flags || in_sel(c) != selected || (c > start && cc.mark != 0) {
                         break;
                     }
                     run.push(cc.ch);
                     c += 1;
+                    // a char with combining marks is drawn on its own, followed by them, so text
+                    // shaping places them on it; they draw in its cells
+                    if cc.mark != 0 {
+                        if line.get(c).is_some_and(|n| n.ch == '\0') {
+                            run.push('\0');
+                            c += 1;
+                        }
+                        run.extend(sc.mark(&cc).chars());
+                        break;
+                    }
                 }
                 let (mut fg, mut bg) = (self.term_color(cell.fg, true, cell.flags, bg_default), self.term_color(cell.bg, false, cell.flags, bg_default));
                 if cell.flags & INVERSE != 0 {
@@ -956,7 +967,7 @@ impl App {
                     bg = sel_bg;
                 }
                 let x = r.left + start as i32 * cw;
-                let run_rect = rect(x, y, x + run.len() as i32 * cw, y + chh);
+                let run_rect = rect(x, y, r.left + c as i32 * cw, y + chh);
                 if bg != bg_default {
                     g.fill(&run_rect, bg);
                 }
@@ -968,9 +979,13 @@ impl App {
                 }
             }
         }
-        // the link under the pointer while Ctrl is held
-        if let Some(l) = self.link.filter(|l| l.at == crate::link::At::Term(t.id) && l.line >= top && l.line < top + sc.rows) {
-            g.hline(r.left + l.s as i32 * cw, r.left + l.e as i32 * cw, r.top + (l.line - top) as i32 * chh + chh - 2, self.t.fg);
+        // the link under the pointer while Ctrl is held, on each row of a link the terminal wrapped
+        if let Some(l) = self.link.filter(|l| l.at == crate::link::At::Term(t.id)) {
+            for li in l.line.max(top)..=l.end.min(top + sc.rows - 1) {
+                let s = if li == l.line { l.s } else { 0 };
+                let e = if li == l.end { l.e } else { sc.line(li).map_or(0, |x| x.len()) };
+                g.hline(r.left + s as i32 * cw, r.left + e as i32 * cw, r.top + (li - top) as i32 * chh + chh - 2, self.t.fg);
+            }
         }
         // cursor
         if sc.cursor_visible && scroll == 0 && t.exited.is_none() {
@@ -982,8 +997,9 @@ impl App {
             if focused {
                 let cell = sc.lines[sc.cy].get(sc.cx).copied().unwrap_or_default();
                 g.fill(&cr, self.t.fg);
-                if cell.ch != ' ' {
-                    g.text_cells(x, y, &[cell.ch], cw, self.fonts.mono, bg_default, &cr);
+                if cell.ch != ' ' || cell.mark != 0 {
+                    let chars: Vec<char> = std::iter::once(cell.ch).chain(sc.mark(&cell).chars()).collect();
+                    g.text_cells(x, y, &chars, cw, self.fonts.mono, bg_default, &cr);
                 }
             } else {
                 g.frame(&cr, self.t.fg);

@@ -290,6 +290,17 @@ impl App {
             }
         } else {
             items.extend(self.qo.files.iter().map(|p| file_item(p)));
+            // recently opened files the listing leaves out (ignored ones, such as .env), like
+            // VS Code's "recently opened": Ctrl+P, P still switches back to them
+            let mut listed: HashMap<&str, bool> = self.qo.history.iter().map(|p| (p.as_str(), false)).collect();
+            for f in &self.qo.files {
+                if let Some(v) = listed.get_mut(f.as_str()) {
+                    *v = true;
+                }
+            }
+            if let Some(root) = &self.qo.files_root {
+                items.extend(self.qo.history.iter().filter(|p| listed.get(p.as_str()) == Some(&false) && root.join(p).is_file()).map(|p| file_item(p)));
+            }
         }
         items
     }

@@ -362,14 +362,26 @@ impl Gfx {
 // ------------------------------------------------------------------- shell
 
 pub fn set_clipboard(hwnd: HWND, text: &str) {
+    try_set_clipboard(hwnd, text);
+}
+
+/// Puts `text` on the clipboard; false when it couldn't (another program kept it open).
+pub fn try_set_clipboard(hwnd: HWND, text: &str) -> bool {
     let data = wz(text);
     unsafe {
-        if OpenClipboard(hwnd) == 0 {
-            return;
+        // a clipboard manager or remote desktop holds it open for a moment after each change
+        let mut tries = 0;
+        while OpenClipboard(hwnd) == 0 {
+            tries += 1;
+            if tries == 10 {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
         EmptyClipboard();
         let bytes = data.len() * 2;
         let h = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        let mut ok = false;
         if !h.is_null() {
             let p = GlobalLock(h) as *mut u16;
             if p.is_null() {
@@ -380,10 +392,13 @@ pub fn set_clipboard(hwnd: HWND, text: &str) {
                 // the clipboard owns the memory only when this succeeds
                 if SetClipboardData(13 /* CF_UNICODETEXT */, h as HANDLE).is_null() {
                     GlobalFree(h);
+                } else {
+                    ok = true;
                 }
             }
         }
         CloseClipboard();
+        ok
     }
 }
 
@@ -430,8 +445,16 @@ pub fn shell_exec(file: &str, params: &str, dir: &str) {
     }
 }
 
+/// Opens File Explorer with `path` selected. Explorer only understands backslashes (with a
+/// `/` it opens its default folder instead), and a path that is gone (a deleted file of a
+/// change) opens the nearest folder that is still there.
 pub fn reveal(path: &str) {
-    shell_exec("explorer.exe", &format!("/select,\"{}\"", path), "");
+    let p = path.replace('/', "\\");
+    if std::fs::symlink_metadata(&p).is_ok() {
+        shell_exec("explorer.exe", &format!("/select,\"{p}\""), "");
+    } else if let Some(dir) = std::path::Path::new(&p).ancestors().skip(1).find(|d| d.is_dir()) {
+        shell_exec("explorer.exe", &format!("\"{}\"", dir.display()), "");
+    }
 }
 
 /// Modern Explorer-style folder picker (IFileOpenDialog with FOS_PICKFOLDERS).
