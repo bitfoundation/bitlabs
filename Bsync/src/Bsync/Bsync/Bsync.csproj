@@ -1,0 +1,35 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsAotCompatible>true</IsAotCompatible>
+    <Description>Platform-independent local-first sync for .NET: the protocol, change tracking and conflict resolution, a UI-independent client (local replica session, replication loop, collection API and DI recipe) and the HTTP transport, for Blazor WebAssembly and Hybrid, MAUI, WPF, WinForms, Avalonia, console and service hosts.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.12" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.12" />
+  </ItemGroup>
+
+  <!-- D4: the source generator ships in this package as an analyzer. -->
+  <ItemGroup>
+    <ProjectReference Include="..\Bsync.Generators\Bsync.Generators.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />
+    <None Include="..\Bsync.Generators\bin\$(Configuration)\netstandard2.0\Bsync.Generators.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Bsync.Tests" />
+    <InternalsVisibleTo Include="Bsync.Attachments" />
+    <InternalsVisibleTo Include="Bsync.Offline" />
+    <InternalsVisibleTo Include="Bsync.Blazor" />
+    <InternalsVisibleTo Include="Bsync.Storage.Sqlite" />
+    <InternalsVisibleTo Include="Bsync.Server.SqlServer" />
+    <InternalsVisibleTo Include="Bsync.Server.PostgreSql" />
+  </ItemGroup>
+
+</Project>

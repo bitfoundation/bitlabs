@@ -1,0 +1,335 @@
+record Bsync.Blobs.OfflinePackageItem
+  System.Boolean Equals(Bsync.Blobs.OfflinePackageItem other)
+  System.Boolean Required { get; init; }
+  System.Int64 Size { get; init; }
+  System.String Id { get; init; }
+  System.String Sha256 { get; init; }
+  System.String[] Dependencies { get; init; }
+  System.Void Deconstruct(out System.String Id, out System.String Sha256, out System.Int64 Size, out System.Boolean Required, out System.String[] Dependencies)
+  ctor(System.String Id, System.String Sha256, System.Int64 Size, System.Boolean Required, System.String[] Dependencies)
+  virtual System.Boolean Equals(System.Object obj)
+  virtual System.Int32 GetHashCode()
+  virtual System.String ToString()
+sealed class Bsync.Blobs.OfflinePackageManager
+  System.Threading.Tasks.Task RemoveRetiredAsync(System.String packageId, System.String revision, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task RemoveRetiredSetAsync(System.String setId, System.String revision, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task StageAsync(Bsync.Blobs.OfflinePackageManifest manifest, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task StageSetAsync(Bsync.Blobs.OfflinePackageSetManifest root, System.Collections.Generic.IReadOnlyList<Bsync.Blobs.OfflinePackageManifest> children, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Blobs.OfflinePackageSetStatus> GetSetStatusAsync(System.String setId, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Blobs.OfflinePackageStatus> GetLastVerificationAsync(System.String packageId, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Blobs.OfflinePackageStatus> GetStatusAsync(System.String packageId, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Blobs.OfflinePackageStatus> PrepareAsync(System.String packageId, System.TimeSpan budget, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Blobs.PackagePreparationStatus> GetPreparationAsync(System.String packageId, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Blobs.PackageSetSnapshot> OpenActiveSetAsync(System.String setId, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Blobs.PackageSnapshot> OpenActiveAsync(System.String packageId, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Client.MaintenancePageResult> ReconcilePinsAsync(Bsync.Client.AccountWorkScope scope, Bsync.Client.MaintenancePageRequest request, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Boolean> PrepareSetAsync(System.String setId, System.TimeSpan budget, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Boolean> TryActivateAsync(System.String packageId, System.String revision, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Boolean> TryActivateSetAsync(System.String setId, System.String revision, System.Threading.CancellationToken cancellationToken = default)
+  ctor(Bsync.Storage.IOrchestrationStore store, Bsync.Blobs.ManagedBlobCache cache, Bsync.Blobs.BlobTransferManager transfers, Bsync.Blobs.IBlobCacheLock locks, System.Func<Bsync.Blobs.OfflinePackageManifest, System.Threading.CancellationToken, System.Threading.Tasks.Task<System.Boolean>> authorize, System.TimeProvider timeProvider = null)
+  static System.String GetManifestSha256(Bsync.Blobs.OfflinePackageManifest manifest)
+  static System.Void Validate(Bsync.Blobs.OfflinePackageManifest manifest)
+  static System.Void ValidateSet(Bsync.Blobs.OfflinePackageSetManifest root)
+record Bsync.Blobs.OfflinePackageManifest
+  Bsync.Blobs.OfflinePackageItem[] Items { get; init; }
+  System.Boolean Equals(Bsync.Blobs.OfflinePackageManifest other)
+  System.DateTimeOffset? PublishedUtc { get; init; }
+  System.Int32 SchemaVersion { get; init; }
+  System.String PackageId { get; init; }
+  System.String Revision { get; init; }
+  System.Void Deconstruct(out System.Int32 SchemaVersion, out System.String PackageId, out System.String Revision, out System.DateTimeOffset? PublishedUtc, out Bsync.Blobs.OfflinePackageItem[] Items)
+  ctor(System.Int32 SchemaVersion, System.String PackageId, System.String Revision, System.DateTimeOffset? PublishedUtc, Bsync.Blobs.OfflinePackageItem[] Items)
+  virtual System.Boolean Equals(System.Object obj)
+  virtual System.Int32 GetHashCode()
+  virtual System.String ToString()
+enum Bsync.Blobs.OfflinePackageReadiness
+  Incomplete = 1
+  NoActiveRevision = 0
+  ReadyFreshnessUnknown = 2
+  ReadyKnownOutdated = 3
+record Bsync.Blobs.OfflinePackageSetChild
+  System.Boolean Equals(Bsync.Blobs.OfflinePackageSetChild other)
+  System.Boolean Optional { get; init; }
+  System.String ManifestSha256 { get; init; }
+  System.String PackageId { get; init; }
+  System.String Revision { get; init; }
+  System.Void Deconstruct(out System.String PackageId, out System.String Revision, out System.String ManifestSha256)
+  ctor(System.String PackageId, System.String Revision, System.String ManifestSha256)
+  virtual System.Boolean Equals(System.Object obj)
+  virtual System.Int32 GetHashCode()
+  virtual System.String ToString()
+record Bsync.Blobs.OfflinePackageSetManifest
+  Bsync.Blobs.OfflinePackageSetChild[] Children { get; init; }
+  System.Boolean Equals(Bsync.Blobs.OfflinePackageSetManifest other)
+  System.DateTimeOffset? PublishedUtc { get; init; }
+  System.Int32 SchemaVersion { get; init; }
+  System.String Revision { get; init; }
+  System.String SetId { get; init; }
+  System.Void Deconstruct(out System.Int32 SchemaVersion, out System.String SetId, out System.String Revision, out System.DateTimeOffset? PublishedUtc, out Bsync.Blobs.OfflinePackageSetChild[] Children)
+  ctor(System.Int32 SchemaVersion, System.String SetId, System.String Revision, System.DateTimeOffset? PublishedUtc, Bsync.Blobs.OfflinePackageSetChild[] Children)
+  virtual System.Boolean Equals(System.Object obj)
+  virtual System.Int32 GetHashCode()
+  virtual System.String ToString()
+record Bsync.Blobs.OfflinePackageSetStatus
+  Bsync.Blobs.PackageSetMissingItem[] ActiveMissingRequired { get; init; }
+  Bsync.Blobs.PackageSetMissingItem[] MissingRequired { get; init; }
+  Bsync.Blobs.PackageSetOptionalFailure[] ActiveOptionalFailures { get; init; }
+  Bsync.Blobs.PackageSetOptionalFailure[] OptionalFailures { get; init; }
+  System.Boolean Equals(Bsync.Blobs.OfflinePackageSetStatus other)
+  System.DateTimeOffset VerifiedUtc { get; init; }
+  System.Int64 BytesRemaining { get; init; }
+  System.String ActiveRevision { get; init; }
+  System.String LatestKnownRevision { get; init; }
+  System.String SetId { get; init; }
+  System.Void Deconstruct(out System.String SetId, out System.String ActiveRevision, out System.String LatestKnownRevision, out Bsync.Blobs.PackageSetMissingItem[] MissingRequired, out System.Int64 BytesRemaining, out System.DateTimeOffset VerifiedUtc)
+  ctor(System.String SetId, System.String ActiveRevision, System.String LatestKnownRevision, Bsync.Blobs.PackageSetMissingItem[] MissingRequired, System.Int64 BytesRemaining, System.DateTimeOffset VerifiedUtc)
+  virtual System.Boolean Equals(System.Object obj)
+  virtual System.Int32 GetHashCode()
+  virtual System.String ToString()
+record Bsync.Blobs.OfflinePackageStatus
+  Bsync.Blobs.OfflinePackageReadiness Readiness { get; init; }
+  System.Boolean Equals(Bsync.Blobs.OfflinePackageStatus other)
+  System.DateTimeOffset VerifiedUtc { get; init; }
+  System.Int64 BytesRemaining { get; init; }
+  System.String ActiveRevision { get; init; }
+  System.String LatestKnownRevision { get; init; }
+  System.String PackageId { get; init; }
+  System.String[] MissingOptional { get; init; }
+  System.String[] MissingRequired { get; init; }
+  System.Void Deconstruct(out System.String PackageId, out System.String ActiveRevision, out System.String LatestKnownRevision, out Bsync.Blobs.OfflinePackageReadiness Readiness, out System.String[] MissingRequired, out System.String[] MissingOptional, out System.Int64 BytesRemaining, out System.DateTimeOffset VerifiedUtc)
+  ctor(System.String PackageId, System.String ActiveRevision, System.String LatestKnownRevision, Bsync.Blobs.OfflinePackageReadiness Readiness, System.String[] MissingRequired, System.String[] MissingOptional, System.Int64 BytesRemaining, System.DateTimeOffset VerifiedUtc)
+  virtual System.Boolean Equals(System.Object obj)
+  virtual System.Int32 GetHashCode()
+  virtual System.String ToString()
+record Bsync.Blobs.PackagePreparationIssue
+  Bsync.Blobs.BlobTransferState? TransferState { get; init; }
+  System.Boolean Equals(Bsync.Blobs.PackagePreparationIssue other)
+  System.Boolean Required { get; init; }
+  System.String ErrorCode { get; init; }
+  System.String ItemId { get; init; }
+  System.Void Deconstruct(out System.String ItemId, out System.Boolean Required, out Bsync.Blobs.BlobTransferState? TransferState, out System.String ErrorCode)
+  ctor(System.String ItemId, System.Boolean Required, Bsync.Blobs.BlobTransferState? TransferState, System.String ErrorCode)
+  virtual System.Boolean Equals(System.Object obj)
+  virtual System.Int32 GetHashCode()
+  virtual System.String ToString()
+record Bsync.Blobs.PackagePreparationStatus
+  Bsync.Blobs.PackagePreparationIssue[] Issues { get; init; }
+  System.Boolean Equals(Bsync.Blobs.PackagePreparationStatus other)
+  System.Boolean RequiredContentComplete { get; init; }
+  System.DateTimeOffset VerifiedUtc { get; init; }
+  System.Int64 BytesRemaining { get; init; }
+  System.String PackageId { get; init; }
+  System.String Revision { get; init; }
+  System.Void Deconstruct(out System.String PackageId, out System.String Revision, out System.Boolean RequiredContentComplete, out System.Int64 BytesRemaining, out Bsync.Blobs.PackagePreparationIssue[] Issues, out System.DateTimeOffset VerifiedUtc)
+  ctor(System.String PackageId, System.String Revision, System.Boolean RequiredContentComplete, System.Int64 BytesRemaining, Bsync.Blobs.PackagePreparationIssue[] Issues, System.DateTimeOffset VerifiedUtc)
+  virtual System.Boolean Equals(System.Object obj)
+  virtual System.Int32 GetHashCode()
+  virtual System.String ToString()
+record Bsync.Blobs.PackageSetMissingItem
+  System.Boolean Equals(Bsync.Blobs.PackageSetMissingItem other)
+  System.Int64 Size { get; init; }
+  System.String ItemId { get; init; }
+  System.String PackageId { get; init; }
+  System.String Sha256 { get; init; }
+  System.Void Deconstruct(out System.String PackageId, out System.String ItemId, out System.String Sha256, out System.Int64 Size)
+  ctor(System.String PackageId, System.String ItemId, System.String Sha256, System.Int64 Size)
+  virtual System.Boolean Equals(System.Object obj)
+  virtual System.Int32 GetHashCode()
+  virtual System.String ToString()
+record Bsync.Blobs.PackageSetOptionalFailure
+  System.Boolean Equals(Bsync.Blobs.PackageSetOptionalFailure other)
+  System.String PackageId { get; init; }
+  System.String Reason { get; init; }
+  System.String Revision { get; init; }
+  System.Void Deconstruct(out System.String PackageId, out System.String Revision, out System.String Reason)
+  ctor(System.String PackageId, System.String Revision, System.String Reason)
+  virtual System.Boolean Equals(System.Object obj)
+  virtual System.Int32 GetHashCode()
+  virtual System.String ToString()
+sealed class Bsync.Blobs.PackageSetSnapshot : System.IAsyncDisposable
+  System.Collections.Generic.IReadOnlyList<Bsync.Blobs.PackageSetOptionalFailure> UnavailableOptionalChildren { get; }
+  System.String Revision { get; }
+  System.Threading.Tasks.Task<System.IO.Stream> OpenAsync(System.String packageId, System.String itemId, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.ValueTask DisposeAsync()
+sealed class Bsync.Blobs.PackageSnapshot : System.IAsyncDisposable
+  System.String Revision { get; }
+  System.Threading.Tasks.Task<System.IO.Stream> OpenAsync(System.String itemId, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.ValueTask DisposeAsync()
+record Bsync.Client.BackgroundCapabilities
+  System.Boolean ChargingConstraint { get; init; }
+  System.Boolean Equals(Bsync.Client.BackgroundCapabilities other)
+  System.Boolean Headless { get; init; }
+  System.Boolean NetworkConstraint { get; init; }
+  System.Void Deconstruct(out System.Boolean Headless, out System.Boolean NetworkConstraint, out System.Boolean ChargingConstraint)
+  ctor(System.Boolean Headless, System.Boolean NetworkConstraint, System.Boolean ChargingConstraint)
+  virtual System.Boolean Equals(System.Object obj)
+  virtual System.Int32 GetHashCode()
+  virtual System.String ToString()
+record Bsync.Client.BackgroundConstraints
+  System.Boolean Equals(Bsync.Client.BackgroundConstraints other)
+  System.Boolean RequiresCharging { get; init; }
+  System.Boolean RequiresNetwork { get; init; }
+  System.Void Deconstruct(out System.Boolean RequiresNetwork, out System.Boolean RequiresCharging)
+  ctor(System.Boolean RequiresNetwork = true, System.Boolean RequiresCharging = false)
+  virtual System.Boolean Equals(System.Object obj)
+  virtual System.Int32 GetHashCode()
+  virtual System.String ToString()
+sealed class Bsync.Client.BackgroundWorkDispatcher
+  System.Threading.Tasks.Task<Bsync.Client.BackgroundWorkOutcome> RequestAsync(Bsync.Client.BackgroundWorkRequest request, Bsync.Client.IBackgroundWorkScheduler scheduler, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Client.BackgroundWorkOutcome> RunAsync(Bsync.Client.AccountScope account, System.TimeSpan budget, System.Func<Bsync.Client.AccountScope, System.Threading.CancellationToken, System.Threading.Tasks.Task<Bsync.Client.BackgroundWorkOutcome>> execute, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Client.BackgroundWorkState> GetAsync(Bsync.Client.AccountScope account, System.Threading.CancellationToken cancellationToken = default)
+  ctor(Bsync.Storage.IOrchestrationStore catalog, System.TimeProvider timeProvider = null)
+enum Bsync.Client.BackgroundWorkOutcome
+  Canceled = 7
+  Completed = 1
+  CredentialsUnavailable = 4
+  DeferredByHost = 3
+  Failed = 8
+  KeyUnavailable = 5
+  RemainingWork = 2
+  Scheduled = 0
+  Unsupported = 6
+record Bsync.Client.BackgroundWorkRequest
+  Bsync.Client.AccountScope Account { get; init; }
+  Bsync.Client.BackgroundConstraints Constraints { get; init; }
+  System.Boolean Equals(Bsync.Client.BackgroundWorkRequest other)
+  System.Int32 Priority { get; init; }
+  System.Void Deconstruct(out Bsync.Client.AccountScope Account, out System.Int32 Priority, out Bsync.Client.BackgroundConstraints Constraints)
+  ctor(Bsync.Client.AccountScope Account, System.Int32 Priority, Bsync.Client.BackgroundConstraints Constraints)
+  virtual System.Boolean Equals(System.Object obj)
+  virtual System.Int32 GetHashCode()
+  virtual System.String ToString()
+record Bsync.Client.BackgroundWorkState
+  Bsync.Client.BackgroundWorkOutcome LastOutcome { get; init; }
+  Bsync.Client.BackgroundWorkRequest Request { get; init; }
+  System.Boolean Equals(Bsync.Client.BackgroundWorkState other)
+  System.Boolean Pending { get; init; }
+  System.Int32 SchemaVersion { get; init; }
+  System.String Generation { get; init; }
+  System.Void Deconstruct(out System.Int32 SchemaVersion, out Bsync.Client.BackgroundWorkRequest Request, out System.Boolean Pending, out Bsync.Client.BackgroundWorkOutcome LastOutcome, out System.String Generation)
+  ctor(System.Int32 SchemaVersion, Bsync.Client.BackgroundWorkRequest Request, System.Boolean Pending, Bsync.Client.BackgroundWorkOutcome LastOutcome, System.String Generation)
+  virtual System.Boolean Equals(System.Object obj)
+  virtual System.Int32 GetHashCode()
+  virtual System.String ToString()
+interface Bsync.Client.IBackgroundWorkScheduler
+  Bsync.Client.BackgroundCapabilities Capabilities { get; }
+  abstract System.Threading.Tasks.Task<Bsync.Client.BackgroundWorkOutcome> ScheduleAsync(Bsync.Client.BackgroundWorkRequest request, System.Threading.CancellationToken cancellationToken = default)
+sealed class Bsync.Client.LocalReadModel
+  System.Threading.Tasks.Task<Bsync.Client.ReadModelCleanupResult> CollectRetiredAsync(System.String continuation = null, System.Int32 generationLimit = 32, System.Int32 rowLimit = 128, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Client.ReadModelSnapshot> OpenActiveAsync(System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Client.ReadModelStatus> GetStatusAsync(System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Client.ReadModelStorageStatus> GetStorageStatusAsync(System.TimeSpan budget, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Boolean> RebuildAsync(System.String schemaVersion, System.String sourceVersion, System.Collections.Generic.IAsyncEnumerable<Bsync.Client.ReadModelRow> rows, System.TimeSpan budget, System.Threading.CancellationToken cancellationToken = default)
+  ctor(Bsync.Storage.IOrchestrationStore store, System.String name, Bsync.Client.AccountScope account, Bsync.Client.IAccountResourceLock generationLocks, System.TimeProvider timeProvider = null, Bsync.Client.ReadModelRetentionOptions retention = null)
+  ctor(Bsync.Storage.IOrchestrationStore store, System.String name, System.TimeProvider timeProvider = null)
+sealed class Bsync.Client.ReadModelCapacityException : System.IO.IOException, System.Runtime.Serialization.ISerializable
+  ctor()
+record Bsync.Client.ReadModelCleanupResult
+  System.Boolean Busy { get; init; }
+  System.Boolean Equals(Bsync.Client.ReadModelCleanupResult other)
+  System.Int32 ProtectedGenerations { get; init; }
+  System.Int32 RemovedGenerations { get; init; }
+  System.Int32 RemovedRows { get; init; }
+  System.String Continuation { get; init; }
+  System.Void Deconstruct(out System.Int32 RemovedRows, out System.Int32 RemovedGenerations, out System.Int32 ProtectedGenerations, out System.String Continuation, out System.Boolean Busy)
+  ctor(System.Int32 RemovedRows, System.Int32 RemovedGenerations, System.Int32 ProtectedGenerations, System.String Continuation, System.Boolean Busy)
+  virtual System.Boolean Equals(System.Object obj)
+  virtual System.Int32 GetHashCode()
+  virtual System.String ToString()
+record Bsync.Client.ReadModelGeneration
+  System.Boolean Equals(Bsync.Client.ReadModelGeneration other)
+  System.DateTimeOffset CompletedAt { get; init; }
+  System.Int64 RowCount { get; init; }
+  System.String Generation { get; init; }
+  System.String SchemaVersion { get; init; }
+  System.String SourceVersion { get; init; }
+  System.Void Deconstruct(out System.String Generation, out System.String SchemaVersion, out System.String SourceVersion, out System.Int64 RowCount, out System.DateTimeOffset CompletedAt)
+  ctor(System.String Generation, System.String SchemaVersion, System.String SourceVersion, System.Int64 RowCount, System.DateTimeOffset CompletedAt)
+  virtual System.Boolean Equals(System.Object obj)
+  virtual System.Int32 GetHashCode()
+  virtual System.String ToString()
+record Bsync.Client.ReadModelPage
+  System.Boolean Equals(Bsync.Client.ReadModelPage other)
+  System.Collections.Generic.IReadOnlyList<Bsync.Client.ReadModelRow> Rows { get; init; }
+  System.String Continuation { get; init; }
+  System.Void Deconstruct(out System.Collections.Generic.IReadOnlyList<Bsync.Client.ReadModelRow> Rows, out System.String Continuation)
+  ctor(System.Collections.Generic.IReadOnlyList<Bsync.Client.ReadModelRow> Rows, System.String Continuation)
+  virtual System.Boolean Equals(System.Object obj)
+  virtual System.Int32 GetHashCode()
+  virtual System.String ToString()
+sealed class Bsync.Client.ReadModelRetentionOptions
+  System.Int32 MaximumGenerations { get; init; }
+  System.Int64 MaximumPayloadBytes { get; init; }
+  System.Int64 MaximumRows { get; init; }
+  ctor()
+record Bsync.Client.ReadModelRow
+  System.Boolean Equals(Bsync.Client.ReadModelRow other)
+  System.String Id { get; init; }
+  System.String Payload { get; init; }
+  System.Void Deconstruct(out System.String Id, out System.String Payload)
+  ctor(System.String Id, System.String Payload)
+  virtual System.Boolean Equals(System.Object obj)
+  virtual System.Int32 GetHashCode()
+  virtual System.String ToString()
+sealed class Bsync.Client.ReadModelSnapshot : System.IAsyncDisposable
+  Bsync.Client.ReadModelGeneration Generation { get; }
+  System.Threading.Tasks.Task<Bsync.Client.ReadModelPage> ReadPageAsync(System.Int32 limit, System.String continuation = null, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.ValueTask DisposeAsync()
+record Bsync.Client.ReadModelStatus
+  Bsync.Client.ReadModelGeneration Active { get; init; }
+  System.Boolean Equals(Bsync.Client.ReadModelStatus other)
+  System.Int32 FormatVersion { get; init; }
+  System.Int64 AppliedRows { get; init; }
+  System.String BuildingGeneration { get; init; }
+  System.Void Deconstruct(out System.Int32 FormatVersion, out Bsync.Client.ReadModelGeneration Active, out System.String BuildingGeneration, out System.Int64 AppliedRows)
+  ctor(System.Int32 FormatVersion, Bsync.Client.ReadModelGeneration Active, System.String BuildingGeneration, System.Int64 AppliedRows)
+  virtual System.Boolean Equals(System.Object obj)
+  virtual System.Int32 GetHashCode()
+  virtual System.String ToString()
+record Bsync.Client.ReadModelStorageStatus
+  System.Boolean Equals(Bsync.Client.ReadModelStorageStatus other)
+  System.Int32 Generations { get; init; }
+  System.Int64 PayloadBytes { get; init; }
+  System.Int64 Rows { get; init; }
+  System.Void Deconstruct(out System.Int32 Generations, out System.Int64 Rows, out System.Int64 PayloadBytes)
+  ctor(System.Int32 Generations, System.Int64 Rows, System.Int64 PayloadBytes)
+  virtual System.Boolean Equals(System.Object obj)
+  virtual System.Int32 GetHashCode()
+  virtual System.String ToString()
+sealed class Bsync.Client.RecoverableWorkflow
+  System.Threading.Tasks.Task<Bsync.Client.WorkflowProgress> GetAsync(System.String workflowId, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Client.WorkflowProgress> RunAsync(System.String workflowId, System.String definitionVersion, System.Collections.Generic.IReadOnlyList<Bsync.Client.WorkflowStep> steps, System.TimeSpan budget, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Boolean> RetryFailedAsync(System.String workflowId, System.Threading.CancellationToken cancellationToken = default)
+  ctor(Bsync.Storage.IOrchestrationStore store, Bsync.Client.AccountScope account, System.TimeProvider timeProvider = null)
+record Bsync.Client.WorkflowProgress
+  System.Boolean Equals(Bsync.Client.WorkflowProgress other)
+  System.Int32 NextStep { get; init; }
+  System.Int32 SchemaVersion { get; init; }
+  System.String DefinitionVersion { get; init; }
+  System.String State { get; init; }
+  System.String[] Steps { get; init; }
+  System.Void Deconstruct(out System.Int32 SchemaVersion, out System.String DefinitionVersion, out System.String[] Steps, out System.Int32 NextStep, out System.String State)
+  ctor(System.Int32 SchemaVersion, System.String DefinitionVersion, System.String[] Steps, System.Int32 NextStep, System.String State)
+  virtual System.Boolean Equals(System.Object obj)
+  virtual System.Int32 GetHashCode()
+  virtual System.String ToString()
+record Bsync.Client.WorkflowStep
+  System.Boolean Equals(Bsync.Client.WorkflowStep other)
+  System.Func<System.String, System.Threading.CancellationToken, System.Threading.Tasks.Task<Bsync.Client.WorkflowStepOutcome>> ExecuteAsync { get; init; }
+  System.String Name { get; init; }
+  System.Void Deconstruct(out System.String Name, out System.Func<System.String, System.Threading.CancellationToken, System.Threading.Tasks.Task<Bsync.Client.WorkflowStepOutcome>> ExecuteAsync)
+  ctor(System.String Name, System.Func<System.String, System.Threading.CancellationToken, System.Threading.Tasks.Task<Bsync.Client.WorkflowStepOutcome>> ExecuteAsync)
+  virtual System.Boolean Equals(System.Object obj)
+  virtual System.Int32 GetHashCode()
+  virtual System.String ToString()
+enum Bsync.Client.WorkflowStepOutcome
+  Complete = 0
+  Failed = 2
+  RetryLater = 1
+static class Bsync.Diagnostics.OfflineDiagnosticExport
+  static System.Threading.Tasks.Task<Bsync.Diagnostics.OfflineDiagnosticReport> CaptureAsync(Bsync.Storage.IOrchestrationStore store, System.Int32 recordLimit = 1000, System.Threading.CancellationToken cancellationToken = default)
+  static System.Threading.Tasks.Task<System.String> ExportJsonAsync(Bsync.Storage.IOrchestrationStore store, System.Int32 recordLimit = 1000, System.Threading.CancellationToken cancellationToken = default)
+sealed class Bsync.Diagnostics.OfflineMetrics : System.IDisposable
+  System.Threading.Tasks.Task<Bsync.Diagnostics.OfflineDiagnosticReport> RefreshAsync(System.Int32 recordLimit = 1000, System.Threading.CancellationToken cancellationToken = default)
+  System.Void Dispose()
+  ctor(Bsync.Storage.IOrchestrationStore store)

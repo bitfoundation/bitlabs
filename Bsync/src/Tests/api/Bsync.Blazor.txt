@@ -1,0 +1,190 @@
+static class Bsync.Blazor.Blobs.BrowserAttachments
+  static System.Threading.Tasks.Task<Bsync.Blobs.Attachments> OpenAsync(Microsoft.JSInterop.IJSRuntime js, Bsync.Client.AccountScope account, System.Net.Http.HttpClient http, Bsync.Blobs.AttachmentOptions options = null, System.Threading.CancellationToken cancellationToken = default)
+sealed class Bsync.Blazor.Blobs.BrowserBlobCacheLock : Bsync.Blobs.IBlobCacheLock, System.IAsyncDisposable
+  System.Threading.Tasks.ValueTask DisposeAsync()
+  System.Threading.Tasks.ValueTask<System.IAsyncDisposable> AcquireAsync(System.String name, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.ValueTask<System.IAsyncDisposable> TryAcquireAsync(System.String name, System.Threading.CancellationToken cancellationToken = default)
+  static System.Threading.Tasks.Task<Bsync.Blazor.Blobs.BrowserBlobCacheLock> OpenAsync(Microsoft.JSInterop.IJSRuntime js, Bsync.Client.AccountScope account, System.Threading.CancellationToken cancellationToken = default)
+sealed class Bsync.Blazor.Blobs.BrowserBlobEncryption : Bsync.Blobs.BlobEncryption, System.IAsyncDisposable
+  System.Threading.Tasks.ValueTask DisposeAsync()
+  static System.Threading.Tasks.Task<Bsync.Blazor.Blobs.BrowserBlobEncryption> OpenAsync(Microsoft.JSInterop.IJSRuntime js, System.Threading.CancellationToken cancellationToken = default)
+  virtual System.Threading.Tasks.ValueTask<System.Byte[]> OpenAsync(System.ReadOnlyMemory<System.Byte> key, System.ReadOnlyMemory<System.Byte> envelope, System.ReadOnlyMemory<System.Byte> associatedData, System.Threading.CancellationToken cancellationToken = default)
+  virtual System.Threading.Tasks.ValueTask<System.Byte[]> SealAsync(System.ReadOnlyMemory<System.Byte> key, System.ReadOnlyMemory<System.Byte> plaintext, System.ReadOnlyMemory<System.Byte> associatedData, System.Threading.CancellationToken cancellationToken = default)
+sealed class Bsync.Blazor.Blobs.BrowserBlobStore : Bsync.Blobs.IBlobCache, Bsync.Blobs.IBlobCacheInventory, Bsync.Blobs.IBlobCachePagedInventory, Bsync.Blobs.IBlobCacheReplacement
+  System.Boolean SupportsVerifiedReplacement { get; }
+  System.IO.Stream OpenRead(System.String sha256, System.Int64 size)
+  System.String Name { get; }
+  System.Threading.Tasks.Task AppendPartialAsync(System.String sha256, System.Byte[] chunk, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task AppendPartialAsync(System.String sha256, System.ReadOnlyMemory<System.Byte> bytes, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task DeleteAsync(System.String sha256, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task DiscardPartialAsync(System.String sha256, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Blazor.Blobs.BrowserStorageEstimate> EstimateStorageAsync(System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Boolean> CompletePartialAsync(System.String sha256, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Boolean> ReconcileCapacityAsync(System.Int32 pageSize = 64, System.Boolean restart = false, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Boolean> RequestPersistenceAsync(System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<System.String>> ListAsync(System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<System.String>> ListCompletedPageAsync(System.String afterHash = null, System.Int32 limit = 100, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.IO.Stream> OpenReadAsync(System.String sha256, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Int64> CollectAbandonedImportsAsync(System.TimeSpan minimumAge, System.Int32 limit = 128, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Int64> GetStoredBytesAsync(System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Int64> PartialLengthAsync(System.String sha256, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Int64?> SizeAsync(System.String sha256, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.ValueTuple<System.String, System.Int64>> ImportAsync(System.IO.Stream content, System.Threading.CancellationToken cancellationToken = default)
+  static System.Threading.Tasks.Task DeleteAllAsync(Microsoft.JSInterop.IJSRuntime js, System.String name, System.Threading.CancellationToken cancellationToken = default)
+  static System.Threading.Tasks.Task<Bsync.Blazor.Blobs.BrowserBlobStore> OpenAsync(Microsoft.JSInterop.IJSRuntime js, System.String name, System.Threading.CancellationToken cancellationToken = default)
+record Bsync.Blazor.Blobs.BrowserStorageEstimate
+  System.Boolean Equals(Bsync.Blazor.Blobs.BrowserStorageEstimate other)
+  System.Int64? QuotaBytes { get; init; }
+  System.Int64? UsageBytes { get; init; }
+  System.Void Deconstruct(out System.Int64? UsageBytes, out System.Int64? QuotaBytes)
+  ctor(System.Int64? UsageBytes, System.Int64? QuotaBytes)
+  virtual System.Boolean Equals(System.Object obj)
+  virtual System.Int32 GetHashCode()
+  virtual System.String ToString()
+static class Bsync.Blazor.BsyncServiceCollectionExtensions
+  static Microsoft.Extensions.DependencyInjection.IServiceCollection AddServerSyncCollection<TDocument>(Microsoft.Extensions.DependencyInjection.IServiceCollection services, System.Func<System.IServiceProvider, Bsync.Server.ISyncAuthority<TDocument>> authority, System.Func<TDocument, TDocument> cloner, System.Func<System.Security.Claims.ClaimsPrincipal, System.String> resolveScope = null) where TDocument : class, Bsync.ISyncEntity
+sealed class Bsync.Blazor.Components.LiveQueryView<TDocument> : Microsoft.AspNetCore.Components.ComponentBase, Microsoft.AspNetCore.Components.IComponent, Microsoft.AspNetCore.Components.IHandleAfterRender, Microsoft.AspNetCore.Components.IHandleEvent, System.IAsyncDisposable where TDocument : class, Bsync.ISyncEntity
+  Bsync.Client.SyncQuery<TDocument> Query { get; set; }
+  Microsoft.AspNetCore.Components.RenderFragment Loading { get; set; }
+  Microsoft.AspNetCore.Components.RenderFragment<System.Collections.Generic.IReadOnlyList<TDocument>> ChildContent { get; set; }
+  Microsoft.AspNetCore.Components.RenderFragment<System.Exception> Error { get; set; }
+  System.Exception Failure { get; }
+  System.String PersistKey { get; set; }
+  System.Text.Json.Serialization.Metadata.JsonTypeInfo<System.Collections.Generic.List<TDocument>> PersistAs { get; set; }
+  System.Threading.Tasks.ValueTask DisposeAsync()
+  ctor()
+  protected virtual System.Threading.Tasks.Task OnInitializedAsync()
+  protected virtual System.Void BuildRenderTree(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder builder)
+sealed class Bsync.Blazor.Components.OfflineDiagnosticReportView : Microsoft.AspNetCore.Components.ComponentBase, Microsoft.AspNetCore.Components.IComponent, Microsoft.AspNetCore.Components.IHandleAfterRender, Microsoft.AspNetCore.Components.IHandleEvent
+  Bsync.Diagnostics.OfflineDiagnosticReport Report { get; set; }
+  System.String Json { get; set; }
+  ctor()
+  protected virtual System.Void BuildRenderTree(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder builder)
+sealed class Bsync.Blazor.Components.SyncDiagnosticsPanel<TDocument> : Microsoft.AspNetCore.Components.ComponentBase, Microsoft.AspNetCore.Components.IComponent, Microsoft.AspNetCore.Components.IHandleAfterRender, Microsoft.AspNetCore.Components.IHandleEvent, System.IDisposable where TDocument : class, Bsync.ISyncEntity
+  System.Int32 IssueLimit { get; set; }
+  System.Void Dispose()
+  ctor()
+  protected virtual System.Threading.Tasks.Task OnInitializedAsync()
+  protected virtual System.Void BuildRenderTree(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder builder)
+record Bsync.Blazor.Components.SyncIssueItem<TDocument> where TDocument : class, Bsync.ISyncEntity
+  Bsync.Client.ISyncCollection<TDocument> Collection { get; init; }
+  Bsync.Client.SyncIssue Issue { get; init; }
+  System.Boolean Equals(Bsync.Blazor.Components.SyncIssueItem<TDocument> other)
+  System.Threading.Tasks.Task<Bsync.Client.SyncWriteResult> ResolveAsync(TDocument resolved)
+  System.Threading.Tasks.Task<Bsync.Client.SyncWriteResult> RetryAsync()
+  System.Threading.Tasks.Task<System.Boolean> DiscardAsync()
+  System.Threading.Tasks.Task<System.Boolean> RevertAsync()
+  System.Void Deconstruct(out Bsync.Client.SyncIssue Issue, out Bsync.Client.ISyncCollection<TDocument> Collection)
+  ctor(Bsync.Client.SyncIssue Issue, Bsync.Client.ISyncCollection<TDocument> Collection)
+  virtual System.Boolean Equals(System.Object obj)
+  virtual System.Int32 GetHashCode()
+  virtual System.String ToString()
+sealed class Bsync.Blazor.Components.SyncIssueList<TDocument> : Microsoft.AspNetCore.Components.ComponentBase, Microsoft.AspNetCore.Components.IComponent, Microsoft.AspNetCore.Components.IHandleAfterRender, Microsoft.AspNetCore.Components.IHandleEvent, System.IDisposable where TDocument : class, Bsync.ISyncEntity
+  Microsoft.AspNetCore.Components.RenderFragment Empty { get; set; }
+  Microsoft.AspNetCore.Components.RenderFragment Unsupported { get; set; }
+  Microsoft.AspNetCore.Components.RenderFragment<Bsync.Blazor.Components.SyncIssueItem<TDocument>> ItemTemplate { get; set; }
+  System.Int32 Limit { get; set; }
+  System.Int32 Total { get; }
+  System.Void Dispose()
+  ctor()
+  protected virtual System.Threading.Tasks.Task OnInitializedAsync()
+  protected virtual System.Void BuildRenderTree(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder builder)
+sealed class Bsync.Blazor.Components.SyncStatusProvider<TDocument> : Microsoft.AspNetCore.Components.ComponentBase, Microsoft.AspNetCore.Components.IComponent, Microsoft.AspNetCore.Components.IHandleAfterRender, Microsoft.AspNetCore.Components.IHandleEvent, System.IDisposable where TDocument : class, Bsync.ISyncEntity
+  Microsoft.AspNetCore.Components.RenderFragment ChildContent { get; set; }
+  System.Void Dispose()
+  ctor()
+  protected virtual System.Void BuildRenderTree(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder builder)
+  protected virtual System.Void OnInitialized()
+sealed class Bsync.Blazor.IndexedDb.BrowserAccountResourceLock : Bsync.Client.IAccountResourceLock, System.IAsyncDisposable
+  System.Threading.Tasks.ValueTask DisposeAsync()
+  System.Threading.Tasks.ValueTask<System.IAsyncDisposable> TryAcquireAsync(Bsync.Client.AccountScope account, System.Boolean exclusive, System.Threading.CancellationToken cancellationToken = default)
+  static System.Threading.Tasks.Task<Bsync.Blazor.IndexedDb.BrowserAccountResourceLock> OpenAsync(Microsoft.JSInterop.IJSRuntime js, System.Threading.CancellationToken cancellationToken = default)
+sealed class Bsync.Blazor.IndexedDb.BrowserLifecycleWatcher : System.IAsyncDisposable
+  System.Threading.Tasks.ValueTask DisposeAsync()
+  System.Void Visibility(System.Boolean visible)
+  System.Void Wake()
+  static System.Threading.Tasks.Task<Bsync.Blazor.IndexedDb.BrowserLifecycleWatcher> StartAsync(Microsoft.JSInterop.IJSRuntime js, System.Action wake, System.Action<System.Boolean> visibility, System.Threading.CancellationToken cancellationToken = default)
+  static System.Threading.Tasks.Task<Bsync.Blazor.IndexedDb.BrowserLifecycleWatcher> StartAsync(Microsoft.JSInterop.IJSRuntime js, System.Action wake, System.Threading.CancellationToken cancellationToken = default)
+sealed class Bsync.Blazor.IndexedDb.BrowserPeerChannel : Bsync.Client.ISyncPeerChannel, System.IAsyncDisposable
+  System.Threading.Tasks.ValueTask DisposeAsync()
+  System.Void Post(Bsync.Client.SyncPeerMessage message)
+  System.Void Receive(System.Int32 signal, System.String[] ids)
+  public event System.Action<Bsync.Client.SyncPeerMessage> Received
+  static System.Threading.Tasks.Task<Bsync.Blazor.IndexedDb.BrowserPeerChannel> OpenAsync(Microsoft.JSInterop.IJSRuntime js, System.String name, System.Threading.CancellationToken cancellationToken = default)
+static class Bsync.Blazor.IndexedDb.IndexedDbEncryption
+  static System.Threading.Tasks.Task<System.Int32> RotateKeyAsync(Microsoft.JSInterop.IJSRuntime js, System.String databaseName, System.Byte[] currentKey, System.Byte[] newKey, System.Threading.CancellationToken cancellationToken = default)
+sealed class Bsync.Blazor.IndexedDb.IndexedDbLocalStore<TDocument> : Bsync.Storage.ILocalStore<TDocument>, System.IAsyncDisposable where TDocument : class, Bsync.ISyncEntity
+  System.Threading.Tasks.Task ResetClockHighWaterAsync(Bsync.Clocks.HlcTimestamp value, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Client.StorageEstimate> EstimateStorageAsync(System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Clocks.HlcTimestamp> GetClockHighWaterAsync(System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Storage.ReplicaCursor> GetCursorAsync(System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Storage.ReplicaIdentity> BeginNewIncarnationAsync(System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Storage.ReplicaIdentity> GetReplicaIdentityAsync(System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Storage.SyncRecord<TDocument>> GetAsync(System.String id, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Boolean> PrepareIndexAsync(Bsync.Storage.SyncIndex<TDocument> index, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Boolean> RequestPersistenceAsync(System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bsync.Storage.RecordUpdateResult<TDocument>>> UpdateAsync(System.Collections.Generic.IReadOnlyList<Bsync.Storage.RecordUpdate<TDocument>> updates, Bsync.Storage.ReplicaCursor? cursor = null, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bsync.Storage.SyncRecord<TDocument>>> GetConflictsAsync(System.Int32 limit, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bsync.Storage.SyncRecord<TDocument>>> GetPendingAsync(System.Int32 limit, System.Collections.Generic.IReadOnlySet<System.String> exclude = null, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bsync.Storage.SyncRecord<TDocument>>> GetRejectedAsync(System.Int32 limit, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bsync.Storage.SyncRecord<TDocument>>> GetStaleAsync(System.Int64 generation, System.Int32 limit, System.String afterId, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bsync.Storage.SyncRecord<TDocument>>> GetStaleAsync(System.Int64 generation, System.Int32 limit, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<TDocument>> QueryAsync(System.Boolean includeDeleted = false, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<TDocument>> QueryIndexAsync(Bsync.Storage.SyncIndexQuery<TDocument> query, Bsync.Storage.SyncIndexCursor? after, System.Int32 limit, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<TDocument>> QueryPageAsync(System.String afterId, System.Int32 limit, System.Boolean includeDeleted = false, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Int32> CountDirtyAsync(System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Int32> CountIndexAsync(Bsync.Storage.SyncIndexQuery<TDocument> query, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Int32> CountLiveAsync(System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Int32> PurgeAsync(System.Collections.Generic.IReadOnlyList<System.String> ids, System.Int64 generation, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.ValueTask DisposeAsync()
+  static System.Threading.Tasks.Task DeleteDatabaseAsync(Microsoft.JSInterop.IJSRuntime js, System.String databaseName, System.Threading.CancellationToken cancellationToken = default)
+  static System.Threading.Tasks.Task<Bsync.Blazor.IndexedDb.IndexedDbLocalStore<TDocument>> OpenAsync(Microsoft.JSInterop.IJSRuntime js, Bsync.Blazor.IndexedDb.IndexedDbStoreOptions options, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TDocument> typeInfo, System.Collections.Generic.IEnumerable<Bsync.Storage.SyncIndex<TDocument>> indexes, System.Threading.CancellationToken cancellationToken = default)
+  static System.Threading.Tasks.Task<Bsync.Blazor.IndexedDb.IndexedDbLocalStore<TDocument>> OpenAsync(Microsoft.JSInterop.IJSRuntime js, Bsync.Blazor.IndexedDb.IndexedDbStoreOptions options, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TDocument> typeInfo, System.Threading.CancellationToken cancellationToken = default)
+sealed class Bsync.Blazor.IndexedDb.IndexedDbOrchestrationStore : Bsync.Storage.IOrchestrationFeatureStore, Bsync.Storage.IOrchestrationStore, System.IAsyncDisposable
+  System.Threading.Tasks.Task DeleteAllAsync(System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task RequireFeatureVersionAsync(System.Int32 version, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Storage.OrchestrationRecord> ReadAsync(System.String key, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Boolean> TryWriteAsync(System.Collections.Generic.IReadOnlyList<Bsync.Storage.OrchestrationMutation> mutations, Bsync.Storage.OrchestrationFence fence = null, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bsync.Storage.OrchestrationRecord>> ReadPageAsync(System.String prefix, System.String afterKey, System.Int32 limit, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.ValueTask DisposeAsync()
+  static System.Threading.Tasks.Task<Bsync.Blazor.IndexedDb.IndexedDbOrchestrationStore> OpenAsync(Microsoft.JSInterop.IJSRuntime js, Bsync.Client.AccountScope account, System.Threading.CancellationToken cancellationToken = default)
+sealed class Bsync.Blazor.IndexedDb.IndexedDbReplicaLease : System.IAsyncDisposable
+  System.Threading.Tasks.ValueTask DisposeAsync()
+  static System.Threading.Tasks.Task<Bsync.Blazor.IndexedDb.IndexedDbReplicaLease> TryAcquireAsync(Microsoft.JSInterop.IJSRuntime js, System.String name, System.Threading.CancellationToken cancellationToken = default)
+sealed class Bsync.Blazor.IndexedDb.IndexedDbStoreOptions
+  System.Byte[] EncryptionKey { get; init; }
+  System.Int32 MaxCommitAttempts { get; init; }
+  System.String Collection { get; init; }
+  System.String DatabaseName { get; init; }
+  System.TimeSpan BlockedTimeout { get; init; }
+  ctor()
+static class Bsync.Blazor.IndexedDb.IndexedDbSyncServiceCollectionExtensions
+  static Bsync.Client.BsyncClientBuilder UseIndexedDb(Bsync.Client.BsyncClientBuilder builder, System.Func<System.IServiceProvider, System.String, System.Threading.CancellationToken, System.Threading.Tasks.Task<System.Byte[]>> encryptionKey = null)
+  static Microsoft.Extensions.DependencyInjection.IServiceCollection AddBrowserSyncCollection<TDocument>(Microsoft.Extensions.DependencyInjection.IServiceCollection services, System.String collection, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TDocument> documentType, System.Func<System.IServiceProvider, System.String, Bsync.Transport.ISyncTransport<TDocument>> transport, System.Func<System.IServiceProvider, System.Threading.CancellationToken, System.Threading.Tasks.Task<System.String>> resolveAccount = null, System.Func<Bsync.Client.SyncSessionOptions<TDocument>, Bsync.Client.SyncSessionOptions<TDocument>> configure = null, System.Collections.Generic.IEnumerable<Bsync.Storage.SyncIndex<TDocument>> indexes = null, System.Func<System.IServiceProvider, System.String, System.Threading.CancellationToken, System.Threading.Tasks.Task<System.Byte[]>> encryptionKey = null) where TDocument : class, Bsync.ISyncEntity
+sealed class Bsync.Blazor.ServerSyncClock
+  Bsync.Clocks.HybridLogicalClock Clock { get; }
+  ctor()
+sealed class Bsync.Blazor.ServerSyncCollection<TDocument> : Bsync.Client.ISyncCollection<TDocument>, System.IDisposable where TDocument : class, Bsync.ISyncEntity
+  Bsync.Client.SyncCapabilities Capabilities { get; }
+  Bsync.Client.SyncStatus Status { get; }
+  System.IDisposable Subscribe(System.Action onChanged)
+  System.IDisposable Subscribe(System.Action<Bsync.SyncChange> onChanged)
+  System.Int32 SubscriberCount { get; }
+  System.Threading.Tasks.Task<Bsync.Client.SyncGoalResult> SyncAsync(Bsync.Client.SyncGoal goal, System.TimeSpan budget, System.IProgress<Bsync.Client.SyncProgress> progress = null, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Client.SyncIssuePage> GetIssuesAsync(System.Int32 offset = 0, System.Int32 limit = 100, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Client.SyncItemStatus> GetItemStatusAsync(System.String id, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Client.SyncWriteResult> DeleteAsync(System.String id, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Client.SyncWriteResult> ResolveConflictAsync(System.String id, TDocument resolved, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Client.SyncWriteResult> RetryAsync(System.String id, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Client.SyncWriteResult> SaveAsync(TDocument document, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Boolean> DiscardConflictAsync(System.String id, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Boolean> RevertAsync(System.String id, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bsync.Client.SyncDocumentConflict<TDocument>>> GetConflictsAsync(System.Int32 limit = 100, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bsync.Client.SyncWriteResult>> SaveAllAsync(System.Collections.Generic.IReadOnlyList<TDocument> documents, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<TDocument>> QueryAsync(Bsync.Client.SyncQuery<TDocument> query = null, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Int32> CountAsync(Bsync.Client.SyncQuery<TDocument> query = null, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<TDocument> GetAsync(System.String id, System.Threading.CancellationToken cancellationToken = default)
+  System.TimeSpan ChangeNotificationDelay { get; init; }
+  System.Void Dispose()
+  const System.Int32 ScanLimit = 10000
+  ctor(Bsync.Server.ISyncAuthority<TDocument> authority, System.Func<System.Threading.CancellationToken, System.Threading.Tasks.Task<Bsync.Server.SyncCallContext>> context, Bsync.Clocks.HybridLogicalClock clock, System.Func<TDocument, TDocument> cloner)

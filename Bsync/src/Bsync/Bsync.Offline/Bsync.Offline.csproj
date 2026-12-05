@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsAotCompatible>true</IsAotCompatible>
+    <Description>Advanced offline orchestration for Bsync (D1): offline content packages and package sets, recoverable workflows, local read-model generations, account maintenance and composition, background work dispatch, and redacted offline diagnostics.</Description>
+    <PackageTags>$(PackageTags);offline-packages;workflows</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Bsync.Attachments\Bsync.Attachments.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Bsync.Tests" />
+    <InternalsVisibleTo Include="Bsync.Blazor" />
+    <InternalsVisibleTo Include="Bsync.Storage.Sqlite" />
+  </ItemGroup>
+
+</Project>

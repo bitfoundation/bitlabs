@@ -1,0 +1,81 @@
+using Bsync.Client;
+using Xunit;
+
+namespace Bsync.Tests;
+
+/// <summary>
+/// Plan item B11: a coalesced renewal runs under its own cancellation, so one caller giving up neither cancels the
+/// renewal the others wait for nor makes them fail; it is cancelled only when every caller gave up.
+/// </summary>
+public sealed class CredentialRenewalCoalescingTests
+{
+    [Fact(DisplayName = "B11: the first caller cancelling does not cancel the renewal another caller waits for")]
+    public async Task FirstCallerCancellingDoesNotCancelOthers()
+    {
+        var gate = new TaskCompletionSource();
+        var observed = CancellationToken.None;
+        var renew = CredentialRenewals.Coalesce(async (_, token) =>
+        {
+            observed = token;
+            await gate.Task.WaitAsync(token);
+            return CredentialRenewal.Renewed;
+        });
+        using var first = new CancellationTokenSource();
+
+        var firstCall = renew("alice", first.Token);
+        var secondCall = renew("alice", CancellationToken.None);
+        first.Cancel();
+        gate.SetResult();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => firstCall);
+        Assert.Equal(CredentialRenewal.Renewed, await secondCall);
+        Assert.False(observed.IsCancellationRequested);
+    }
+
+    [Fact(DisplayName = "B11: the shared renewal is cancelled once every caller gave up")]
+    public async Task RenewalStopsWhenEveryCallerGaveUp()
+    {
+        var cancelled = new TaskCompletionSource();
+        var renew = CredentialRenewals.Coalesce(async (_, token) =>
+        {
+            using var registration = token.Register(() => cancelled.TrySetResult());
+            await Task.Delay(Timeout.Infinite, token);
+            return CredentialRenewal.Renewed;
+        });
+        using var a = new CancellationTokenSource();
+        using var b = new CancellationTokenSource();
+
+        var first = renew("alice", a.Token);
+        var second = renew("alice", b.Token);
+        a.Cancel();
+        await Task.Delay(50);
+        Assert.False(cancelled.Task.IsCompleted);
+        b.Cancel();
+
+        await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => second);
+    }
+
+    [Fact(DisplayName = "B11: a caller arriving after the others gave up starts a new renewal")]
+    public async Task LateCallerStartsAgain()
+    {
+        var calls = 0;
+        var renew = CredentialRenewals.Coalesce(async (_, token) =>
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                await Task.Delay(Timeout.Infinite, token);
+            }
+
+            return CredentialRenewal.Renewed;
+        });
+        using var early = new CancellationTokenSource();
+        var abandoned = renew("alice", early.Token);
+        early.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => abandoned);
+
+        Assert.Equal(CredentialRenewal.Renewed, await renew("alice", CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(2, calls);
+    }
+}

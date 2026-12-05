@@ -1,0 +1,17 @@
+static class Bsync.Server.EntityFrameworkCore.EntityFrameworkCollectionExtensions
+  static Bsync.Server.BsyncServerCollection<TDocument> WithEntityFramework<TDocument, TEntity, TContext>(Bsync.Server.BsyncServerCollection<TDocument> collection, System.Func<System.Data.Common.DbConnection, TContext> createContext, Bsync.Server.EntityFrameworkCore.SyncEntitySet<TDocument, TEntity> set) where TDocument : class, Bsync.ISyncEntity where TEntity : class where TContext : Microsoft.EntityFrameworkCore.DbContext
+sealed class Bsync.Server.EntityFrameworkCore.EntityFrameworkWriteHandler<TDocument, TEntity, TContext> : Bsync.Server.ISyncWriteHandler<TDocument> where TDocument : class, Bsync.ISyncEntity where TEntity : class where TContext : Microsoft.EntityFrameworkCore.DbContext
+  System.Threading.Tasks.ValueTask<Bsync.Server.SyncWriteDecision<TDocument>> HandleAsync(Bsync.Server.SyncWriteContext<TDocument> write, System.Threading.CancellationToken cancellationToken)
+  ctor(System.Func<System.Data.Common.DbConnection, TContext> createContext, Bsync.Server.EntityFrameworkCore.SyncEntitySet<TDocument, TEntity> set)
+static class Bsync.Server.EntityFrameworkCore.SyncDbContextExtensions
+  static System.Threading.Tasks.Task<System.Int32> SaveChangesAndPublishAsync(Microsoft.EntityFrameworkCore.DbContext context, Bsync.Server.EntityFrameworkCore.SyncProjection projection, System.Threading.CancellationToken cancellationToken = default)
+  static System.Threading.Tasks.Task<System.Int32> SaveChangesAndPublishAsync(Microsoft.EntityFrameworkCore.DbContext context, System.Collections.Generic.IEnumerable<Bsync.Server.EntityFrameworkCore.SyncProjection> projections, System.Threading.CancellationToken cancellationToken = default)
+sealed class Bsync.Server.EntityFrameworkCore.SyncEntitySet<TDocument, TEntity> where TDocument : class, Bsync.ISyncEntity where TEntity : class
+  System.Action<TDocument, TEntity> Apply { get; init; }
+  System.Action<TEntity, System.String> AssignScope { get; init; }
+  System.Func<TEntity, System.String> ScopeOf { get; init; }
+  System.Func<TEntity, TDocument> ToDocument { get; init; }
+  TDocument Document(Microsoft.EntityFrameworkCore.DbContext context, TEntity entity)
+  ctor()
+abstract class Bsync.Server.EntityFrameworkCore.SyncProjection
+  static Bsync.Server.EntityFrameworkCore.SyncProjection For<TDocument, TEntity>(Bsync.Server.EntityFrameworkCore.SyncEntitySet<TDocument, TEntity> set, Bsync.Server.ISyncPublisher<TDocument> publisher) where TDocument : class, Bsync.ISyncEntity where TEntity : class

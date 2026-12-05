@@ -1,0 +1,56 @@
+name: Bsync nightly
+
+# Nightly preview packages. Pack only: the packages are uploaded as build artifacts and never pushed to a feed.
+# Publishing remains a separate, explicitly authorized step (ADR-012, Bsync/docs/guide.md "Release process").
+
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: Bsync
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  CI: true
+
+jobs:
+  preview-pack:
+    name: Preview pack (not published)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Pack with a dated preview suffix
+        run: |
+          suffix="preview.$(date -u +%Y%m%d).${{ github.run_id }}.${{ github.run_attempt }}"
+          for p in Bsync Bsync.Attachments Bsync.Offline Bsync.Blazor Bsync.Server.AspNetCore Bsync.Server.EntityFrameworkCore Bsync.Server.PostgreSql Bsync.Server.SqlServer Bsync.Storage.Sqlite; do
+            dotnet pack src/Bsync/$p -c Release -o artifacts/packages -p:VersionSuffix=$suffix || exit 1
+          done
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify package identity and record provenance
+        run: |
+          version=$(ls artifacts/packages/Bsync.Storage.Sqlite.*.nupkg | sed -E 's|.*/Bsync\.Storage\.Sqlite\.(.*)\.nupkg|\1|')
+          python scripts/release.py manifest --version "$version"
+      - name: Verify distributed symbols and Source Link
+        run: dotnet run --project src/Tools/Bsync.PackageVerifier -c Release -- artifacts/packages "$(git rev-parse HEAD)"
+      - name: Reject mismatched and missing packaged symbols
+        run: python scripts/verify_symbols_test.py artifacts/packages -v
+      # Paths of `uses:` steps are relative to the repository root, not to the default working directory.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bsync-preview-packages
+          path: Bsync/artifacts/packages
+          retention-days: 14

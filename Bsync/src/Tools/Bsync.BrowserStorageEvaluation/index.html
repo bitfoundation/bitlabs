@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Browser storage evaluation</title>
+</head>
+<body>
+  <!--
+    E2 (ADR-008 asks for evidence): the IndexedDB store's access patterns on IndexedDB in the page, against SQLite-WASM on
+    OPFS (the opfs-sahpool VFS) in a dedicated worker. Each run writes `count` documents of `size` bytes in transactions of
+    1,000 (strict durability for IndexedDB), then times a full scan and an ordered first page of 50. Open with
+    ?count=20000&size=2048; the result is posted to window.evaluation.
+  -->
+  <pre id="out">running…</pre>
+  <script type="module" src="bench.js"></script>
+</body>
+</html>

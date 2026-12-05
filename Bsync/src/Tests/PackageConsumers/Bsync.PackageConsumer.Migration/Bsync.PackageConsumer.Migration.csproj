@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <DefineConstants Condition="'$(BsyncNewFeatures)' == 'true'">$(DefineConstants);NEW_FEATURES</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Bsync.Storage.Sqlite" Version="$(BsyncPackageVersion)" />
+    <!-- 0.6.0 moved packages and blobs into Bsync.Offline and Bsync.Attachments (D1); 0.5.0 had them in Bsync. -->
+    <PackageReference Include="Bsync.Offline" Version="$(BsyncPackageVersion)" Condition="'$(BsyncNewFeatures)' == 'true'" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.12" />
+  </ItemGroup>
+</Project>
