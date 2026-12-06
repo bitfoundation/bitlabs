@@ -45,7 +45,7 @@ const I_NEW_FOLDER: char = '\u{E8F4}';
 /// Unsaved changes marker on an editor tab.
 const I_DIRTY: char = '\u{25CF}';
 /// Indent per tree level in the Changes view (unscaled pixels).
-const TREE_INDENT: i32 = 12;
+pub const TREE_INDENT: i32 = 12;
 const I_TAG: char = '\u{E8EC}';
 const I_PIN: char = '\u{E718}';
 const I_DELETE: char = '\u{E74D}';

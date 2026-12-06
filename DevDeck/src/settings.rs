@@ -18,6 +18,8 @@ pub struct Settings {
     pub side_view: u8,
     /// Show the Changes list as a folder tree (VS Code "View as Tree").
     pub tree_view: bool,
+    /// Show the Search results as a folder tree (VS Code's Search "View as Tree").
+    pub search_tree: bool,
     pub graph_split: f32,
     /// Branches section expanded, and its list height (unscaled pixels).
     pub branches_open: bool,
@@ -61,6 +63,7 @@ impl Default for Settings {
             sidebar_visible: true,
             side_view: 0,
             tree_view: false,
+            search_tree: false,
             graph_split: 0.55,
             branches_open: true,
             graph_open: true,
@@ -116,6 +119,7 @@ impl Settings {
                 "sidebar_visible" => s.sidebar_visible = b,
                 "side_view" => s.side_view = v.parse().unwrap_or(0).min(2),
                 "tree_view" => s.tree_view = b,
+                "search_tree" => s.search_tree = b,
                 "graph_split" => s.graph_split = v.parse().unwrap_or(0.55f32).clamp(0.1, 0.9),
                 "branches_open" => s.branches_open = b,
                 "graph_open" => s.graph_open = b,
@@ -157,6 +161,7 @@ impl Settings {
             ("sidebar_visible", b(self.sidebar_visible)),
             ("side_view", self.side_view.to_string()),
             ("tree_view", b(self.tree_view)),
+            ("search_tree", b(self.search_tree)),
             ("graph_split", self.graph_split.to_string()),
             ("branches_open", b(self.branches_open)),
             ("graph_open", b(self.graph_open)),
