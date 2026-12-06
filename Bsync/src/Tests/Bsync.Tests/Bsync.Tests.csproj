@@ -1,0 +1,49 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.TestHost" Version="10.0.12" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" Version="10.10.0" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
+    <PackageReference Include="OpenTelemetry" Version="1.18.0" />
+    <PackageReference Include="OpenTelemetry.Exporter.InMemory" Version="1.18.0" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Remove="Fixtures\protocol\**" />
+    <None Include="Fixtures\protocol\**\*.json" Link="fixtures\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Fixtures\*.db" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Fixtures\published040.zip" CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="Fixtures\chunked-v2-vector.json" LogicalName="chunked-v2-vector.json" />
+    <Compile Include="..\Shared\ChunkedFormatVector.cs" Link="ChunkedFormatVector.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\Bsync\Bsync\Bsync.csproj" />
+    <ProjectReference Include="..\..\Bsync\Bsync.Offline\Bsync.Offline.csproj" />
+    <!-- D4: the generator runs on this project's models and its driver tests reference it. -->
+    <ProjectReference Include="..\..\Bsync\Bsync.Generators\Bsync.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="true" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0" />
+    <ProjectReference Include="..\..\Bsync\Bsync.Storage.Sqlite\Bsync.Storage.Sqlite.csproj" />
+    <!-- The store leaves the native SQLite build to the application. -->
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.12" />
+    <ProjectReference Include="..\Bsync.Tests.CrashHost\Bsync.Tests.CrashHost.csproj" />
+    <ProjectReference Include="..\..\Bsync\Bsync.Server.AspNetCore\Bsync.Server.AspNetCore.csproj" />
+    <ProjectReference Include="..\..\Bsync\Bsync.Server.PostgreSql\Bsync.Server.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\Bsync\Bsync.Server.SqlServer\Bsync.Server.SqlServer.csproj" />
+    <ProjectReference Include="..\..\Bsync\Bsync.Server.EntityFrameworkCore\Bsync.Server.EntityFrameworkCore.csproj" />
+    <ProjectReference Include="..\..\Bsync\Bsync.Maui\Bsync.Maui.csproj" />
+    <ProjectReference Include="..\..\Bsync\Bsync.Blazor\Bsync.Blazor.csproj" />
+    <ProjectReference Include="..\..\Samples\Bsync.Samples.NativeBackground\Bsync.Samples.NativeBackground.csproj" />
+  </ItemGroup>
+
+</Project>

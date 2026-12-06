@@ -70,6 +70,56 @@ impl Output {
     pub fn text(&self) -> String {
         String::from_utf8_lossy(&self.stdout).into_owned()
     }
+
+    /// The output as text that keeps every byte: bytes that aren't UTF-8 (a Latin-1 or
+    /// Windows-1252 file in a diff) become the characters `RAW_BASE + byte`, which `raw_bytes`
+    /// turns back, so a patch built from it writes the file's own bytes. `Raw::Ambiguous` when
+    /// the output also holds such characters itself and the two can't be told apart.
+    pub fn text_raw(&self) -> (String, Raw) {
+        if let Ok(s) = std::str::from_utf8(&self.stdout) {
+            return (s.to_string(), Raw::Utf8);
+        }
+        let mut out = String::with_capacity(self.stdout.len() + 16);
+        let mut raw = Raw::Escaped;
+        for chunk in self.stdout.utf8_chunks() {
+            let valid = chunk.valid();
+            if valid.chars().any(|c| (RAW_BASE + 0x80..=RAW_BASE + 0xFF).contains(&(c as u32))) {
+                raw = Raw::Ambiguous;
+            }
+            out.push_str(valid);
+            for &b in chunk.invalid() {
+                out.push(char::from_u32(RAW_BASE + b as u32).unwrap_or('\u{FFFD}'));
+            }
+        }
+        (out, raw)
+    }
+}
+
+/// First of the characters standing for bytes that aren't UTF-8 (private use, U+F780..U+F7FF).
+pub const RAW_BASE: u32 = 0xF700;
+
+/// How `Output::text_raw` decoded its bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Raw {
+    #[default]
+    Utf8,
+    Escaped,
+    Ambiguous,
+}
+
+/// The bytes of text from `Output::text_raw` (`Raw::Escaped`).
+pub fn raw_bytes(s: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut buf = [0u8; 4];
+    for c in s.chars() {
+        let u = c as u32;
+        if (RAW_BASE + 0x80..=RAW_BASE + 0xFF).contains(&u) {
+            out.push((u - RAW_BASE) as u8);
+        } else {
+            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone)]
@@ -93,7 +143,7 @@ pub fn run(cwd: &Path, args: &[&str], input: Option<&[u8]>, quiet: bool) -> Outp
     let mut cmd = Command::new("git");
     cmd.current_dir(cwd)
         // user settings that would change the output DevDeck parses or the patches it applies
-        .args(["-c", "core.quotepath=false", "-c", "color.ui=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "-c", "diff.srcPrefix=a/", "-c", "diff.dstPrefix=b/", "-c", "diff.relative=false", "-c", "diff.suppressBlankEmpty=false", "-c", "log.showSignature=false"])
+        .args(["-c", "core.quotepath=false", "-c", "color.ui=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "-c", "diff.srcPrefix=a/", "-c", "diff.dstPrefix=b/", "-c", "diff.relative=false", "-c", "diff.suppressBlankEmpty=false", "-c", "log.showSignature=false", "-c", "i18n.logOutputEncoding=UTF-8"])
         .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("LC_ALL", "C")
@@ -152,14 +202,33 @@ pub fn exec_input(cwd: &Path, args: &[&str], input: Option<&[u8]>) -> GitResult<
 
 pub fn error_from(o: &Output) -> GitError {
     let all = format!("{}\n{}", o.stderr, o.text());
+    // the error itself, not a progress line ("Cloning into...") or a warning printed before it
+    // (such as autocrlf's "LF will be replaced by CRLF" when staging)
     let first = o
         .stderr
         .lines()
-        .chain(o.text().lines().map(|_| ""))
-        .find(|l| !l.trim().is_empty() && !l.starts_with("hint:"))
+        .find(|l| l.starts_with("fatal:") || l.starts_with("error:"))
+        .or_else(|| {
+            let noise = ["hint:", "warning:", "remote:", "Cloning into", "From ", "To "];
+            o.stderr.lines().find(|l| !l.trim().is_empty() && !noise.iter().any(|n| l.starts_with(n)))
+        })
+        .or_else(|| o.stderr.lines().find(|l| !l.trim().is_empty() && !l.starts_with("hint:")))
         .unwrap_or("")
         .to_string();
     let first = if first.is_empty() { o.text().lines().find(|l| !l.trim().is_empty()).unwrap_or("Git error").to_string() } else { first };
+    // a push the server refused: its reason ("remote: error: GH006: Protected branch ...", or
+    // the "(pre-receive hook declined)" of the rejected line), not "failed to push some refs"
+    let refused = if o.stderr.contains("[remote rejected]") {
+        o.stderr
+            .lines()
+            .find_map(|l| l.strip_prefix("remote: error:").or_else(|| l.strip_prefix("remote: ERROR:")))
+            .map(|r| r.trim().to_string())
+            .or_else(|| o.stderr.lines().find(|l| l.contains("[remote rejected]")).and_then(|l| l.rsplit_once('(')).map(|(_, r)| r.trim().trim_end_matches(')').to_string()))
+            .filter(|r| !r.is_empty())
+    } else {
+        None
+    };
+    let first = refused.map(|r| format!("The remote refused the push: {r}")).unwrap_or(first);
     let message = friendly_error(&all).unwrap_or_else(|| {
         let f = first.trim_start_matches("fatal: ").trim_start_matches("error: ");
         format!("Git: {f}")
@@ -172,8 +241,17 @@ fn friendly_error(all: &str) -> Option<String> {
     if s.contains("Please tell me who you are") || s.contains("unable to auto-detect email address") {
         return Some("Make sure you configure your \"user.name\" and \"user.email\" in git.".into());
     }
-    if s.contains("[rejected]") || s.contains("failed to push some refs") {
-        return Some("Can't push refs to remote. Try running \"Pull\" first to integrate your changes.".into());
+    if s.contains("would clobber existing tag") {
+        return Some("A tag was moved on the remote and would replace your local tag of the same name.".into());
+    }
+    // only a push behind its remote branch is fixed by pulling: not a push a server hook or a
+    // protected branch refused (" ! [remote rejected]")
+    if s.contains(" ! [rejected]") && (s.contains("non-fast-forward") || s.contains("fetch first") || s.contains("stale info")) {
+        if s.contains("failed to push") {
+            return Some("Can't push refs to remote. Try running \"Pull\" first to integrate your changes.".into());
+        }
+        // a fetch into a local branch (Fast-Forward of a branch that isn't checked out)
+        return Some("The branch can't be fast-forwarded: it has commits that its upstream doesn't have.".into());
     }
     // git >= 2.33 refuses to pull diverged branches until pull.rebase is chosen
     if s.contains("divergent branches") {
@@ -197,19 +275,30 @@ fn friendly_error(all: &str) -> Option<String> {
     if s.contains("Another git process seems to be running") {
         return Some("Another git process seems to be running in this repository (index.lock).".into());
     }
+    // `git commit` says so on stdout (a submodule's own changes aren't committed by -a either);
+    // last, since other commands print a status with the same words after their own error
+    if (s.contains("nothing to commit") || s.contains("no changes added to commit")) && !s.contains("error:") && !s.contains("fatal:") {
+        return Some("There are no changes to commit.".into());
+    }
     None
 }
 
 pub fn toplevel(path: &Path) -> Option<PathBuf> {
+    toplevel_or_err(path).ok()
+}
+
+/// The working tree root of the repository `path` is in, or git's message when there is none
+/// it can use.
+pub fn toplevel_or_err(path: &Path) -> Result<PathBuf, String> {
     let o = run(path, &["rev-parse", "--show-toplevel"], None, true);
     if !o.ok() {
-        return None;
+        return Err(o.stderr);
     }
     let s = o.text().trim().replace('/', "\\");
     if s.is_empty() {
-        None
+        Err(String::new())
     } else {
-        Some(PathBuf::from(s))
+        Ok(PathBuf::from(s))
     }
 }
 
@@ -240,6 +329,9 @@ pub enum Group {
     Merge,
     Staged,
     Changes,
+    /// Untracked files, when they are shown apart from Changes (VS Code's
+    /// `git.untrackedChanges: separate`, see `scm.rs`).
+    Untracked,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -273,11 +365,12 @@ impl FileChange {
             Kind::Copied => 'C',
             Kind::TypeChanged => 'T',
             Kind::Untracked => 'U',
-            Kind::Conflict => '!',
+            Kind::Conflict => crate::scm::conflict_letter(&self.xy),
         }
     }
     pub fn tooltip(&self) -> &'static str {
         match (self.group, self.kind) {
+            (_, Kind::Conflict) => crate::scm::conflict_label(&self.xy),
             (Group::Staged, Kind::Modified) => "Index Modified",
             (Group::Staged, Kind::Added) => "Index Added",
             (Group::Staged, Kind::Deleted) => "Index Deleted",
@@ -285,7 +378,6 @@ impl FileChange {
             (_, Kind::Modified) => "Modified",
             (_, Kind::Deleted) => "Deleted",
             (_, Kind::Untracked) => "Untracked",
-            (_, Kind::Conflict) => "Conflict",
             (_, Kind::Added) => "Added",
             (_, Kind::Renamed) => "Renamed",
             (_, Kind::Copied) => "Copied",
@@ -380,7 +472,10 @@ pub fn parse_status(out: &str) -> Status {
                 }
                 if y != '.' {
                     let k = if y == 'A' { Kind::Added } else { kind_from(y) };
-                    s.files.push(FileChange { path, orig: None, kind: k, group: Group::Changes, xy: xy.to_string() });
+                    // a rename in the work tree is an intent-to-add file (`git add -N`) paired with
+                    // a deleted one: discarding it needs the deleted file's path
+                    let orig = if y == 'R' { orig } else { None };
+                    s.files.push(FileChange { path, orig, kind: k, group: Group::Changes, xy: xy.to_string() });
                 }
             }
             b'u' => {
@@ -415,6 +510,9 @@ pub fn status(root: &Path) -> GitResult<Status> {
             let msg: Vec<&str> = m.lines().filter(|l| !l.starts_with('#')).collect();
             s.merge_msg = Some(msg.join("\n").trim().to_string());
         }
+    } else if s.rebasing {
+        // the message of the commit being replayed, like VS Code's `rebaseCommit`
+        s.merge_msg = crate::scm::rebase_msg(&gd);
     }
     let r = run(root, &["remote"], None, true);
     s.remotes = r.text().lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();

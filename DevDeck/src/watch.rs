@@ -3,8 +3,9 @@
 
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, INVALID_HANDLE_VALUE};
@@ -15,12 +16,27 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::IO::CancelIoEx;
 use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 
+/// Changed paths kept for the Search view, whose results follow the files that change.
+const MAX_CHANGED: usize = 4096;
+
+/// Paths of the work tree that changed, collected only while `on` (the Search view has
+/// results): relative, '/' separated. `overflow`: there were too many to keep.
+#[derive(Default)]
+pub struct Changed {
+    pub on: bool,
+    pub paths: HashSet<String>,
+    pub overflow: bool,
+}
+
 /// The directory handle belongs to the Watcher, not the thread: it is closed only after the
 /// thread has ended, so CancelIoEx never hits a closed handle whose value was reused.
 pub struct Watcher {
     handle: isize,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    /// It watches a git dir kept outside the work tree (no changed paths are collected).
+    pub git_dir: bool,
+    pub changed: Arc<Mutex<Changed>>,
 }
 
 impl Watcher {
@@ -45,6 +61,8 @@ impl Watcher {
         let handle = h as isize;
         let stop = Arc::new(AtomicBool::new(false));
         let sc = stop.clone();
+        let changed = Arc::new(Mutex::new(Changed::default()));
+        let ch = changed.clone();
         let hwnd_val = hwnd as isize;
         let thread = std::thread::Builder::new()
             .name("watcher".into())
@@ -73,7 +91,23 @@ impl Watcher {
                     if ok == 0 {
                         break;
                     }
-                    let relevant = if returned == 0 { true } else { unsafe { any_relevant(buf.as_ptr() as *const u8, git_dir) } };
+                    // the paths are listed only while the Search view wants them
+                    let collect = !git_dir && ch.lock().is_ok_and(|c| c.on);
+                    let mut names = Vec::new();
+                    let relevant = if returned == 0 { true } else { unsafe { any_relevant(buf.as_ptr() as *const u8, git_dir, collect.then_some(&mut names)) } };
+                    if collect {
+                        if let Ok(mut c) = ch.lock() {
+                            // a buffer overflow (0 bytes) lost the names
+                            c.overflow |= returned == 0;
+                            for n in names.into_iter().filter(|n| n != ".git" && !n.starts_with(".git/")) {
+                                if c.paths.len() >= MAX_CHANGED {
+                                    c.overflow = true;
+                                    break;
+                                }
+                                c.paths.insert(n);
+                            }
+                        }
+                    }
                     if relevant {
                         unsafe {
                             PostMessageW(hwnd_val as HWND, msg, 0, 0);
@@ -82,7 +116,7 @@ impl Watcher {
                 }
             });
         match thread {
-            Ok(t) => Some(Watcher { handle, stop, thread: Some(t) }),
+            Ok(t) => Some(Watcher { handle, stop, thread: Some(t), git_dir, changed }),
             Err(_) => {
                 unsafe { CloseHandle(h) };
                 None
@@ -112,7 +146,9 @@ impl Drop for Watcher {
     }
 }
 
-unsafe fn any_relevant(mut p: *const u8, git_dir: bool) -> bool {
+/// Whether a change in the buffer matters; with `names`, every relevant path goes into it.
+unsafe fn any_relevant(mut p: *const u8, git_dir: bool, mut names: Option<&mut Vec<String>>) -> bool {
+    let mut any = false;
     loop {
         let info = &*(p as *const FILE_NOTIFY_INFORMATION);
         let len = info.FileNameLength as usize / 2;
@@ -122,10 +158,14 @@ unsafe fn any_relevant(mut p: *const u8, git_dir: bool) -> bool {
             s.insert_str(0, ".git/");
         }
         if is_relevant(&s) {
-            return true;
+            any = true;
+            match names.as_deref_mut() {
+                Some(v) => v.push(s),
+                None => return true,
+            }
         }
         if info.NextEntryOffset == 0 {
-            return false;
+            return any;
         }
         p = p.add(info.NextEntryOffset as usize);
     }

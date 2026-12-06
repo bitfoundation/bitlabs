@@ -3,10 +3,50 @@
 //! click, double-clicking the tab or "Keep Open" keeps it. Pinned tabs stay at the left
 //! of the strip, show a pin instead of the close button and survive "Close Others" /
 //! "Close All", `Ctrl+W` and a middle click. Tabs are reordered by dragging them.
+//! Closed tabs can be reopened (Ctrl+Shift+T), and Ctrl+Tab switches between the tabs in
+//! most recently used order, both like VS Code.
+
+use std::path::PathBuf;
 
 use crate::app::*;
+use crate::editor::Pos;
+use crate::git::Commit;
+use crate::quickopen::PickMode;
 use crate::ui::Menu;
 use crate::win::{self, MenuItem};
+
+/// Closed tabs "Reopen Closed Editor" remembers.
+const CLOSED_MAX: usize = 20;
+
+/// A closed tab "Reopen Closed Editor" (Ctrl+Shift+T) can bring back: a file, a change's
+/// diff or a commit (a terminal can't be reopened: its process is gone).
+pub struct ClosedTab {
+    key: String,
+    /// The folder it belonged to (another folder's tabs are not reopened).
+    root: Option<PathBuf>,
+    /// Where it was in the strip.
+    index: usize,
+    pinned: bool,
+    scroll: i32,
+    hscroll: i32,
+    /// The caret of a file tab.
+    cur: Option<Pos>,
+    /// A commit tab's commit (and stash index).
+    commit: Option<(Commit, Option<usize>)>,
+}
+
+#[derive(Default)]
+pub struct Reopen {
+    /// Most recently closed last.
+    stack: Vec<ClosedTab>,
+    /// A reopened tab still loading: (view gen, scroll, hscroll, caret) put back when it loads.
+    pending: Option<(u64, i32, i32, Option<Pos>)>,
+}
+
+/// The file of a tab key ("file:<path>", "change:<group>:<path>").
+pub fn key_path(key: &str) -> Option<&str> {
+    key.strip_prefix("file:").or_else(|| key.strip_prefix("change:").and_then(|k| k.split_once(':')).map(|(_, p)| p))
+}
 
 pub struct EditorTab {
     /// The tab's view. For the active tab the real view lives in `App::view` and this is
@@ -21,6 +61,15 @@ pub struct EditorTab {
     pub hscroll: i32,
     /// `view_gen` of the load that fills this tab (results for other tabs are routed by it).
     pub gen: u64,
+    /// When the tab was last made active (`next_use`): closing the active tab activates the
+    /// most recently used one.
+    pub used: u64,
+}
+
+/// A number that grows each time a tab is made active.
+fn next_use() -> u64 {
+    static USE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    USE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// (title, description) shown for a view.
@@ -28,6 +77,7 @@ pub fn view_title(v: &MainView) -> (String, String) {
     match v {
         MainView::Diff(d) => (d.title.clone(), d.desc.clone()),
         MainView::File(f) => (f.title.clone(), f.path.clone()),
+        MainView::Commit(c) if c.compare.is_some() => (c.commit.subject().to_string(), "Compare".into()),
         MainView::Commit(c) => (format!("{} ({})", c.commit.subject(), &c.commit.hash[..8.min(c.commit.hash.len())]), if c.stash.is_some() { "Stash".into() } else { "Commit".into() }),
         MainView::Message(t, _) => (t.clone(), String::new()),
         MainView::Loading(t) => (t.clone(), "Loading...".into()),
@@ -86,12 +136,13 @@ impl App {
             }
             // new tabs go after the active one, but never among the pinned tabs
             let at = if self.tabs.is_empty() { 0 } else { (self.tab_active + 1).max(self.pinned_count()) };
-            self.tabs.insert(at, EditorTab { view: MainView::Empty, key, preview: !pin, pinned: false, scroll: 0, hscroll: 0, gen: 0 });
+            self.tabs.insert(at, EditorTab { view: MainView::Empty, key, preview: !pin, pinned: false, scroll: 0, hscroll: 0, gen: 0, used: next_use() });
             self.tab_active = at;
         }
         self.scroll[Area::Main as usize] = 0;
         self.hscroll = 0;
         self.note_history();
+        self.explorer_auto_reveal();
         false
     }
 
@@ -132,6 +183,7 @@ impl App {
         }
         self.tab_active = i;
         let t = &mut self.tabs[i];
+        t.used = next_use();
         self.view = std::mem::replace(&mut t.view, MainView::Empty);
         self.scroll[Area::Main as usize] = t.scroll;
         self.hscroll = t.hscroll;
@@ -144,6 +196,7 @@ impl App {
         }
         self.activate_tab_raw(i);
         self.refresh_tab_view();
+        self.explorer_auto_reveal();
         self.clamp_scroll(Area::Main);
         self.sync_term_focus();
         self.invalidate();
@@ -164,14 +217,44 @@ impl App {
                 return;
             }
         }
-        if matches!(&self.view, MainView::Diff(d) if d.inline != self.st.inline_diff) {
-            self.rebuild_rows();
-        }
+        // a diff shown in the background keeps the layout it was built with
+        self.sync_diff_layout();
         self.reload_text_view_if_changed();
     }
 
-    /// Closes tab `i`, asking first when its file has unsaved changes.
+    /// Tab `i` is a terminal whose shell or coding agent still runs.
+    fn tab_term_running(&self, i: usize) -> bool {
+        match self.tabs.get(i).map(|_| self.tab_view(i)) {
+            Some(MainView::Terminal(id)) => self.term_index(*id).is_some_and(|k| self.terms[k].exited.is_none()),
+            _ => false,
+        }
+    }
+
+    /// Like VS Code (`terminal.integrated.confirmOnKill: editor`), closing terminal tabs whose
+    /// process still runs asks first: Ctrl+W is also "delete word" in many prompts, and closing
+    /// kills a coding agent's session. False when it asked (`then` runs on Terminate).
+    fn confirm_kill(&mut self, keys: &[String], then: impl FnOnce(&mut App) + 'static) -> bool {
+        let n = keys.iter().filter(|k| self.tabs.iter().position(|t| &t.key == *k).is_some_and(|i| self.tab_term_running(i))).count();
+        if n == 0 {
+            return true;
+        }
+        let msg = if n == 1 { "Do you want to terminate the terminal session?".to_string() } else { format!("Do you want to terminate {n} terminal sessions?") };
+        self.confirm(&msg, "Its running process is killed.", &["Terminate"], move |a, _| then(a));
+        false
+    }
+
+    /// Closes tab `i`, asking first when its file has unsaved changes or its terminal runs.
     pub fn close_tab(&mut self, i: usize) {
+        if let Some(key) = self.tabs.get(i).map(|t| t.key.clone()) {
+            let k = key.clone();
+            if !self.confirm_kill(&[key], move |a| {
+                if let Some(i) = a.tabs.iter().position(|t| t.key == k) {
+                    a.close_tab_now(i);
+                }
+            }) {
+                return;
+            }
+        }
         if self.tab_dirty(i) {
             let key = self.tabs[i].key.clone();
             self.confirm_unsaved(vec![key.clone()], move |a| {
@@ -194,6 +277,7 @@ impl App {
             MainView::Terminal(id) => Some(*id),
             _ => None,
         };
+        self.remember_closed(i);
         if i == self.tab_active {
             self.tabs.remove(i);
             if self.tabs.is_empty() {
@@ -202,14 +286,17 @@ impl App {
                 self.scroll[Area::Main as usize] = 0;
                 self.hscroll = 0;
             } else {
-                // like VS Code: the tab to the right takes over, else the one to the left
-                let n = i.min(self.tabs.len() - 1);
+                // like VS Code (workbench.editor.focusRecentEditorAfterClose): the most
+                // recently used tab takes over
+                let n = (0..self.tabs.len()).max_by_key(|&k| self.tabs[k].used).unwrap_or(0);
                 let t = &mut self.tabs[n];
+                t.used = next_use();
                 self.view = std::mem::replace(&mut t.view, MainView::Empty);
                 self.scroll[Area::Main as usize] = t.scroll;
                 self.hscroll = t.hscroll;
                 self.tab_active = n;
                 self.refresh_tab_view();
+                self.explorer_auto_reveal();
             }
         } else {
             self.tabs.remove(i);
@@ -235,6 +322,14 @@ impl App {
 
     /// Closes the tabs with the given keys (asking first when some have unsaved changes).
     fn close_keys(&mut self, keys: Vec<String>) {
+        let k = keys.clone();
+        if !self.confirm_kill(&keys, move |a| a.close_keys_unsaved(k)) {
+            return;
+        }
+        self.close_keys_unsaved(keys);
+    }
+
+    fn close_keys_unsaved(&mut self, keys: Vec<String>) {
         let dirty: Vec<String> = keys.iter().filter(|k| self.tabs.iter().position(|t| &t.key == *k).map(|i| self.tab_dirty(i)).unwrap_or(false)).cloned().collect();
         if !dirty.is_empty() {
             self.confirm_unsaved(dirty, move |a| a.close_keys_now(&keys));
@@ -354,6 +449,189 @@ impl App {
         if n > 1 {
             self.activate_tab((self.tab_active as i32 + delta).rem_euclid(n) as usize);
         }
+    }
+
+    /// Ctrl+Tab / Ctrl+Shift+Tab, like VS Code's "View: Quick Open Previous Recently Used
+    /// Editor in Group" / "View: Quick Open Least Recently Used Editor in Group": a quick pick
+    /// of the tabs, most recently used first, with the previous one (or the least recently used
+    /// one) selected. More Tab presses while Ctrl is held move the selection, and releasing
+    /// Ctrl opens it (the way Ctrl+P, P works in Go to File), so a quick Ctrl+Tab flips between
+    /// the last two tabs.
+    pub fn quick_switch_editor(&mut self, back: bool) {
+        let n = self.tabs.len();
+        if n == 0 {
+            return;
+        }
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by_key(|&i| std::cmp::Reverse(self.tabs[i].used));
+        let items = order
+            .iter()
+            .map(|&i| {
+                let (title, desc) = self.tab_title(i);
+                let key = self.tabs[i].key.clone();
+                let (desc, icon) = match (self.tab_view(i), key_path(&key)) {
+                    (MainView::Terminal(_), _) => (String::new(), '\u{E756}'),
+                    // a file's folder, like the editor picker of VS Code
+                    (_, Some(p)) => (p.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default(), '\u{E8A5}'),
+                    _ => (desc, '\u{E8A5}'),
+                };
+                pi(title, desc, icon, key)
+            })
+            .collect();
+        self.open_pick("Select an editor to open", items, PickMode::Editors, |a, it| {
+            if let Some(i) = a.tabs.iter().position(|t| t.key == it.data) {
+                a.focus = Focus::Main;
+                a.activate_tab(i);
+                a.sync_term_focus();
+            }
+        });
+        let at = if back { n - 1 } else { 1.min(n - 1) };
+        if let Some(Overlay { kind: OverlayKind::Pick { sel, .. } }) = &mut self.overlay {
+            *sel = at;
+        }
+        self.reveal_row(Area::Pick, at);
+        // from the Command Palette (Ctrl not held) the picker stays open
+        self.qo.nav = crate::key_down(windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL);
+    }
+
+    /// Ctrl+Tab / Ctrl+Shift+Tab pressed in an open picker: the editor picker moves its
+    /// selection (releasing Ctrl opens it), another picker switches to the editor picker.
+    pub fn editor_pick_shortcut(&mut self, back: bool) {
+        if self.pick_mode == PickMode::Editors {
+            self.overlay_key(if back { 0x26 } else { 0x28 });
+            self.qo.nav = true;
+        } else {
+            self.quick_switch_editor(back);
+        }
+    }
+
+    /// Remembers tab `i`, about to close, for "Reopen Closed Editor".
+    fn remember_closed(&mut self, i: usize) {
+        let Some(t) = self.tabs.get(i) else { return };
+        let key = t.key.clone();
+        let pinned = t.pinned;
+        let (scroll, hscroll) = if i == self.tab_active { (self.scroll[Area::Main as usize], self.hscroll) } else { (t.scroll, t.hscroll) };
+        let commit_of = |c: &CommitView| Some((c.commit.clone(), c.stash));
+        let (cur, commit) = match self.tab_view(i) {
+            MainView::File(f) if f.ed.editable => (Some(f.ed.cur), None),
+            MainView::Commit(c) => (None, commit_of(c)),
+            // a commit tab showing one of its files
+            MainView::Diff(d) => match d.back.as_deref() {
+                Some(MainView::Commit(c)) => (None, commit_of(c)),
+                _ => (None, None),
+            },
+            _ => (None, None),
+        };
+        if !(key.starts_with("file:") || key.starts_with("change:") || commit.is_some()) {
+            return;
+        }
+        let root = self.folder();
+        let stack = &mut self.reopen.stack;
+        stack.retain(|c| c.key != key);
+        stack.push(ClosedTab { key, root, index: i, pinned, scroll, hscroll, cur, commit });
+        if stack.len() > CLOSED_MAX {
+            stack.remove(0);
+        }
+    }
+
+    /// "View: Reopen Closed Editor" (Ctrl+Shift+T): opens the most recently closed tab again
+    /// where it was, with its scroll position and caret. Tabs that are open again already, or
+    /// whose file is gone, are skipped.
+    pub fn reopen_closed_editor(&mut self) {
+        let root = self.folder();
+        while let Some(c) = self.reopen.stack.pop() {
+            if c.root != root || self.tabs.iter().any(|t| t.key == c.key) {
+                continue;
+            }
+            if self.reopen_tab(&c) {
+                self.focus = Focus::Main;
+                self.sync_term_focus();
+                return;
+            }
+        }
+    }
+
+    fn reopen_tab(&mut self, c: &ClosedTab) -> bool {
+        let Some(root) = self.folder() else { return false };
+        // the preview tab stays open: the reopened tab goes next to it
+        let preview = self.tabs.get(self.tab_active).filter(|t| t.preview).map(|t| t.key.clone());
+        if preview.is_some() {
+            self.tabs[self.tab_active].preview = false;
+        }
+        let opened = if let Some(p) = c.key.strip_prefix("file:") {
+            let ok = root.join(p).is_file();
+            if ok {
+                self.open_file_viewer(p.to_string(), true);
+            }
+            ok
+        } else if let Some((g, p)) = c.key.strip_prefix("change:").and_then(|k| k.split_once(':')) {
+            let change = self.status().and_then(|s| s.files.iter().find(|f| group_id(f.group).to_string() == g && f.path == p).cloned());
+            match change {
+                Some(f) => {
+                    self.open_change(f, true);
+                    true
+                }
+                // the change is gone (committed, discarded): the file itself, if it is still there
+                None if root.join(p).is_file() => {
+                    self.open_file_viewer(p.to_string(), true);
+                    true
+                }
+                None => false,
+            }
+        } else if let (Some((commit, stash)), true) = (c.commit.clone(), self.root().is_some()) {
+            self.open_commit(commit, stash, true);
+            true
+        } else {
+            false
+        };
+        if let Some(k) = preview {
+            if let Some(t) = self.tabs.iter_mut().find(|t| t.key == k) {
+                t.preview = true;
+            }
+        }
+        if !opened || self.tab_active >= self.tabs.len() {
+            return opened;
+        }
+        // back to its place in the strip
+        if c.pinned {
+            self.set_tab_pinned(self.tab_active, true);
+        }
+        let i = self.tab_active;
+        let (lo, hi) = self.tab_drag_range(i);
+        self.move_tab(i, c.index.clamp(lo, hi));
+        let gen = self.tabs[self.tab_active].gen;
+        if matches!(self.view, MainView::Loading(_)) {
+            self.reopen.pending = Some((gen, c.scroll, c.hscroll, c.cur));
+        } else {
+            self.restore_reopened(c.scroll, c.hscroll, c.cur);
+        }
+        true
+    }
+
+    /// A view finished loading into the tab with `gen`: a reopened tab gets its scroll
+    /// position and caret back.
+    pub fn take_reopen_pending(&mut self, gen: u64) {
+        match self.reopen.pending {
+            Some((g, scroll, hscroll, cur)) if g == gen => {
+                self.reopen.pending = None;
+                self.restore_reopened(scroll, hscroll, cur);
+            }
+            _ => {}
+        }
+    }
+
+    fn restore_reopened(&mut self, scroll: i32, hscroll: i32, cur: Option<Pos>) {
+        if let (MainView::File(f), Some(p)) = (&mut self.view, cur) {
+            if f.ed.editable && !f.lines.is_empty() {
+                let l = p.0.min(f.lines.len() - 1);
+                let c = p.1.min(crate::editor::char_len(&f.lines[l]));
+                f.move_to((l, c), false);
+            }
+        }
+        self.scroll[Area::Main as usize] = scroll;
+        self.hscroll = hscroll;
+        self.clamp_scroll(Area::Main);
+        self.invalidate();
     }
 
     /// Context menu of tab `i`.

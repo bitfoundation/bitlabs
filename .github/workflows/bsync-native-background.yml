@@ -1,0 +1,79 @@
+name: Bsync optional native background compilation
+
+# A separate, explicitly invoked platform gate; the portable solution never requires mobile workloads.
+
+on:
+  workflow_dispatch:
+    inputs:
+      xcode_path:
+        description: Xcode installation matching the selected .NET iOS workload
+        default: /Applications/Xcode.app
+        required: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: Bsync
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  compile:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            workload: android
+            target: net10.0-android
+          - os: macos-latest
+            workload: ios
+            target: net10.0-ios
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-java@v4
+        if: matrix.workload == 'android'
+        with:
+          distribution: microsoft
+          java-version: '17'
+      - name: Select and record Xcode
+        if: matrix.workload == 'ios'
+        env:
+          SELECTED_XCODE: ${{ inputs.xcode_path }}
+        run: |
+          sudo xcode-select --switch "$SELECTED_XCODE"
+          xcodebuild -version
+      - run: dotnet workload install ${{ matrix.workload }}
+      - run: dotnet --info
+      - name: Install required Android SDK components
+        if: matrix.workload == 'android'
+        shell: pwsh
+        run: dotnet build src/Samples/Bsync.Samples.NativeBackground -t:InstallAndroidDependencies -p:NativeBackgroundTarget=net10.0-android "-p:AndroidSdkDirectory=$env:ANDROID_HOME" "-p:JavaSdkDirectory=$env:JAVA_HOME" -p:AcceptAndroidSdkLicenses=True
+      # Compilation cannot establish OS delivery, protected-key behavior or background entitlements.
+      - name: Build the Bsync.Maui package for the platform (E4)
+        run: dotnet build src/Bsync/Bsync.Maui -c Release -p:BsyncMauiPlatforms=true -f ${{ matrix.target }}
+      - run: dotnet build src/Samples/Bsync.Samples.NativeBackground -c Release -p:NativeBackgroundTarget=${{ matrix.target }}
+      - name: Build complete Android reference host
+        if: matrix.workload == 'android'
+        shell: pwsh
+        run: dotnet build src/Samples/Bsync.Samples.Background.Android -c Release -r android-arm64 "-p:AndroidSdkDirectory=$env:ANDROID_HOME" "-p:JavaSdkDirectory=$env:JAVA_HOME"
+      - name: Build complete Apple simulator reference host
+        if: matrix.workload == 'ios'
+        run: dotnet build src/Samples/Bsync.Samples.Background.Apple -c Release -r iossimulator-arm64 -p:EnableCodeSigning=false
+      # Paths of `uses:` steps are relative to the repository root, not to the default working directory.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bsync-native-host-${{ matrix.workload }}
+          path: |
+            Bsync/src/Samples/Bsync.Samples.Background.Android/bin/Release/**/*.apk
+            Bsync/src/Samples/Bsync.Samples.Background.Apple/bin/Release/**/*.app/**
+          if-no-files-found: warn

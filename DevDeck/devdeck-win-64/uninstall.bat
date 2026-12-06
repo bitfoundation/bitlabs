@@ -14,6 +14,8 @@ if errorlevel 1 goto fail
 echo Removing "Open with DevDeck" from the Explorer context menu...
 call :delkey "HKCU\Software\Classes\Directory\shell\DevDeck" || goto fail
 call :delkey "HKCU\Software\Classes\Directory\Background\shell\DevDeck" || goto fail
+call :delkey "HKCU\Software\Classes\Drive\shell\DevDeck" || goto fail
+call :delkey "HKCU\Software\Classes\*\shell\DevDeck" || goto fail
 rem Entries of the app's old name, GitGui
 call :delkey "HKCU\Software\Classes\Directory\shell\GitGui" || goto fail
 call :delkey "HKCU\Software\Classes\Directory\Background\shell\GitGui" || goto fail

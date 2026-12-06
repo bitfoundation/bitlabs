@@ -1,0 +1,58 @@
+sealed class Bsync.Server.PostgreSql.PostgreSqlSchemaException : System.NotSupportedException, System.Runtime.Serialization.ISerializable
+  ctor(System.String message)
+static class Bsync.Server.PostgreSql.PostgreSqlServerBuilderExtensions
+  static Bsync.Server.BsyncServerBuilder UsePostgreSql(Bsync.Server.BsyncServerBuilder builder, Npgsql.NpgsqlDataSource dataSource, System.Func<System.Object, System.Object> configure = null)
+  static Bsync.Server.BsyncServerBuilder UsePostgreSql(Bsync.Server.BsyncServerBuilder builder, System.Func<System.IServiceProvider, Npgsql.NpgsqlDataSource> dataSource)
+sealed class Bsync.Server.PostgreSql.PostgreSqlSyncAuthorityOptions<TDocument> where TDocument : class, Bsync.ISyncEntity
+  Bsync.Clocks.IPhysicalClock PhysicalClock { get; init; }
+  Bsync.Server.ISyncWriteHandler<TDocument> WriteHandler { get; init; }
+  Bsync.Server.SyncRules<TDocument> Rules { get; init; }
+  Microsoft.Extensions.Logging.ILogger Logger { get; init; }
+  Npgsql.NpgsqlDataSource DataSource { get; init; }
+  System.Func<Bsync.Server.SyncCallContext, Bsync.Protocol.PushOperation<TDocument>, TDocument, System.Boolean> CanWrite { get; init; }
+  System.Func<Bsync.Server.SyncCallContext, Bsync.Protocol.PushOperation<TDocument>, TDocument, System.String> Validator { get; init; }
+  System.Func<Bsync.Server.SyncCallContext, Bsync.Server.SyncReaderChange<TDocument>, System.Boolean> CanChangeReaders { get; init; }
+  System.Func<Bsync.Server.SyncCallContext, System.String> PrincipalKey { get; init; }
+  System.Func<Bsync.Server.SyncCallContext, System.String> ScopeFingerprint { get; init; }
+  System.Func<Bsync.Server.SyncCallContext, TDocument, System.Boolean> CanRead { get; init; }
+  System.Func<TDocument, System.Collections.Generic.IEnumerable<System.String>> Readers { get; init; }
+  System.Int32 MaxDocumentBytes { get; init; }
+  System.Int32 MaxOperationsPerPush { get; init; }
+  System.Int32 MaxPageBytes { get; init; }
+  System.Int32 MaxPageSize { get; init; }
+  System.String Collection { get; init; }
+  System.Text.Json.Serialization.Metadata.JsonTypeInfo<TDocument> DocumentType { get; init; }
+  System.TimeSpan LockTimeout { get; init; }
+  System.TimeSpan MaxClockSkew { get; init; }
+  System.TimeSpan StatementTimeout { get; init; }
+  ctor()
+sealed class Bsync.Server.PostgreSql.PostgreSqlSyncAuthority<TDocument> : Bsync.Server.ISyncAdministration, Bsync.Server.ISyncAuthority<TDocument>, Bsync.Server.ISyncCommitNotifier, Bsync.Server.ISyncDocumentReader<TDocument>, Bsync.Server.ISyncPublisher<TDocument>, Bsync.Server.ISyncRetentionState, Bsync.Server.ISyncRetentionTarget, System.IAsyncDisposable where TDocument : class, Bsync.ISyncEntity
+  Bsync.Server.AuthorityLimits Limits { get; }
+  System.String Epoch { get; }
+  System.String HintPrincipal(Bsync.Server.SyncCallContext caller)
+  System.Threading.Tasks.Task AcquirePublicationLockAsync(System.String scope, System.Data.Common.DbTransaction transaction, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task BeginNewEpochAsync(System.Int64 versionFloor, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task PruneHeadSamplesAsync(System.DateTimeOffset before, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task RecordHeadsAsync(System.DateTimeOffset at, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Protocol.PullResult<TDocument>> PullAsync(Bsync.Server.SyncCallContext context, Bsync.Protocol.PullRequest request, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Protocol.PushResult<TDocument>> PushAsync(Bsync.Server.SyncCallContext context, Bsync.Protocol.PushRequest<TDocument> request, System.Data.Common.DbTransaction transaction, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Protocol.PushResult<TDocument>> PushAsync(Bsync.Server.SyncCallContext context, Bsync.Protocol.PushRequest<TDocument> request, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Server.StoredDocument<TDocument>> GetAsync(Bsync.Server.SyncCallContext context, System.String id, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Server.SyncPublishResult> DeleteAsync(System.String scope, System.String id, System.Data.Common.DbTransaction transaction = null, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Server.SyncPublishResult> PublishAsync(TDocument document, System.Collections.Generic.IEnumerable<System.String> scopes, System.Data.Common.DbTransaction transaction = null, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Server.SyncPublishResult> ReplaceScopeAsync(System.String scope, System.Collections.Generic.IEnumerable<TDocument> documents, System.Data.Common.DbTransaction transaction = null, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<Bsync.Server.SyncPublishResult> UpsertAsync(System.String scope, TDocument document, System.Data.Common.DbTransaction transaction = null, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyDictionary<System.String, System.Int64>> GetFeedHeadsAsync(System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyDictionary<System.String, System.Int64>> GetHeadsAtAsync(System.DateTimeOffset cutoff, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bsync.Server.StoredDocument<TDocument>>> ListAsync(Bsync.Server.SyncCallContext context, System.Int32 limit, System.String afterId = null, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bsync.Server.SyncFeedState>> GetFeedStatesAsync(System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.IAsyncDisposable> TryAcquireRetentionLeaseAsync(System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Int32> PurgeReceiptsAsync(System.String scope, System.Int64 throughVersion, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Int32> PurgeReceiptsOlderThanAsync(System.DateTimeOffset cutoff, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Int32> PurgeTombstonesAsync(System.String scope, System.Int64 throughVersion, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.Task<System.Int64> GetHighestVersionAsync(System.String scope, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.ValueTask DisposeAsync()
+  System.Void NotifyCommitted(Bsync.Server.AuthorityCommit commit)
+  const System.String Channel = "bsync_commits"
+  public event System.Action<Bsync.Server.AuthorityCommit> Committed
+  static System.Threading.Tasks.Task<Bsync.Server.PostgreSql.PostgreSqlSyncAuthority<TDocument>> CreateAsync(Bsync.Server.PostgreSql.PostgreSqlSyncAuthorityOptions<TDocument> options, System.Threading.CancellationToken cancellationToken = default)

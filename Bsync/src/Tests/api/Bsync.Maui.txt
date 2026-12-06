@@ -1,0 +1,41 @@
+sealed class Bsync.Maui.BackgroundDownloadInbox
+  Bsync.Client.AccountScope Account { get; }
+  System.Boolean HasStagedFile(System.String id)
+  System.Threading.Tasks.Task AcceptAsync(System.String id, System.String temporaryPath, System.Int32 httpStatus, System.Threading.CancellationToken ct = default)
+  System.Threading.Tasks.Task ForgetAsync(System.String id, System.Threading.CancellationToken ct = default)
+  System.Threading.Tasks.Task<Bsync.Maui.BackgroundDownloadReceipt> GetAsync(System.String id, System.Threading.CancellationToken ct = default)
+  System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Bsync.Maui.BackgroundDownloadReceipt>> ListAsync(System.Threading.CancellationToken ct = default)
+  System.Threading.Tasks.Task<System.Int32> DrainAsync(System.Func<System.String, System.Threading.CancellationToken, System.Threading.Tasks.Task<Bsync.Maui.IBackgroundDownloadScope>> openAccount, System.Threading.CancellationToken ct = default)
+  System.Threading.Tasks.Task<System.String> PrepareAsync(System.String hash, System.Int64 size, System.String pinOwner, System.Threading.CancellationToken ct = default)
+  ctor(Bsync.Client.AccountScope account, Bsync.Storage.IOrchestrationStore store, Bsync.Blobs.IBlobCacheLock locks, System.String directory, System.Int64 budgetBytes = 536870912)
+record Bsync.Maui.BackgroundDownloadReceipt
+  System.Boolean Equals(Bsync.Maui.BackgroundDownloadReceipt other)
+  System.Boolean Imported { get; init; }
+  System.Int32 SchemaVersion { get; init; }
+  System.Int64 Size { get; init; }
+  System.String AccountKey { get; init; }
+  System.String Id { get; init; }
+  System.String PinOwner { get; init; }
+  System.String Sha256 { get; init; }
+  System.Void Deconstruct(out System.Int32 SchemaVersion, out System.String AccountKey, out System.String Id, out System.String Sha256, out System.Int64 Size, out System.String PinOwner, out System.Boolean Imported)
+  ctor(System.Int32 SchemaVersion, System.String AccountKey, System.String Id, System.String Sha256, System.Int64 Size, System.String PinOwner, System.Boolean Imported = false)
+  virtual System.Boolean Equals(System.Object obj)
+  virtual System.Int32 GetHashCode()
+  virtual System.String ToString()
+sealed class Bsync.Maui.BackgroundSyncRuntime
+  System.Threading.Tasks.Task<Bsync.Client.BackgroundWorkOutcome> RunAsync(System.String storageKey, System.TimeSpan budget, System.Threading.CancellationToken cancellationToken)
+  System.Threading.Tasks.Task<System.Boolean> ReconcileAsync(System.TimeSpan budget, System.Threading.CancellationToken cancellationToken)
+  ctor(System.Func<System.String, System.Threading.CancellationToken, System.Threading.Tasks.Task<Bsync.Maui.IBackgroundAccountScope>> openAccount, System.Func<System.Threading.CancellationToken, System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<System.String>>> pendingAccounts, System.TimeProvider timeProvider = null)
+  static Bsync.Maui.BackgroundSyncRuntime Current { get; set; }
+interface Bsync.Maui.IBackgroundAccountScope : System.IAsyncDisposable
+  Bsync.Client.AccountScope Account { get; }
+  Bsync.Client.BackgroundWorkDispatcher Dispatcher { get; }
+  abstract System.Threading.Tasks.Task<Bsync.Client.BackgroundWorkOutcome> ExecuteAsync(System.Threading.CancellationToken cancellationToken)
+interface Bsync.Maui.IBackgroundDownloadScope : System.IAsyncDisposable
+  Bsync.Blobs.ManagedBlobCache Cache { get; }
+  Bsync.Client.AccountScope Account { get; }
+sealed class Bsync.Maui.SecureStorageLocalKeys : Bsync.Client.ILocalKeyProvider
+  System.Threading.Tasks.Task<System.Boolean> ProvisionAsync(Bsync.Client.LocalKeyReference reference, System.Threading.CancellationToken cancellationToken = default)
+  System.Threading.Tasks.ValueTask<Bsync.Client.LocalKeyAccess> AcquireAsync(Bsync.Client.LocalKeyReference reference, System.Threading.CancellationToken cancellationToken = default)
+  ctor(System.Func<System.String, System.Threading.Tasks.Task<System.String>> get, System.Func<System.String, System.String, System.Threading.Tasks.Task> set = null)
+  static System.String StorageName(Bsync.Client.LocalKeyReference reference)

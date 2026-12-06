@@ -38,6 +38,8 @@ pub enum PickMode {
     Other,
     Palette,
     Files,
+    /// The editor tabs in most recently used order (Ctrl+Tab).
+    Editors,
 }
 
 #[derive(Default)]
@@ -251,7 +253,7 @@ impl App {
         let mut deco = HashMap::new();
         if let Some(s) = self.status() {
             // the working tree state wins over the staged one, a conflict over both
-            for g in [Group::Staged, Group::Changes, Group::Merge] {
+            for g in [Group::Staged, Group::Changes, Group::Untracked, Group::Merge] {
                 for f in s.files.iter().filter(|f| f.group == g) {
                     deco.insert(f.path.clone(), f.kind);
                 }
@@ -290,6 +292,17 @@ impl App {
             }
         } else {
             items.extend(self.qo.files.iter().map(|p| file_item(p)));
+            // recently opened files the listing leaves out (ignored ones, such as .env), like
+            // VS Code's "recently opened": Ctrl+P, P still switches back to them
+            let mut listed: HashMap<&str, bool> = self.qo.history.iter().map(|p| (p.as_str(), false)).collect();
+            for f in &self.qo.files {
+                if let Some(v) = listed.get_mut(f.as_str()) {
+                    *v = true;
+                }
+            }
+            if let Some(root) = &self.qo.files_root {
+                items.extend(self.qo.history.iter().filter(|p| listed.get(p.as_str()) == Some(&false) && root.join(p).is_file()).map(|p| file_item(p)));
+            }
         }
         items
     }
@@ -515,9 +528,9 @@ impl App {
         }
     }
 
-    /// Ctrl was released in an open picker: opens the item Ctrl+P moved to.
+    /// Ctrl was released in an open picker: opens the item Ctrl+P (Ctrl+Tab) moved to.
     pub fn pick_ctrl_up(&mut self) -> bool {
-        if self.qo.nav && self.pick_mode == PickMode::Files {
+        if self.qo.nav && matches!(self.pick_mode, PickMode::Files | PickMode::Editors) {
             self.qo.nav = false;
             self.accept_overlay(None);
             return true;

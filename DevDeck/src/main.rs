@@ -8,18 +8,25 @@ mod app;
 mod branches;
 mod cli;
 mod diff;
+mod diffui;
+mod editlines;
 mod editor;
 mod explorer;
 mod find;
 mod fuzzy;
 mod git;
+mod glob;
 mod graph;
+mod history;
 mod link;
+mod quickdiff;
 mod quickopen;
+mod scm;
 mod search;
 mod settings;
 mod tabs;
 mod term;
+mod term_find;
 mod term_ui;
 mod theme;
 mod ui;
@@ -373,7 +380,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     a.editor_char(wp as u16);
                     true
                 } else {
-                    false
+                    // type to navigate in the Explorer tree
+                    !alt && a.explorer_type(wp as u16, unsafe { GetMessageTime() })
                 }
             })
             .unwrap_or(false);
@@ -390,10 +398,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     KillTimer(hwnd, app::TIMER_FS);
                     FS_ARMED.with(|f| f.set(false));
                     a.refresh();
+                    // the Search view's results follow the files that changed
+                    a.search_files_changed();
                 },
                 app::TIMER_TOAST => a.tick_toasts(),
                 app::TIMER_TIP => a.show_tip(),
                 app::TIMER_SEARCH => a.search_timer(),
+                scm::TIMER_AUTOFETCH => a.autofetch_tick(),
                 app::TIMER_SPIN => {
                     a.spin = a.spin.wrapping_add(1);
                     a.invalidate();
@@ -417,7 +428,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 // the keyboard (DefWindowProc would focus the main window)
                 if !activating {
                     let f = unsafe { GetFocus() };
-                    let edit = f == a.commit_edit || f == a.overlay_edit || f == a.find.find_edit || f == a.find.repl_edit || f == a.srch.find_edit || f == a.srch.repl_edit;
+                    let edit = f == a.commit_edit || f == a.overlay_edit || f == a.find.find_edit || f == a.find.repl_edit || f == a.srch.find_edit || f == a.srch.repl_edit || a.srch.glob_edits.contains(&f);
                     a.saved_focus = if edit && !f.is_null() { f } else { std::ptr::null_mut() };
                     false
                 } else if !minimized && !a.saved_focus.is_null() && unsafe { IsWindowVisible(a.saved_focus) } != 0 {
@@ -472,7 +483,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_ENDSESSION => {
             if wp != 0 {
-                with_app(hwnd, |a| save_placement(hwnd, a));
+                // logoff / shutdown: no WM_CLOSE follows, so the recently opened files are kept now
+                with_app(hwnd, |a| {
+                    save_placement(hwnd, a);
+                    a.save_history();
+                });
             }
             0
         }
@@ -515,17 +530,43 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             with_app(hwnd, |a| a.on_lbutton_up());
             0
         }
+        // another window took the mouse during a drag (Alt+Tab, a credential prompt): the button
+        // up goes there, so the drag ends here, or moving the mouse would keep dragging
+        WM_CAPTURECHANGED => {
+            if lp as HWND != hwnd {
+                with_app(hwnd, |a| {
+                    if a.drag.is_some() {
+                        a.on_lbutton_up();
+                    }
+                });
+            }
+            0
+        }
         WM_LBUTTONDBLCLK => {
             let (ctrl, shift) = ((wp & 0x0008usize) != 0, (wp & 0x0004usize) != 0);
             with_app(hwnd, |a| a.on_dblclick(lo(lp), hi(lp), ctrl, shift));
             0
         }
+        // the middle and right buttons go to an application in a terminal that tracks the mouse
+        WM_MBUTTONDOWN | WM_RBUTTONDOWN => {
+            let button = if msg == WM_MBUTTONDOWN { 1 } else { 2 };
+            with_app(hwnd, |a| a.term_mouse_button(lo(lp), hi(lp), button, true, (wp & 0x0004usize) != 0));
+            0
+        }
         WM_MBUTTONUP => {
-            with_app(hwnd, |a| a.on_mbutton_up(lo(lp), hi(lp)));
+            with_app(hwnd, |a| {
+                if !a.term_mouse_button(lo(lp), hi(lp), 1, false, false) {
+                    a.on_mbutton_up(lo(lp), hi(lp));
+                }
+            });
             0
         }
         WM_RBUTTONUP => {
-            with_app(hwnd, |a| a.on_rbutton_up(lo(lp), hi(lp)));
+            with_app(hwnd, |a| {
+                if !a.term_mouse_button(lo(lp), hi(lp), 2, false, false) {
+                    a.on_rbutton_up(lo(lp), hi(lp));
+                }
+            });
             0
         }
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
@@ -584,9 +625,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         a.search_query_changed();
                     } else if ctl == a.srch.repl_edit {
                         a.search_replace_changed();
+                    } else if a.srch.glob_edits.contains(&ctl) {
+                        a.search_globs_changed();
                     }
                 });
             } else if code == EN_SETFOCUS || code == EN_KILLFOCUS {
+                // the commit message hint shows only while the box has the keyboard
+                with_app(hwnd, |a| if ctl == a.commit_edit { a.commit_validate() });
                 InvalidateRect(hwnd, null(), 0);
             }
             0
@@ -689,6 +734,16 @@ unsafe extern "system" fn commit_edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp:
                 win::drop_char(hwnd);
                 return 0;
             }
+            // earlier commit messages (see `scm.rs`)
+            if (vk == VK_UP || vk == VK_DOWN) && !ctrl && !shift && !key_down(VK_MENU) && with_app(main, |a| a.commit_history_key(vk == VK_DOWN)).unwrap_or(false) {
+                return 0;
+            }
+        }
+        // the caret moved: the length hint is about its line
+        WM_KEYUP | WM_LBUTTONUP => {
+            let r = DefSubclassProc(hwnd, msg, wp, lp);
+            with_app(main, |a| a.commit_validate());
+            return r;
         }
         WM_CHAR => {
             // swallow Ctrl+Enter (LF) and Ctrl+A / Ctrl+Backspace control chars
@@ -737,6 +792,13 @@ unsafe extern "system" fn overlay_edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp
             // Ctrl+P / Ctrl+Shift+P (F1): the same picker again selects the next item, the other
             // one switches pickers (Go to File <-> Command Palette), like VS Code
             let (ctrl, shift) = (key_down(VK_CONTROL), key_down(VK_SHIFT));
+            // Ctrl+Tab / Ctrl+Shift+Tab: the editor picker moves its selection (releasing Ctrl
+            // opens it), another picker switches to it
+            if ctrl && vk == VK_TAB {
+                win::drop_char(hwnd);
+                with_app(main, |a| a.editor_pick_shortcut(shift));
+                return 0;
+            }
             if (ctrl && vk == 0x50 || vk == VK_F1 && !ctrl) && !altgr_char(vk) {
                 win::drop_char(hwnd);
                 with_app(main, |a| a.pick_shortcut(shift || vk == VK_F1));
@@ -791,7 +853,7 @@ fn set_edit_fonts(a: &App) {
     unsafe {
         SendMessageW(a.commit_edit, WM_SETFONT, a.fonts.ui as WPARAM, 1);
         SendMessageW(a.overlay_edit, WM_SETFONT, a.fonts.ui as WPARAM, 1);
-        for h in [a.find.find_edit, a.find.repl_edit, a.srch.find_edit, a.srch.repl_edit] {
+        for h in [a.find.find_edit, a.find.repl_edit, a.srch.find_edit, a.srch.repl_edit, a.srch.glob_edits[0], a.srch.glob_edits[1]] {
             if !h.is_null() {
                 SendMessageW(h, WM_SETFONT, a.fonts.ui as WPARAM, 1);
             }
@@ -816,7 +878,7 @@ fn main() {
     }
     if cli.install_menu {
         match cli::install_context_menu() {
-            Ok(()) => cli::output("DevDeck", "Added \"Open with DevDeck\" to the Explorer folder context menu.
+            Ok(()) => cli::output("DevDeck", "Added \"Open with DevDeck\" to the Explorer context menu of folders, drives and files.
 "),
             Err(e) => cli::output("DevDeck", &format!("Failed: {e}
 ")),
@@ -825,7 +887,7 @@ fn main() {
     }
     if cli.uninstall_menu {
         cli::uninstall_context_menu();
-        cli::output("DevDeck", "Removed the Explorer context menu entry.
+        cli::output("DevDeck", "Removed the Explorer context menu entries.
 ");
         return;
     }

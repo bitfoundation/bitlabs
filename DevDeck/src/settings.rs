@@ -7,8 +7,14 @@ pub struct Settings {
     pub dark: bool,
     pub inline_diff: bool,
     pub compact_diff: bool,
+    /// Diffs hide changes of leading / trailing whitespace (VS Code `diffEditor.ignoreTrimWhitespace`).
+    pub ignore_trim_ws: bool,
     /// Word wrap in file views and diffs.
     pub word_wrap: bool,
+    /// Trim trailing whitespace / insert a final newline when saving (VS Code's
+    /// files.trimTrailingWhitespace and files.insertFinalNewline, off by default).
+    pub trim_trailing_ws: bool,
+    pub final_newline: bool,
     pub sidebar_w: i32,
     /// Activity bar and side bar on the right edge (VS Code "Toggle Primary Side Bar Position").
     pub sidebar_right: bool,
@@ -34,6 +40,17 @@ pub struct Settings {
     pub graph_all: bool,
     pub smart_commit: Option<bool>,
     pub confirm_sync: bool,
+    /// Push (and Commit & Push) of a branch without a remote branch asks before publishing it.
+    pub confirm_publish: bool,
+    /// Git settings of VS Code's Git extension (see `scm.rs`): `git.autofetch`,
+    /// `git.inputValidation`, `git.untrackedChanges: separate` and `git.branchProtection`.
+    pub autofetch: bool,
+    pub commit_validation: bool,
+    pub untracked_separate: bool,
+    pub branch_protection: bool,
+    /// Pasting several lines into a shell without bracketed paste asks first (VS Code's
+    /// `terminal.integrated.enableMultiLinePasteWarning`).
+    pub terminal_paste_warning: bool,
     pub recent: Vec<String>,
     /// Titles of the commands run from the Command Palette, most recent first.
     pub recent_cmds: Vec<String>,
@@ -57,7 +74,10 @@ impl Default for Settings {
             dark: true,
             inline_diff: false,
             compact_diff: false,
+            ignore_trim_ws: false,
             word_wrap: false,
+            trim_trailing_ws: false,
+            final_newline: false,
             sidebar_w: 320,
             sidebar_right: false,
             sidebar_visible: true,
@@ -75,6 +95,12 @@ impl Default for Settings {
             graph_all: false,
             smart_commit: None,
             confirm_sync: true,
+            confirm_publish: true,
+            autofetch: false,
+            commit_validation: false,
+            untracked_separate: false,
+            branch_protection: false,
+            terminal_paste_warning: true,
             recent: Vec::new(),
             recent_cmds: Vec::new(),
             added: Vec::new(),
@@ -113,7 +139,10 @@ impl Settings {
                 "dark" => s.dark = b,
                 "inline_diff" => s.inline_diff = b,
                 "compact_diff" => s.compact_diff = b,
+                "ignore_trim_ws" => s.ignore_trim_ws = b,
                 "wordwrap" => s.word_wrap = b,
+                "trim_trailing_whitespace" => s.trim_trailing_ws = b,
+                "insert_final_newline" => s.final_newline = b,
                 "sidebar_w" => s.sidebar_w = v.parse().unwrap_or(320).clamp(180, 2000),
                 "sidebar_right" => s.sidebar_right = b,
                 "sidebar_visible" => s.sidebar_visible = b,
@@ -131,6 +160,12 @@ impl Settings {
                 "graph_all" => s.graph_all = b,
                 "smart_commit" => s.smart_commit = if v.is_empty() { None } else { Some(b) },
                 "confirm_sync" => s.confirm_sync = b,
+                "confirm_publish" => s.confirm_publish = b,
+                "git_autofetch" => s.autofetch = b,
+                "git_input_validation" => s.commit_validation = b,
+                "git_untracked_separate" => s.untracked_separate = b,
+                "git_branch_protection" => s.branch_protection = b,
+                "terminal_paste_warning" => s.terminal_paste_warning = b,
                 "panel_terminal" => s.panel_terminal = b,
                 "terminal_shell" => s.terminal_shell = v.to_string(),
                 "recent" => s.recent = v.split('|').filter(|x| !x.is_empty()).map(String::from).collect(),
@@ -155,7 +190,10 @@ impl Settings {
             ("dark", b(self.dark)),
             ("inline_diff", b(self.inline_diff)),
             ("compact_diff", b(self.compact_diff)),
+            ("ignore_trim_ws", b(self.ignore_trim_ws)),
             ("wordwrap", b(self.word_wrap)),
+            ("trim_trailing_whitespace", b(self.trim_trailing_ws)),
+            ("insert_final_newline", b(self.final_newline)),
             ("sidebar_w", self.sidebar_w.to_string()),
             ("sidebar_right", b(self.sidebar_right)),
             ("sidebar_visible", b(self.sidebar_visible)),
@@ -173,6 +211,12 @@ impl Settings {
             ("graph_all", b(self.graph_all)),
             ("smart_commit", self.smart_commit.map(b).unwrap_or_default()),
             ("confirm_sync", b(self.confirm_sync)),
+            ("confirm_publish", b(self.confirm_publish)),
+            ("git_autofetch", b(self.autofetch)),
+            ("git_input_validation", b(self.commit_validation)),
+            ("git_untracked_separate", b(self.untracked_separate)),
+            ("git_branch_protection", b(self.branch_protection)),
+            ("terminal_paste_warning", b(self.terminal_paste_warning)),
             ("panel_terminal", b(self.panel_terminal)),
             ("terminal_shell", self.terminal_shell.clone()),
         ];
@@ -182,7 +226,7 @@ impl Settings {
         v
     }
 
-    pub fn save(&self) {
+    pub fn save(&mut self) {
         let p = path();
         if let Some(d) = p.parent() {
             let _ = std::fs::create_dir_all(d);
@@ -200,7 +244,6 @@ impl Settings {
         }
         out += &format!("recent={}\n", recent.join("|"));
         out += &format!("recent_cmds={}\n", recent_cmds.join("|"));
-        *base = mine;
         // write a temporary file and rename it over the settings, so a window starting at the
         // same moment never reads a half-written file and falls back to the defaults
         let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
@@ -217,7 +260,19 @@ impl Settings {
             std::fs::rename(&tmp, &p).is_err()
         }) {
             let _ = std::fs::remove_file(&tmp);
+            return;
         }
+        // only once written: after a failed write the next save still sees this window's
+        // changes as changes, instead of writing the values on disk over them
+        *base = mine;
+        // the file has this window's changes now: from here on the file is the list, so a
+        // folder another window removes later stays removed, and newer folders it opened stay
+        // above this window's older ones
+        self.recent = recent;
+        self.recent_cmds = recent_cmds;
+        self.added.clear();
+        self.added_cmds.clear();
+        self.forget.clear();
     }
 
     /// The recent folders and commands: the file's lists (other windows add to and remove from

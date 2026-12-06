@@ -410,3 +410,88 @@ fn quick_open_lists_files() {
     all.retain(|p| !p.starts_with("target/"));
     assert_eq!(all, vec![".gitignore", "new.txt", "src/main.rs"]);
 }
+
+#[test]
+fn error_messages_show_the_error_line() {
+    let out = |stderr: &str| git::Output { code: 1, stdout: Vec::new(), stderr: stderr.to_string() };
+    // a warning printed before the error (autocrlf while staging)
+    let e = git::error_from(&out("warning: in the working copy of 'a.txt', LF will be replaced by CRLF the next time Git touches it\nerror: open(\"b.txt\"): Permission denied\nerror: unable to index file 'b.txt'\nfatal: adding files failed\n"));
+    assert_eq!(e.message, "Git: open(\"b.txt\"): Permission denied");
+    // a progress line before the error
+    let e = git::error_from(&out("Cloning into 'xx'...\nfatal: unable to access 'https://x/': Could not resolve host: x\n"));
+    assert_eq!(e.message, "Git: unable to access 'https://x/': Could not resolve host: x");
+    // a push a server hook refused is not fixed by pulling
+    let e = git::error_from(&out("remote: denied\nTo x\n ! [remote rejected] main -> main (pre-receive hook declined)\nerror: failed to push some refs to 'x'\n"));
+    assert_eq!(e.message, "Git: The remote refused the push: pre-receive hook declined");
+    let e = git::error_from(&out("remote: error: GH006: Protected branch update failed for refs/heads/main.\nTo x\n ! [remote rejected] main -> main (protected branch hook declined)\nerror: failed to push some refs to 'x'\n"));
+    assert_eq!(e.message, "Git: The remote refused the push: GH006: Protected branch update failed for refs/heads/main.");
+    let e = git::error_from(&out("To x\n ! [rejected]        main -> main (fetch first)\nerror: failed to push some refs to 'x'\n"));
+    assert!(e.message.contains("Pull"), "{}", e.message);
+}
+
+#[test]
+fn pull_survives_a_moved_remote_tag() {
+    let base = std::env::temp_dir().join(format!("devdeck-pull-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let g = |dir: &std::path::Path, a: &[&str]| {
+        let o = git::run(dir, a, None, true);
+        assert!(o.ok(), "git {a:?}: {}", o.stderr);
+    };
+    g(&base, &["init", "-q", "--bare", "r.git"]);
+    g(&base, &["clone", "-q", "r.git", "a"]);
+    let (a, b) = (base.join("a"), base.join("b"));
+    g(&a, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "1"]);
+    g(&a, &["tag", "v1"]);
+    g(&a, &["push", "-q", "origin", "HEAD:refs/heads/main", "--tags"]);
+    g(&base, &["clone", "-q", "-b", "main", "r.git", "b"]);
+    g(&a, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "2"]);
+    g(&a, &["tag", "-f", "v1"]);
+    g(&a, &["push", "-q", "-f", "origin", "HEAD:refs/heads/main", "--tags"]);
+    crate::app::pull_with_tags(&b, false).unwrap();
+    let head = |d: &std::path::Path| git::run(d, &["rev-parse", "HEAD"], None, true).text();
+    assert_eq!(head(&b), head(&a));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn line_operations_keep_bytes_that_are_not_utf8() {
+    let r = TempRepo::new("latin1");
+    // "caf\xE9" (Latin-1) on two lines
+    std::fs::write(r.root().join("l.txt"), b"x\ncaf\xE9 1\ny\ncaf\xE9 2\n").unwrap();
+    git::exec(r.root(), &["add", "."]).unwrap();
+    git::exec(r.root(), &["commit", "-q", "-m", "base"]).unwrap();
+    std::fs::write(r.root().join("l.txt"), b"x\ncafe 1\ny\ncafe 2\n").unwrap();
+    let s = git::status(r.root()).unwrap();
+    let f = s.files.iter().find(|f| f.path == "l.txt").unwrap().clone();
+    let d = match build_change_view(r.root(), &f, "-U3", false) {
+        MainView::Diff(d) => d,
+        _ => panic!("expected diff view"),
+    };
+    assert_eq!(d.raw, git::Raw::Escaped);
+    // revert the first change in the working tree: the old line comes back byte for byte
+    let sel = select(&d.fd, |t| t.ends_with(" 1"));
+    let patch = git::raw_bytes(&diff::build_patch(&d.fd, &sel, true).unwrap());
+    git::exec_input(r.root(), &["apply", "-R", "--recount", "-"], Some(&patch)).unwrap();
+    assert_eq!(std::fs::read(r.root().join("l.txt")).unwrap(), b"x\ncaf\xE9 1\ny\ncafe 2\n");
+}
+
+#[test]
+fn staging_one_row_of_a_replaced_block_keeps_line_order() {
+    let r = TempRepo::new("pairs");
+    r.write("p.txt", "x\na\nb\ny\n");
+    git::exec(r.root(), &["add", "."]).unwrap();
+    git::exec(r.root(), &["commit", "-q", "-m", "base"]).unwrap();
+    r.write("p.txt", "x\nA\nB\ny\n");
+    let s = git::status(r.root()).unwrap();
+    let f = s.files.iter().find(|f| f.path == "p.txt").unwrap().clone();
+    let fd = diff_of(r.root(), &f);
+    let patch = diff::build_patch(&fd, &select(&fd, |t| t == "a" || t == "A"), false).unwrap();
+    git::exec_input(r.root(), &["apply", "--cached", "--recount", "-"], Some(patch.as_bytes())).unwrap();
+    assert_eq!(index_content(r.root(), "p.txt"), "x\nA\nb\ny\n");
+    // revert the second row in the working tree
+    let fd = diff_of(r.root(), &f);
+    let patch = diff::build_patch(&fd, &select(&fd, |t| t == "b" || t == "B"), true).unwrap();
+    git::exec_input(r.root(), &["apply", "-R", "--recount", "-"], Some(patch.as_bytes())).unwrap();
+    assert_eq!(r.read("p.txt"), "x\nA\nb\ny\n");
+}

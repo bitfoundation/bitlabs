@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>$(WindowsTargetFramework)</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
+    <UseWPF>true</UseWPF>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>BlazorNativeSdk.Wpf.Tests</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\BlazorNativeSdk.Abstractions\BlazorNativeSdk.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\BlazorNativeSdk.Core\BlazorNativeSdk.Core.csproj" />
+    <ProjectReference Include="..\..\src\BlazorNativeSdk.Windows\BlazorNativeSdk.Windows.csproj" />
+    <ProjectReference Include="..\..\src\BlazorNativeSdk.Desktop\BlazorNativeSdk.Desktop.csproj" />
+    <ProjectReference Include="..\..\src\BlazorNativeSdk.Wpf\BlazorNativeSdk.Wpf.csproj" />
+    <ProjectReference Include="..\..\src\BlazorNativeSdk.Testing\BlazorNativeSdk.Testing.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,43 @@
+<Solution>
+  <Folder Name="/Bsync/">
+    <Project Path="Bsync/Bsync.Attachments/Bsync.Attachments.csproj" />
+    <Project Path="Bsync/Bsync.Blazor/Bsync.Blazor.csproj" />
+    <Project Path="Bsync/Bsync.Generators/Bsync.Generators.csproj" />
+    <Project Path="Bsync/Bsync.Maui/Bsync.Maui.csproj" />
+    <Project Path="Bsync/Bsync.Offline/Bsync.Offline.csproj" />
+    <Project Path="Bsync/Bsync.Server.AspNetCore/Bsync.Server.AspNetCore.csproj" />
+    <Project Path="Bsync/Bsync.Server.EntityFrameworkCore/Bsync.Server.EntityFrameworkCore.csproj" />
+    <Project Path="Bsync/Bsync.Server.PostgreSql/Bsync.Server.PostgreSql.csproj" />
+    <Project Path="Bsync/Bsync.Server.SqlServer/Bsync.Server.SqlServer.csproj" />
+    <Project Path="Bsync/Bsync.Storage.Sqlite/Bsync.Storage.Sqlite.csproj" />
+    <Project Path="Bsync/Bsync/Bsync.csproj" />
+  </Folder>
+  <Folder Name="/Samples/">
+    <Project Path="Samples/Bsync.Demo/Bsync.Demo.csproj" />
+    <Project Path="Samples/Bsync.Samples.Hybrid.Wpf/Bsync.Samples.Hybrid.Wpf.csproj" />
+    <Project Path="Samples/Bsync.Samples.NativeBackground/Bsync.Samples.NativeBackground.csproj" />
+    <Project Path="Samples/Bsync.Samples.Notes.Client/Bsync.Samples.Notes.Client.csproj" />
+    <Project Path="Samples/Bsync.Samples.Notes.Server/Bsync.Samples.Notes.Server.csproj" />
+    <Project Path="Samples/Bsync.Samples.Shared/Bsync.Samples.Shared.csproj" />
+    <Project Path="Samples/Bsync.Samples.Tasks.Client/Bsync.Samples.Tasks.Client.csproj" />
+    <Project Path="Samples/Bsync.Samples.Tasks.Console/Bsync.Samples.Tasks.Console.csproj" />
+    <Project Path="Samples/Bsync.Samples.Tasks.Server/Bsync.Samples.Tasks.Server.csproj" />
+    <Project Path="Samples/Bsync.Samples.Tasks.Shared/Bsync.Samples.Tasks.Shared.csproj" />
+    <Project Path="Samples/Bsync.Samples.WebApp.Client/Bsync.Samples.WebApp.Client.csproj" />
+    <Project Path="Samples/Bsync.Samples.WebApp/Bsync.Samples.WebApp.csproj" />
+  </Folder>
+  <Folder Name="/Tests/">
+    <Project Path="Tests/Bsync.Benchmarks/Bsync.Benchmarks.csproj" />
+    <Project Path="Tests/Bsync.Tests.Browser/Bsync.Tests.Browser.csproj" />
+    <Project Path="Tests/Bsync.Tests.BrowserHost/Bsync.Tests.BrowserHost.csproj" />
+    <Project Path="Tests/Bsync.Tests.CrashHost/Bsync.Tests.CrashHost.csproj" />
+    <Project Path="Tests/Bsync.Tests.PostgreSql/Bsync.Tests.PostgreSql.csproj" />
+    <Project Path="Tests/Bsync.Tests.SqlServer/Bsync.Tests.SqlServer.csproj" />
+    <Project Path="Tests/Bsync.Tests.SqliteEncrypted/Bsync.Tests.SqliteEncrypted.csproj" />
+    <Project Path="Tests/Bsync.Tests.SqliteEncrypted.CrashHost/Bsync.Tests.SqliteEncrypted.CrashHost.csproj" />
+    <Project Path="Tests/Bsync.Tests/Bsync.Tests.csproj" />
+  </Folder>
+  <Folder Name="/Tools/">
+    <Project Path="Tools/Bsync.PackageVerifier/Bsync.PackageVerifier.csproj" />
+  </Folder>
+</Solution>

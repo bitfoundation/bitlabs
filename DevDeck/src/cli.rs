@@ -35,8 +35,9 @@ Options:
   -v, --version                Print version.
   -n, --new-window             Open an empty window instead of the last folder
                                (every path gets its own window anyway).
-  --install-context-menu       Add \"Open with DevDeck\" to the Explorer folder menu.
-  --uninstall-context-menu     Remove the Explorer folder menu entry.
+  --install-context-menu       Add \"Open with DevDeck\" to the Explorer menu of folders,
+                               folder backgrounds, drives and files (current user).
+  --uninstall-context-menu     Remove the Explorer menu entries.
 ";
 
 pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Cli {
@@ -75,7 +76,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Cli {
 pub fn clean_arg(a: &str) -> String {
     let s = a.trim().trim_matches('"').trim();
     // only a URL is percent-encoded: a folder may really be named `My%20Project`
-    let s = s.strip_prefix("file:///").map(|x| x.replace('/', "\\").replace("%20", " ")).unwrap_or_else(|| s.to_string());
+    let s = file_url_path(s).unwrap_or_else(|| s.to_string());
     // a drive root such as Explorer's `"D:\"` arrives as `D:"`; a bare `D:` would mean the
     // current directory on that drive
     let b = s.as_bytes();
@@ -95,6 +96,12 @@ mod quoting_tests {
         assert_eq!(clean_arg(r#"D:""#), r"D:\");
         assert_eq!(clean_arg("d:"), r"d:\");
         assert_eq!(clean_arg("file:///C:/a%20b"), r"C:\a b");
+        assert_eq!(clean_arg("FILE:///c:/a%23b/%C3%A9"), r"c:\a#b\é");
+        assert_eq!(clean_arg("file://server/share/x"), r"\\server\share\x");
+        assert_eq!(clean_arg("file://localhost/C:/x"), r"C:\x");
+        assert_eq!(percent_decode("100%"), "100%");
+        assert_eq!(percent_decode("%4"), "%4");
+        assert_eq!(percent_decode("a%zzb%41"), "a%zzbA");
         assert_eq!(clean_arg("."), ".");
         assert_eq!(clean_arg(r"C:\My%20Project"), r"C:\My%20Project");
         let c = parse([r#"C:\a b" C:\c"#.to_string()]);
@@ -102,8 +109,41 @@ mod quoting_tests {
     }
 }
 
+/// The Windows path of a `file:` URL (`file:///C:/a%20b` is `C:\a b`, `file://server/share`
+/// is `\\server\share`), percent-decoded as UTF-8; None for anything else.
+pub fn file_url_path(u: &str) -> Option<String> {
+    let rest = u.get(..7).filter(|p| p.eq_ignore_ascii_case("file://")).map(|_| &u[7..])?;
+    // file:///C:/x has an empty host; file://localhost/C:/x names this machine
+    let local = rest.strip_prefix('/').or_else(|| rest.get(..10).filter(|h| h.eq_ignore_ascii_case("localhost/")).map(|_| &rest[10..]));
+    let p = match local {
+        Some(local) => local.to_string(),
+        None => format!("//{rest}"),
+    };
+    Some(percent_decode(&p).replace('/', "\\"))
+}
+
+/// Decodes `%XX` escapes as UTF-8 bytes; a `%` not followed by two hex digits stays as it is.
+pub fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let hex = |i: usize| b.get(i).and_then(|&c| (c as char).to_digit(16));
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            if let (Some(h), Some(l)) = (hex(i + 1), hex(i + 2)) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Strips the `\\?\` verbatim prefix produced by `canonicalize`.
-fn simplify(p: PathBuf) -> PathBuf {
+pub fn simplify(p: PathBuf) -> PathBuf {
     let s = p.to_string_lossy();
     if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
         return PathBuf::from(format!(r"\\{rest}"));
@@ -208,7 +248,15 @@ fn set_reg(key: &str, value: Option<&str>, data: &str) -> bool {
     }
 }
 
-const MENU_KEYS: [(&str, &str); 2] = [(r"Software\Classes\Directory\shell\DevDeck", "%V"), (r"Software\Classes\Directory\Background\shell\DevDeck", "%V")];
+/// "Open with DevDeck" entries (key under HKCU, placeholder of the clicked item): folders,
+/// a folder's background, drives, and files (`*`), which open the file's repository with the
+/// file's changes shown. `%V` is the folder (also of a background click), `%1` the file.
+const MENU_KEYS: [(&str, &str); 4] = [
+    (r"Software\Classes\Directory\shell\DevDeck", "%V"),
+    (r"Software\Classes\Directory\Background\shell\DevDeck", "%V"),
+    (r"Software\Classes\Drive\shell\DevDeck", "%V"),
+    (r"Software\Classes\*\shell\DevDeck", "%1"),
+];
 /// Keys written by versions released under the old "GitGui" name.
 const LEGACY_MENU_KEYS: [&str; 2] = [r"Software\Classes\Directory\shell\GitGui", r"Software\Classes\Directory\Background\shell\GitGui"];
 
@@ -218,13 +266,19 @@ pub fn install_context_menu() -> Result<(), String> {
     delete_keys(LEGACY_MENU_KEYS.iter().copied());
     let exe = exe.display().to_string();
     for (key, arg) in MENU_KEYS {
-        let ok = set_reg(key, None, "Open with DevDeck") && set_reg(key, Some("Icon"), &exe) && set_reg(&format!(r"{key}\command"), None, &format!("\"{exe}\" \"{arg}\""));
+        let ok = set_reg(key, None, "Open with DevDeck") && set_reg(key, Some("Icon"), &exe) && set_reg(&format!(r"{key}\command"), None, &menu_command(&exe, arg));
         if !ok {
             return Err(format!("Unable to write registry key HKCU\\{key}"));
         }
     }
     refresh_shell_icons();
     Ok(())
+}
+
+/// The command line of a menu entry: the exe and the clicked item, both quoted (a drive root
+/// arrives as `D:"`, which `clean_arg` repairs).
+fn menu_command(exe: &str, arg: &str) -> String {
+    format!("\"{exe}\" \"{arg}\"")
 }
 
 pub fn uninstall_context_menu() {
@@ -258,6 +312,18 @@ mod tests {
 
     fn args(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn context_menu_keys() {
+        let keys: Vec<&str> = MENU_KEYS.iter().map(|(k, _)| *k).collect();
+        assert_eq!(keys, [r"Software\Classes\Directory\shell\DevDeck", r"Software\Classes\Directory\Background\shell\DevDeck", r"Software\Classes\Drive\shell\DevDeck", r"Software\Classes\*\shell\DevDeck"]);
+        // files pass the file itself, the others the folder
+        assert_eq!(MENU_KEYS.iter().filter(|(_, a)| *a == "%1").count(), 1);
+        assert!(MENU_KEYS.iter().all(|(k, _)| k.starts_with(r"Software\Classes\") && k.ends_with(r"\shell\DevDeck")));
+        assert_eq!(menu_command(r"C:\Tools\devdeck.exe", "%1"), r#""C:\Tools\devdeck.exe" "%1""#);
+        // a drive root from the Drive entry comes back as the drive
+        assert_eq!(parse([r#"D:""#.to_string()]).paths, [r"D:\"]);
     }
 
     #[test]

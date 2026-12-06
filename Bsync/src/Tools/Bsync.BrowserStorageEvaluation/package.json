@@ -1,0 +1,11 @@
+{
+  "name": "bsync-browser-storage-evaluation",
+  "private": true,
+  "description": "E2: IndexedDB (main thread) against SQLite-WASM on OPFS (dedicated worker) for the IndexedDB store's access patterns.",
+  "dependencies": {
+    "@sqlite.org/sqlite-wasm": "3.54.1-build1"
+  },
+  "devDependencies": {
+    "playwright-core": "1.63.0"
+  }
+}

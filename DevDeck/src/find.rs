@@ -27,6 +27,10 @@ pub const MATCH_LIMIT: usize = 19999;
 const MAX_INSTS: usize = 5000;
 const MAX_REPEAT: u32 = 1000;
 const MAX_DEPTH: usize = 200;
+/// Capture groups, and capture slots of the VM's thread lists (instructions times slots): each
+/// list keeps the captures of every instruction.
+const MAX_GROUPS: usize = 256;
+const MAX_CAP_SLOTS: usize = 1 << 18;
 const HISTORY: usize = 20;
 
 // ------------------------------------------------------------------ text helpers
@@ -51,8 +55,10 @@ fn upper1(c: char) -> char {
     }
 }
 
+/// A word char of VS Code's `editor.wordSeparators` (whole word matching, the word at the
+/// caret): anything but whitespace and the separators, so `€foo` doesn't hold the word `foo`.
 fn is_word(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
+    crate::editor::class(c) == 2
 }
 
 /// `\w` of JavaScript regular expressions (ASCII).
@@ -312,6 +318,14 @@ impl Parser {
     fn starts(&self, p: &str) -> bool {
         p.chars().enumerate().all(|(k, c)| self.peek_at(k) == Some(c))
     }
+    /// Numbers a new capture group.
+    fn group(&mut self) -> Result<usize, String> {
+        if self.groups >= MAX_GROUPS {
+            return Err("Regular expression has too many groups".into());
+        }
+        self.groups += 1;
+        Ok(self.groups)
+    }
     fn class(&mut self, neg: bool, items: Vec<Item>) -> Node {
         self.classes.push(Class { neg, items });
         Node::Class(self.classes.len() - 1)
@@ -407,7 +421,7 @@ impl Parser {
         if matches!(self.peek(), Some('*' | '+' | '?')) || self.braces().is_some() {
             return Err("Nothing to repeat".into());
         }
-        // `\r?` (an empty node: lines have no carriage returns) stays empty
+        // `\r?` before `\n` (an empty node: lines have no carriage returns) stays empty
         if matches!(atom, Node::Empty) {
             return Ok(Node::Empty);
         }
@@ -432,13 +446,11 @@ impl Parser {
                             break;
                         }
                     }
-                    self.groups += 1;
-                    Some(self.groups)
+                    Some(self.group()?)
                 } else if self.peek() == Some('?') {
                     return Err("Invalid group".into());
                 } else {
-                    self.groups += 1;
-                    Some(self.groups)
+                    Some(self.group()?)
                 };
                 let inner = self.alt()?;
                 if !self.eat(')') {
@@ -464,31 +476,76 @@ impl Parser {
         })
     }
 
-    /// A char escape shared by classes and the rest: \n \t \xHH \uHHHH \u{H...} and so on.
-    fn char_escape(&mut self, c: char) -> Option<char> {
-        let hex = |p: &mut Parser, n: usize| -> Option<char> {
-            let s: String = (0..n).map(|k| p.peek_at(k)).collect::<Option<String>>()?;
-            let v = u32::from_str_radix(&s, 16).ok()?;
-            p.i += n;
-            char::from_u32(v)
-        };
-        Some(match c {
+    /// The value of the `n` hex digits at `k` chars from the current position.
+    fn hex_at(&self, k: usize, n: usize) -> Option<u32> {
+        let s: String = (0..n).map(|j| self.peek_at(k + j)).collect::<Option<String>>()?;
+        // from_str_radix also takes a sign
+        if !s.chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        u32::from_str_radix(&s, 16).ok()
+    }
+
+    /// A char escape shared by classes and the rest: \n \t \xHH \uHHHH (a surrogate pair of
+    /// them is one char) \u{H...} \cX and so on; None for other escapes, Err for a \u or \c
+    /// escape that isn't a char.
+    fn char_escape(&mut self, c: char) -> Result<Option<char>, String> {
+        let bad = || Err("Invalid Unicode escape".to_string());
+        Ok(Some(match c {
             'n' => '\n',
             't' => '\t',
             'f' => '\x0C',
             'v' => '\x0B',
             '0' => '\0',
-            'x' => hex(self, 2).unwrap_or('x'),
+            'x' => match self.hex_at(0, 2) {
+                Some(v) => {
+                    self.i += 2;
+                    char::from_u32(v).unwrap()
+                }
+                None => 'x',
+            },
             'u' if self.peek() == Some('{') => {
-                let end = (self.i..self.s.len()).find(|&k| self.s[k] == '}')?;
-                let v: String = self.s[self.i + 1..end].iter().collect();
-                let ch = char::from_u32(u32::from_str_radix(&v, 16).ok()?)?;
+                let Some(end) = (self.i..self.s.len()).find(|&k| self.s[k] == '}') else { return bad() };
+                let n = end - self.i - 1;
+                let Some(v) = (n > 0).then(|| self.hex_at(1, n)).flatten() else { return bad() };
+                let Some(ch) = char::from_u32(v) else { return bad() };
                 self.i = end + 1;
                 ch
             }
-            'u' => hex(self, 4).unwrap_or('u'),
-            _ => return None,
-        })
+            'u' => match self.hex_at(0, 4) {
+                Some(hi @ 0xD800..=0xDBFF) => {
+                    // a high surrogate and the low one after it, as `😀`
+                    let lo = if self.peek_at(4) == Some('\\') && self.peek_at(5) == Some('u') { self.hex_at(6, 4) } else { None };
+                    let Some(lo @ 0xDC00..=0xDFFF) = lo else { return bad() };
+                    self.i += 10;
+                    char::from_u32(0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00)).unwrap()
+                }
+                Some(v) => {
+                    let Some(ch) = char::from_u32(v) else { return bad() };
+                    self.i += 4;
+                    ch
+                }
+                None => 'u',
+            },
+            // a control char, as `\cJ` (a line feed)
+            'c' => match self.peek() {
+                Some(l) if l.is_ascii_alphabetic() => {
+                    self.i += 1;
+                    char::from_u32(l as u32 % 32).unwrap()
+                }
+                _ => return Err("Invalid escape \\c".into()),
+            },
+            _ => return Ok(None),
+        }))
+    }
+
+    /// The escapes that are errors everywhere: Unicode properties and named backreferences.
+    fn unsupported_escape(c: char) -> Result<(), String> {
+        match c {
+            'p' | 'P' => Err("Unicode property escapes are not supported".into()),
+            'k' => Err("Backreferences are not supported".into()),
+            _ => Ok(()),
+        }
     }
 
     fn escape(&mut self) -> Result<Node, String> {
@@ -500,10 +557,16 @@ impl Parser {
             's' | 'S' => self.class(false, vec![Item::Space(c == 'S')]),
             'b' => Node::Look(Look::Word),
             'B' => Node::Look(Look::NotWord),
-            // lines have no carriage returns: `\r\n` matches a line break of any file
-            'r' => Node::Empty,
+            // lines have no carriage returns: `\r\n` (or `\r?\n`) matches a line break of any file;
+            // any other `\r` is a char no line has, so it finds nothing, like VS Code (an empty
+            // node would match everywhere)
+            'r' if self.starts("\\n") || self.starts("?\\n") => Node::Empty,
+            'r' => Node::Char('\r'),
             '1'..='9' => return Err("Backreferences are not supported".into()),
-            _ => Node::Char(self.char_escape(c).unwrap_or(c)),
+            _ => {
+                Self::unsupported_escape(c)?;
+                Node::Char(self.char_escape(c)?.unwrap_or(c))
+            }
         })
     }
 
@@ -522,7 +585,10 @@ impl Parser {
             's' | 'S' => Err(Item::Space(e == 'S')),
             'b' => Ok('\x08'),
             'r' => Ok('\r'),
-            _ => Ok(self.char_escape(e).unwrap_or(e)),
+            _ => {
+                Self::unsupported_escape(e)?;
+                Ok(self.char_escape(e)?.unwrap_or(e))
+            }
         })
     }
 
@@ -689,10 +755,14 @@ fn compile(src: &str, ci: bool) -> Result<Prog, String> {
     c.push(Inst::Save(1));
     c.push(Inst::Match);
     let insts = c.insts;
+    let ncap = 2 * (p.groups + 1);
+    if insts.len() * ncap > MAX_CAP_SLOTS {
+        return Err("Regular expression is too large".into());
+    }
     let first = first_chars(&insts);
     // nothing jumps over the leading chars, so every match starts with them
     let prefix = if ci { String::new() } else { insts[1..].iter().map_while(|i| if let Inst::Char(c) = i { Some(*c) } else { None }).take_while(|c| *c != '\n').collect() };
-    Ok(Prog { insts, classes: p.classes, ncap: 2 * (p.groups + 1), ci, multi: multiline_source(src), first, prefix })
+    Ok(Prog { insts, classes: p.classes, ncap, ci, multi: multiline_source(src), first, prefix })
 }
 
 /// The chars every match starts with, when there are only a few (else None).
@@ -957,19 +1027,16 @@ fn re_scan(vm: &mut Vm, prog: &Prog, word: bool, lines: &[String], mut p: P, sin
             return true;
         }
         let (s, e) = (vm.found[0].unwrap(), vm.found[1].unwrap());
-        // not a whole word: the search goes on from the next char (an empty match also moves on)
+        // not a whole word: the search goes on from the match's end, like VS Code (going on from
+        // the next char instead is quadratic); an empty match moves on one char
         let skip = word && !word_ok(lines, s, e);
         if !skip && !f(s, e, &vm.found) {
             return false;
         }
-        p = if skip || e == s {
-            match char_at(lines, s, single) {
-                Some((_, np)) => np,
-                None => return true,
-            }
-        } else {
-            e
-        };
+        // a match (even one skipped by whole word) that ends where the text ends is the last one,
+        // like VS Code's Searcher: otherwise `.*` or `a*` would match again, empty, after it
+        let Some((_, next)) = char_at(lines, e, single) else { return true };
+        p = if e == s { next } else { e };
     }
 }
 
@@ -1061,6 +1128,9 @@ impl Search {
         match &self.kind {
             Kind::Multi(parts) => {
                 let n = parts.len();
+                // the end of the last match: matches don't overlap (a line can end one match and
+                // start the next, as in `\n\n` over blank lines)
+                let mut next = from;
                 'lines: for l in from.0..lines.len() {
                     if l + n > lines.len() {
                         return;
@@ -1068,7 +1138,7 @@ impl Search {
                     let line = &lines[l];
                     let Some(sb) = suffix_at(line, &parts[0], self.case) else { continue };
                     let sc = line[..sb].chars().count();
-                    if l == from.0 && sc < from.1 {
+                    if (l, sc) < next {
                         continue;
                     }
                     for k in 1..n - 1 {
@@ -1087,6 +1157,7 @@ impl Search {
                     if !f(s, e, &[]) {
                         return;
                     }
+                    next = (e.l, e.c);
                 }
             }
             Kind::Re(prog) => {
@@ -1369,8 +1440,9 @@ pub struct Find {
     pub regex: bool,
     pub preserve: bool,
     pub query: String,
-    /// Find in Selection: the document's id and the range searched.
-    pub scope: Option<(u64, Range)>,
+    /// Find in Selection: the id of the document searched; the range is its `ed.find_scope`,
+    /// which the edits move along.
+    pub scope: Option<u64>,
     /// Why the regular expression is invalid.
     pub error: Option<String>,
     search: Option<Search>,
@@ -1552,10 +1624,10 @@ impl App {
     fn find_scope(&self) -> Option<Range> {
         let (uid, _) = self.find_doc()?;
         let MainView::File(f) = &self.view else { return None };
-        let (u, (a, b)) = self.find.scope?;
-        if u != uid {
+        if self.find.scope != Some(uid) {
             return None;
         }
+        let (a, b) = f.ed.find_scope?;
         let clamp = |p: Pos| {
             let l = p.0.min(f.lines.len() - 1);
             (l, p.1.min(char_len(&f.lines[l])))
@@ -1601,13 +1673,31 @@ impl App {
         }
     }
 
-    /// The current match: the selection of an editable view, the found range of a read-only one.
+    /// The current match: the selection of an editable view (or the caret, on an empty match
+    /// such as `^` or `\b`), the found range of a read-only one.
     fn find_current(&self) -> Option<Range> {
         match &self.view {
-            MainView::File(f) if f.ed.editable => f.sel(),
+            MainView::File(f) if f.ed.editable => f.sel().or_else(|| Some((f.ed.cur, f.ed.cur)).filter(|c| self.find.matches.binary_search(c).is_ok())),
             MainView::File(f) => self.find.cur.filter(|c| c.0 == f.ed.uid.0).map(|c| c.1),
             _ => None,
         }
+    }
+
+    /// The current match with the matches up to date, also an empty match at the caret past the
+    /// ones kept (when there are too many to keep them all).
+    fn find_current_now(&mut self) -> Option<Range> {
+        self.find_update();
+        if let Some(c) = self.find_current() {
+            return Some(c);
+        }
+        let scope = self.find_scope();
+        let MainView::File(f) = &self.view else { return None };
+        if !f.ed.editable || f.sel().is_some() || !self.find.capped || self.find.matches.last().is_some_and(|m| m.0 >= f.ed.cur) {
+            return None;
+        }
+        let at = (f.ed.cur, f.ed.cur);
+        let s = self.find.search.as_mut()?;
+        (s.next(&f.lines, f.ed.cur, scope) == Some(at)).then_some(at)
     }
 
     /// "3 of 17", "? of 17", "No results" (empty with no query).
@@ -1662,6 +1752,9 @@ impl App {
         }
         self.find.open = false;
         self.find.scope = None;
+        if let MainView::File(f) = &mut self.view {
+            f.ed.find_scope = None;
+        }
         self.find.cur = None;
         self.find_place();
         self.focus = Focus::Main;
@@ -1698,7 +1791,7 @@ impl App {
             (MainView::File(f), None) if f.ed.editable => f.ed.cur,
             _ => self.find_top_pos(),
         };
-        if let Some(r) = self.find_from(start, false, true) {
+        if let Some(r) = self.find_from(start, false, None) {
             self.find_select(r);
         }
         self.invalidate();
@@ -1720,12 +1813,10 @@ impl App {
     }
 
     /// The match at or after `from` (`back`: the last one before it), wrapping around.
-    /// `inclusive` accepts a match starting exactly at `from` going forward.
-    fn find_from(&mut self, from: Pos, back: bool, inclusive: bool) -> Option<Range> {
+    /// Going forward, `cur` (the current match) is passed over: it starts at `from` when empty.
+    fn find_from(&mut self, from: Pos, back: bool, cur: Option<Range>) -> Option<Range> {
         self.find_update();
         let scope = self.find_scope();
-        // going forward, the current match itself is passed over (it starts at `from` when empty)
-        let cur = if inclusive { None } else { self.find_current() };
         if !self.find.capped {
             let m = &self.find.matches;
             if m.is_empty() {
@@ -1783,7 +1874,7 @@ impl App {
         // with word wrap: the visual row of the match's start, and no sideways scrolling
         let cols = self.wrap_cols().filter(|_| self.wrap_map().is_some());
         let sub = cols.map_or(0, |c| {
-            let segs = crate::wrap::segments(&f.lines[r.0 .0], Some(c));
+            let segs = f.segs(r.0 .0, Some(c));
             crate::wrap::seg_of(&segs, r.0 .1)
         });
         let row = crate::wrap::vrow(self.wrap_map(), row) + sub;
@@ -1824,7 +1915,8 @@ impl App {
             win::set_text(self.find.find_edit, &self.find.query.clone());
         }
         self.find.remember();
-        let cur = self.find_current();
+        // an empty match at the caret is the current one, so that the next match is another one
+        let cur = self.find_current_now();
         let from = match (&self.view, cur) {
             (_, Some(c)) => {
                 if back {
@@ -1837,8 +1929,7 @@ impl App {
             _ => self.find_top_pos(),
         };
         // a read-only view without a current match starts at the top of the view
-        let inclusive = cur.is_none();
-        if let Some(r) = self.find_from(from, back, inclusive) {
+        if let Some(r) = self.find_from(from, back, cur) {
             self.find_select(r);
         }
         self.invalidate();
@@ -1886,6 +1977,9 @@ impl App {
     fn find_toggle_scope(&mut self) {
         if self.find_scope().is_some() {
             self.find.scope = None;
+            if let MainView::File(f) = &mut self.view {
+                f.ed.find_scope = None;
+            }
         } else {
             let MainView::File(f) = &self.view else { return };
             if !f.ed.editable {
@@ -1899,9 +1993,10 @@ impl App {
             if a > b {
                 a = b;
             }
-            self.find.scope = Some((f.ed.uid.0, (a, b)));
+            self.find.scope = Some(f.ed.uid.0);
             // the selection becomes the scope: the caret goes to its start
             if let MainView::File(f) = &mut self.view {
+                f.ed.find_scope = Some((a, b));
                 f.move_to(a, false);
             }
         }
@@ -1942,10 +2037,11 @@ impl App {
         self.find.remember();
         let rep = self.find_rep_text();
         let preserve = self.find.preserve;
-        let (uid, _) = self.find_doc().unwrap_or((0, 0));
+        // the selection, or the caret on an empty match (`^`, `$`...)
+        let cur = self.find_current_now();
         let MainView::File(f) = &mut self.view else { return };
         let Some(search) = self.find.search.as_mut() else { return };
-        let Some((a, b)) = f.sel() else {
+        let Some((a, b)) = cur else {
             self.find_move(false);
             return;
         };
@@ -1962,15 +2058,13 @@ impl App {
             return;
         };
         let new_end = crate::editor::end_of(a, &text);
+        // the edit moves the scope along
         f.edit_range(a, b, &text);
-        if let Some((u, sc)) = self.find.scope.as_mut() {
-            if *u == uid {
-                sc.1 = shift(sc.1, b, new_end);
-            }
-        }
         self.after_find_edit();
-        // the next match after the replaced text
-        if let Some(r) = self.find_from(new_end, false, true) {
+        // the next match after the replaced text; after an empty one, not an empty match right
+        // there (`$` or `\b` match again after the new text), so replacing goes on
+        let pass = (a == b).then_some((new_end, new_end));
+        if let Some(r) = self.find_from(new_end, false, pass) {
             self.find_select(r);
         }
         self.invalidate();
@@ -1986,13 +2080,12 @@ impl App {
         let rep = self.find_rep_text();
         let preserve = self.find.preserve;
         let scope = self.find_scope();
-        let (uid, _) = self.find_doc().unwrap_or((0, 0));
         let MainView::File(f) = &mut self.view else { return };
         let Some(search) = self.find.search.as_mut() else { return };
         let regex = search.is_regex();
         let (from, end) = (scope.map_or((0, 0), |s| s.0), scope.map(|s| s.1));
         let mut out = String::new();
-        let mut first: Option<usize> = None;
+        let mut first: Option<P> = None;
         let mut last = P::default();
         let mut count = 0usize;
         let lines = &f.lines;
@@ -2005,14 +2098,11 @@ impl App {
                     return true;
                 }
             }
-            let copy_from = match first {
-                None => {
-                    first = Some(s.l);
-                    P { l: s.l, c: 0, b: 0 }
-                }
-                Some(_) => last,
-            };
-            push_text(&mut out, lines, copy_from, s);
+            if first.is_none() {
+                first = Some(s);
+            } else {
+                push_text(&mut out, lines, last, s);
+            }
             out.push_str(&replacement(&rep, regex, lines, s, e, caps, preserve));
             last = e;
             count += 1;
@@ -2022,12 +2112,12 @@ impl App {
             self.info("No results to replace.");
             return;
         };
-        let line_end = P { l: last.l, c: char_len(&f.lines[last.l]), b: f.lines[last.l].len() };
-        push_text(&mut out, &f.lines, last, line_end);
+        // the edit spans the first match to the last one only, so the text around them (and the
+        // Find in Selection scope, which the edit moves along) keeps its place
         let (cur, anchor) = (f.ed.cur, f.ed.anchor);
-        let old_end = line_end.pos();
-        let new_end = crate::editor::end_of((first, 0), &out);
-        f.edit_range((first, 0), old_end, &out);
+        let old_end = last.pos();
+        let new_end = crate::editor::end_of(first.pos(), &out);
+        f.edit_range(first.pos(), old_end, &out);
         // the caret stays where it was (moved along when it was after the replaced text)
         let clamp = |f: &crate::app::FileView, p: Pos| {
             let p = shift(p, old_end, new_end);
@@ -2037,11 +2127,6 @@ impl App {
         let (c, a) = (clamp(f, cur), clamp(f, anchor));
         f.move_to(a, false);
         f.move_to(c, true);
-        if let Some((u, sc)) = self.find.scope.as_mut() {
-            if *u == uid {
-                sc.1 = shift(sc.1, old_end, new_end);
-            }
-        }
         self.after_find_edit();
         self.info(format!("Replaced {count} occurrence{}.", if count == 1 { "" } else { "s" }));
         self.invalidate();
@@ -2145,15 +2230,28 @@ impl App {
     }
 
     /// Alt shortcuts of the editor area: Alt+Z (word wrap), Alt+Shift+R (reveal the active
-    /// file in the Explorer), and the find widget's options while the editor or the widget
-    /// has the keyboard.
+    /// file in the Explorer), the editor's line commands (editlines.rs), and the find widget's
+    /// options while the editor or the widget has the keyboard.
     pub fn alt_key(&mut self, vk: u16) -> bool {
         if vk == 0x52 && crate::key_down(VK_SHIFT) && !crate::key_down(VK_CONTROL) {
             self.exec(Cmd::RevealInExplorer);
             return true;
         }
+        // Shift+Alt+F in the Explorer: Find in Folder
+        if vk == 0x46 && crate::key_down(VK_SHIFT) && !crate::key_down(VK_CONTROL) && self.focus == Focus::Explorer && self.explorer_active() {
+            self.explorer_find_in_folder(self.explorer_target());
+            return true;
+        }
+        if self.editor_alt_key(vk) {
+            return true;
+        }
         if vk == 0x5A && matches!(self.view, MainView::File(_) | MainView::Diff(_)) {
             self.toggle_word_wrap();
+            return true;
+        }
+        // Alt+F5 / Shift+Alt+F5: Show Next / Previous Change of the editor's quick diff
+        if vk == 0x74 && self.editable_view() {
+            self.exec(if crate::key_down(VK_SHIFT) { Cmd::ShowPrevChange } else { Cmd::ShowNextChange });
             return true;
         }
         self.focus == Focus::Main && self.find_alt_key(vk)
@@ -2190,6 +2288,9 @@ impl App {
     }
 
     pub fn find_click(&mut self, what: u8) {
+        if what >= crate::term_find::TF_BASE {
+            return self.term_find_click(what);
+        }
         match what {
             F_TOGGLE => self.find_toggle_replace(),
             F_CASE | F_WORD | F_REGEX | F_PRESERVE => self.find_toggle(what),
@@ -2207,6 +2308,9 @@ impl App {
     }
 
     pub fn find_tooltip(&self, what: u8) -> Option<String> {
+        if what >= crate::term_find::TF_BASE {
+            return self.term_find_tooltip(what);
+        }
         Some(
             match what {
                 F_TOGGLE => "Toggle Replace",
@@ -2389,6 +2493,15 @@ impl App {
     /// Match highlights of one line of a file view: the find-in-selection range, the matches,
     /// and (`current`) the current match.
     pub fn paint_find_line(&self, g: &Gfx, li: usize, line: &str, y: i32, x0: i32, clip: &RECT, current: bool) {
+        self.paint_find_row(g, li, line, y, x0, clip, current, (0, 0, 0));
+    }
+
+    /// `paint_find_line` for the part of a line from `from` (char column, visual column) on:
+    /// a wrapped row's start, or a point at or left of the view. The chars before it are not
+    /// walked, and the matches before it are skipped with a binary search, so the rows of a huge
+    /// one-line file paint as fast as short lines.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_find_row(&self, g: &Gfx, li: usize, line: &str, y: i32, x0: i32, clip: &RECT, current: bool, from: crate::editor::At) {
         if !self.find_visible() {
             return;
         }
@@ -2397,23 +2510,14 @@ impl App {
         // a column is never left of its char column (tabs only widen): matches starting past
         // the view are skipped, and the visual columns are worked out in one pass over the line
         let max_col = ((clip.right - x0) / mw).max(0) as usize + 1;
-        let len = char_len(line);
-        let (mut col, mut vis, mut chars) = (0usize, 0usize, line.chars());
-        let mut vcol_at = |target: usize| -> usize {
-            while col < target {
-                let Some(ch) = chars.next() else { break };
-                vis += if ch == '\t' { crate::editor::TAB - vis % crate::editor::TAB } else { 1 };
-                col += 1;
-            }
-            vis + (target - col)
-        };
+        let mut vcol_at = vcol_walker(line, from);
         let mut fill = |g: &Gfx, a: Pos, b: Pos, color: u32| {
             if li < a.0 || li > b.0 {
                 return;
             }
             let c0 = if li == a.0 { vcol_at(a.1) } else { 0 } as i32;
             // the line break of a line the range continues past shows as one cell
-            let c1 = if li == b.0 { vcol_at(b.1) } else { vcol_at(len) + 1 } as i32;
+            let c1 = if li == b.0 { vcol_at(b.1) } else { vcol_at(usize::MAX) + 1 } as i32;
             let r = rect((x0 + c0 * mw).max(clip.left), y, (x0 + c1 * mw).min(clip.right), y + lh);
             if r.right > r.left {
                 g.fill(&r, color);
@@ -2424,27 +2528,23 @@ impl App {
             if let Some((a, b)) = self.find_scope() {
                 fill(g, a, b, self.t.find_range);
             }
-            self.paint_find_matches(g, li, line, y, x0, clip, cur, max_col);
+            self.paint_find_matches(g, li, line, y, x0, clip, cur, max_col, from);
         } else if let Some((a, b)) = cur.filter(|c| self.find.matches.binary_search(c).is_ok()) {
             fill(g, a, b, self.t.find_current);
         }
     }
 
-    fn paint_find_matches(&self, g: &Gfx, li: usize, line: &str, y: i32, x0: i32, clip: &RECT, cur: Option<Range>, max_col: usize) {
+    #[allow(clippy::too_many_arguments)]
+    fn paint_find_matches(&self, g: &Gfx, li: usize, line: &str, y: i32, x0: i32, clip: &RECT, cur: Option<Range>, max_col: usize, from: crate::editor::At) {
         let mw = self.fonts.mono_w.max(1);
         let lh = self.line_h();
-        let (mut col, mut vis, mut chars) = (0usize, 0usize, line.chars());
-        let mut vcol_at = |target: usize| -> usize {
-            while col < target {
-                let Some(ch) = chars.next() else { break };
-                vis += if ch == '\t' { crate::editor::TAB - vis % crate::editor::TAB } else { 1 };
-                col += 1;
-            }
-            vis + (target - col)
-        };
-        let len = char_len(line);
+        let mut vcol_at = vcol_walker(line, from);
+        // the line's end, for a match going on past it
+        let len = usize::MAX;
         let m = &self.find.matches;
-        let mut i = m.partition_point(|r| r.1 < (li, 0));
+        // the matches are sorted and don't overlap, so their ends are sorted too: the first one
+        // ending at or after `from`
+        let mut i = m.partition_point(|r| r.1 < (li, from.0));
         while i < m.len() && m[i].0 .0 <= li {
             let (a, b) = m[i];
             i += 1;
@@ -2489,6 +2589,25 @@ impl App {
             last = y;
             g.fill(&rect(x0, y - h / 2, track.right, y - h / 2 + h), self.t.find_mark);
         }
+    }
+}
+
+/// Visual columns of char columns of `line`, asked for in increasing order: one walk along the
+/// line from `from`. `usize::MAX` is the line's end; a column before `from` gets one at or right
+/// of its own but never right of `from`'s, which is only ever cut off by the view's left edge.
+fn vcol_walker(line: &str, from: crate::editor::At) -> impl FnMut(usize) -> usize + '_ {
+    let (mut col, mut vis, b) = from;
+    let mut chars = line[b..].chars();
+    move |target: usize| -> usize {
+        if target < col {
+            return vis.saturating_sub(col - target);
+        }
+        while col < target {
+            let Some(ch) = chars.next() else { return vis + if target == usize::MAX { 0 } else { target - col } };
+            vis += if ch == '\t' { crate::editor::TAB - vis % crate::editor::TAB } else { 1 };
+            col += 1;
+        }
+        vis
     }
 }
 
@@ -2563,6 +2682,15 @@ mod tests {
         assert_eq!(all("TWO\nTHR", text, false, false, false), [((1, 0), (2, 3)), ((3, 0), (4, 3))]);
         assert_eq!(all("e\ntwo\nt", text, true, false, false), [((0, 2), (2, 1)), ((2, 4), (4, 1))]);
         assert_eq!(all("\n", "a\nb\nc", true, false, false).len(), 2);
+        // matches don't overlap, like a regex (Replace All relies on it)
+        assert_eq!(all("\n\n", "a\n\n\nb", true, false, false), [((0, 1), (2, 0))]);
+        assert_eq!(all("a\na", "a\na\na", true, false, false), [((0, 0), (1, 1))]);
+        assert_eq!(all("\n\n", "a\n\n\n\nb", true, false, false), [((0, 1), (2, 0)), ((2, 0), (4, 0))]);
+        let l = lines("a\n\n\nb");
+        let mut s = Search::new("\n\n", true, false, false).unwrap().unwrap();
+        // lines 0..=2 ("a", "", "") become "a\n" + "": one blank line less
+        let (first, end, text, n) = replace_lines(&mut s, &l, "\n", false, &mut |_, _| true).unwrap();
+        assert_eq!((first, end, text.as_str(), n), (0, (2, 0), "a\n", 1));
     }
 
     #[test]
@@ -2608,6 +2736,108 @@ mod tests {
         assert_eq!(re(r"a{x", "a{x"), ["a{x"]);
         // huge repetitions are refused instead of exhausting memory
         assert!(Search::new("(a{1000}){1000}", true, false, true).is_err());
+    }
+
+    #[test]
+    fn capture_groups_are_limited() {
+        // the VM keeps every group's captures per instruction: thousands of groups would take GBs
+        assert!(Search::new(&"()".repeat(2490), true, false, true).is_err());
+        assert!(Search::new(&"(a)".repeat(MAX_GROUPS + 1), true, false, true).is_err());
+        assert!(Search::new(&format!("({})", "(a)".repeat(250)), true, false, true).is_err());
+        assert_eq!(re(&"(a)".repeat(50), &"a".repeat(50)).len(), 1);
+    }
+
+    #[test]
+    fn unicode_escapes() {
+        // a surrogate pair is one char, not "uu"
+        assert_eq!(re(r"😀", "uu \u{1F600}"), ["\u{1F600}"]);
+        assert_eq!(re(r"[😀]", "uu \u{1F600}"), ["\u{1F600}"]);
+        assert_eq!(re(r"\u{1F600}", "\u{1F600}"), ["\u{1F600}"]);
+        assert_eq!(re(r"é", "caf\u{e9}"), ["\u{e9}"]);
+        for bad in [r"\uD83D", r"\uDE00", r"\uD83Dx", r"\uD83DA", r"\u{110000}", r"\u{D800}", r"\u{}", r"\u{12", r"[\uD83D]"] {
+            assert!(Search::new(bad, true, false, true).is_err(), "{bad}");
+        }
+        // too few hex digits: a plain char, as before
+        assert_eq!(re(r"\u12", "u12"), ["u12"]);
+        assert_eq!(re(r"\x+", "xx"), ["xx"]);
+    }
+
+    #[test]
+    fn unsupported_escapes_are_errors() {
+        for bad in [r"\p{L}", r"\P{L}", r"\k<a>", r"(?<a>x)\k<a>", r"[\p{L}]", r"[^\P{L}]", r"[\k]", r"\c1", r"\c", r"[\c_]"] {
+            assert!(Search::new(bad, true, false, true).is_err(), "{bad}");
+        }
+        // control escapes are chars
+        assert_eq!(re(r"a\cIb", "a\tb"), ["a\tb"]);
+        assert_eq!(re(r"[\ci]", "a\tb"), ["\t"]);
+    }
+
+    #[test]
+    fn whole_word_regex_goes_on_from_the_match_end() {
+        // a match that isn't a whole word isn't searched again from each of its chars
+        let text = format!("{}B", "a".repeat(20000));
+        let t = std::time::Instant::now();
+        assert!(all("[a-z]+", &text, true, true, true).is_empty());
+        assert!(t.elapsed().as_secs() < 2);
+        assert_eq!(all(r"\w+", "foo foobar foo", true, true, true), [((0, 0), (0, 3)), ((0, 4), (0, 10)), ((0, 11), (0, 14))]);
+        assert_eq!(all("foo", "foo foobar foo", true, true, true), [((0, 0), (0, 3)), ((0, 11), (0, 14))]);
+        assert_eq!(all("a+", "aab aa", true, true, true), [((0, 4), (0, 6))]);
+    }
+
+    #[test]
+    fn whole_words_end_at_vs_code_word_separators() {
+        // any char but whitespace and editor.wordSeparators is part of a word
+        assert!(all("foo", "€foo foo_ é", true, true, false).is_empty());
+        assert_eq!(all("foo", "a.foo-(foo)", true, true, false), [((0, 2), (0, 5)), ((0, 7), (0, 10))]);
+        assert_eq!(all("foo", "x\nfoo\ny", true, true, false), [((1, 0), (1, 3))]);
+        assert_eq!(word_at("let €foo = 1", 6).as_deref(), Some("€foo"));
+    }
+
+    #[test]
+    fn vcol_walker_starts_from_a_known_point() {
+        let line = "a\tbc\td";
+        let mut w = vcol_walker(line, (2, 4, 2));
+        assert_eq!(w(1), 3);
+        assert_eq!(w(3), 5);
+        assert_eq!(w(5), 8);
+        assert_eq!(w(usize::MAX), 9);
+    }
+
+    #[test]
+    fn empty_matches_move_and_replace() {
+        let mut app = App::new(null_mut(), 96, crate::settings::Settings::default());
+        app.view = MainView::File(crate::editor::tests::view("ab\ncd\nef"));
+        app.find.query = "^".into();
+        app.find.regex = true;
+        app.find.open = true;
+        app.find.compiled = false;
+        let caret = |app: &App| match &app.view {
+            MainView::File(f) => (f.ed.cur, f.sel()),
+            _ => unreachable!(),
+        };
+        // the caret sits on an empty match: F3 goes on to the next one, Shift+F3 back
+        app.find_move(false);
+        assert_eq!(caret(&app), ((1, 0), None));
+        app.find_move(false);
+        assert_eq!(caret(&app), ((2, 0), None));
+        app.find_move(false);
+        assert_eq!(caret(&app), ((0, 0), None));
+        app.find_move(true);
+        assert_eq!(caret(&app), ((2, 0), None));
+        assert_eq!(app.find_count_label(), "3 of 3");
+        // Replace replaces the empty match at the caret (with "" here: the replace box isn't
+        // there) and goes on to the next one
+        app.find_move(false);
+        assert_eq!(caret(&app), ((0, 0), None));
+        app.find_replace_one();
+        assert_eq!(caret(&app), ((1, 0), None));
+        app.find_replace_one();
+        assert_eq!(caret(&app), ((2, 0), None));
+        // a non-empty match still works as before
+        app.find.query = "c".into();
+        app.find.compiled = false;
+        app.find_move(false);
+        assert_eq!(caret(&app).1, Some(((1, 0), (1, 1))));
     }
 
     #[test]
@@ -2686,6 +2916,77 @@ mod tests {
         assert_eq!(f.lines.join("\n"), "x bar x\nx");
         f.undo();
         assert_eq!(f.lines.join("\n"), "foo bar foo\nfoo");
+    }
+
+    #[test]
+    fn no_empty_match_after_one_ending_the_text() {
+        let replaced = |q: &str, text: &str, rep: &str| {
+            let l = lines(text);
+            let mut s = Search::new(q, true, false, true).unwrap().unwrap();
+            let (first, end, new, n) = replace_lines(&mut s, &l, rep, false, &mut |_, _| true).unwrap();
+            let mut l = l;
+            crate::editor::replace(&mut l, (first, 0), end, &new);
+            (l.join("\n"), n)
+        };
+        // like VS Code's Searcher: a match that ends a line (single-line mode) is its last one
+        assert_eq!(re(".*", "abc"), ["abc"]);
+        assert_eq!(replaced(".*", "abc", "\"$&\""), ("\"abc\"".to_string(), 1));
+        assert_eq!(replaced("a*", "baaa", "X"), ("XbX".to_string(), 2));
+        // an empty line still has its one empty match
+        assert_eq!(re(".*", "abc\n\nx"), ["abc", "", "x"]);
+        assert_eq!(re("^$", "a\n\nb"), [""]);
+        assert_eq!(re("$", "ab\ncd").len(), 2);
+        // in multi-line mode only the end of the whole text stops the search
+        assert_eq!(re(r"\n*", "a\n"), ["", "\n"]);
+        assert_eq!(re(r"\n*", "a\nb"), ["", "\n", "", ""]);
+    }
+
+    #[test]
+    fn lone_carriage_return_finds_nothing() {
+        // lines have no carriage returns: `\r` alone matches nothing (not every position)
+        assert!(re(r"\r", "abc").is_empty());
+        assert!(re(r"\r?", "ab").iter().all(|m| m.is_empty()));
+        assert_eq!(re(r"a\r?", "ab"), ["a"]);
+        assert!(re(r"a\rb", "ab").is_empty());
+        let l = lines("abc");
+        let mut s = Search::new(r"\r", true, false, true).unwrap().unwrap();
+        assert!(replace_lines(&mut s, &l, "X", false, &mut |_, _| true).is_none());
+        // `\r\n` and `\r?\n` still match the line break of any file
+        assert_eq!(re(r"a\r\nb", "a\nb"), ["a\nb"]);
+        assert_eq!(re(r"a\r?\nb", "a\nb"), ["a\nb"]);
+    }
+
+    #[test]
+    fn find_in_selection_follows_editor_edits() {
+        let mut app = App::new(null_mut(), 96, crate::settings::Settings::default());
+        app.view = MainView::File(crate::editor::tests::view("x a\na a\na"));
+        app.find.query = "a".into();
+        app.find.open = true;
+        app.find.compiled = false;
+        fn fv(app: &mut App) -> &mut crate::app::FileView {
+            match &mut app.view {
+                MainView::File(f) => f,
+                _ => unreachable!(),
+            }
+        }
+        fv(&mut app).move_to((1, 0), false);
+        fv(&mut app).move_to((1, 3), true);
+        app.find_toggle_scope();
+        assert_eq!(app.find.matches, [((1, 0), (1, 1)), ((1, 2), (1, 3))]);
+        // a line typed above the scope moves it down; undo and redo move it along too
+        fv(&mut app).move_to((0, 0), false);
+        fv(&mut app).type_text("\n");
+        app.find_update();
+        assert_eq!(app.find.matches, [((2, 0), (2, 1)), ((2, 2), (2, 3))]);
+        fv(&mut app).undo();
+        app.find_update();
+        assert_eq!(app.find.matches, [((1, 0), (1, 1)), ((1, 2), (1, 3))]);
+        fv(&mut app).redo();
+        app.find_update();
+        assert_eq!(app.find.matches, [((2, 0), (2, 1)), ((2, 2), (2, 3))]);
+        // Replace All (with "": no replace box here) replaces in the scope only
+        app.find_replace_all();
+        assert_eq!(fv(&mut app).lines.join("\n"), "\nx a\n \na");
     }
 
     #[test]
