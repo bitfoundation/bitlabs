@@ -341,6 +341,12 @@ User-visible changes per release. Pre-1.0: a minor release may break, a patch re
 - Fix: the 0.5.0 migration check and the chunk benchmark and object-store qualification tools named
   `PackageConsumers/NuGet.Config`, but the file is `nuget.config`, so the check failed on Linux.
 - Fix: the release tooling test expected 12 artifacts; nine packages make 18.
+- Fix: the B11 test "the shared renewal is cancelled once every caller gave up" timed out on CI runners with few cores. It
+  observed the cancellation with a token registration it disposed when the renewal ended, and `CancelAsync` runs the
+  callbacks on the thread pool, so the renewal could end and remove the registration before its callback ran. The test
+  now observes the cancellation where the renewal sees it.
+- Fix: the packaged WebAssembly harness (`Bsync.PackageConsumer.Browser`) did not reference the `Bsync.Offline` package,
+  which the shared browser harness uses (`PackageSnapshot`, `OfflinePackageManager`), so its publish failed.
 - Add `.editorconfig`.
 
 ## 0.5.0 - 2026-10-19

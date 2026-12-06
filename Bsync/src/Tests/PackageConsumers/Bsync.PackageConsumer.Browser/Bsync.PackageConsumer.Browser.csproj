@@ -8,6 +8,8 @@
     <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" Version="10.0.12" />
     <PackageReference Include="Bsync" Version="$(BsyncPackageVersion)" />
     <PackageReference Include="Bsync.Blazor" Version="$(BsyncPackageVersion)" />
+    <!-- The harness also drives offline packages (OfflinePackageManager, PackageSnapshot), like Bsync.Tests.BrowserHost. -->
+    <PackageReference Include="Bsync.Offline" Version="$(BsyncPackageVersion)" />
     <Compile Include="..\..\Bsync.Tests.BrowserHost\*.cs" Link="%(Filename)%(Extension)" />
     <EmbeddedResource Include="..\..\Bsync.Tests\Fixtures\chunked-v2-vector.json" LogicalName="chunked-v2-vector.json" />
     <Compile Include="..\..\Shared\ChunkedFormatVector.cs" Link="ChunkedFormatVector.cs" />

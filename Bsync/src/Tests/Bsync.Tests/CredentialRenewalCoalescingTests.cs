@@ -38,8 +38,19 @@ public sealed class CredentialRenewalCoalescingTests
         var cancelled = new TaskCompletionSource();
         var renew = CredentialRenewals.Coalesce(async (_, token) =>
         {
-            using var registration = token.Register(() => cancelled.TrySetResult());
-            await Task.Delay(Timeout.Infinite, token);
+            // Observe the cancellation where the renewal itself sees it, not with a disposable token registration:
+            // CancelAsync runs the token's callbacks on the thread pool, so the cancelled delay can resume this method
+            // and dispose such a registration before its callback ran, and the cancellation would never be observed.
+            try
+            {
+                await Task.Delay(Timeout.Infinite, token);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                cancelled.TrySetResult();
+                throw;
+            }
+
             return CredentialRenewal.Renewed;
         });
         using var a = new CancellationTokenSource();
