@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.26.0
+
+### Search
+
+- **View as Tree** (title bar button, right-click menu or *Search: Toggle View as Tree / List*, remembered): the
+  results grouped in a folder tree with compact folders and the match count of each folder. A folder can be folded,
+  dismissed or replaced in (`Left` on a folded row goes to its folder or file).
+
 ## 0.25.0
 
 New features from the latest VS Code, picked for a light app.
