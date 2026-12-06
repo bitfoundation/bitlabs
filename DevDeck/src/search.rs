@@ -2,8 +2,9 @@
 //! (Ctrl+Shift+H). The query runs on a background thread over the open folder's files (the ones
 //! Go to File lists: tracked and untracked, not ignored), with the find widget's engine (match
 //! case, whole word, regular expressions). Files with unsaved changes are searched as they are
-//! in their tab. Results show as a tree of files and matching lines; Replace All (or the
-//! replace buttons of a file or a match) changes the files on disk, or the text of the tabs
+//! in their tab. Results show as a list of files and their matching lines, or as a folder tree
+//! (View as Tree); Replace All (or the replace buttons of a folder, a file or a match) changes
+//! the files on disk, or the text of the tabs
 //! they are open in (saved when they had no unsaved changes, so one Ctrl+Z still undoes it).
 //! "files to include" / "files to exclude" limit the search with glob patterns (`glob.rs`), and
 //! the results follow files that change afterwards (on disk, or edited in a tab) without
@@ -25,7 +26,7 @@ use crate::app::*;
 use crate::editor::{self, char_len, Pos};
 use crate::find::{self, Range};
 use crate::theme::blend_colorref;
-use crate::win::{self, rect, rh, xywh, Gfx, DT_LINE};
+use crate::win::{self, rect, rh, rw, xywh, Gfx, DT_LINE};
 
 /// Matches kept over all files, like VS Code's search.maxResults.
 pub const MAX_RESULTS: usize = 20000;
@@ -50,6 +51,7 @@ pub const S_COLLAPSE: u8 = 10;
 pub const S_DETAILS: u8 = 11;
 pub const S_INCLUDE_INPUT: u8 = 12;
 pub const S_EXCLUDE_INPUT: u8 = 13;
+pub const S_TREE: u8 = 14;
 
 /// Row actions (`Hit::SearchAct`).
 pub const A_REPLACE: u8 = 0;
@@ -87,8 +89,100 @@ impl SFile {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SRow {
+    /// A folder of the tree view (index into `SearchView::dirs`).
+    Dir(usize),
     File(usize),
     Match(usize, usize),
+}
+
+/// A folder row of the tree view. `label` may span several path segments when single-child
+/// folders are compacted ("src/app"), like VS Code's compact folders.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SDir {
+    pub path: String,
+    pub label: String,
+    /// Matches in the files under it.
+    pub count: usize,
+}
+
+/// `path` is under folder `dir` ('/' separated, relative).
+fn in_dir(path: &str, dir: &str) -> bool {
+    path.len() > dir.len() && path.starts_with(dir) && path.as_bytes()[dir.len()] == b'/'
+}
+
+/// Folder tree of the result files, used to emit the tree view rows.
+#[derive(Default)]
+struct DirNode {
+    dirs: Vec<(String, DirNode)>,
+    files: Vec<usize>,
+}
+
+impl DirNode {
+    fn insert(&mut self, path: &str, file: usize) {
+        match path.split_once('/') {
+            Some((head, rest)) => {
+                let pos = match self.dirs.iter().position(|(n, _)| n == head) {
+                    Some(p) => p,
+                    None => {
+                        self.dirs.push((head.to_string(), DirNode::default()));
+                        self.dirs.len() - 1
+                    }
+                };
+                self.dirs[pos].1.insert(rest, file);
+            }
+            None => self.files.push(file),
+        }
+    }
+
+    fn count(&self, files: &[SFile]) -> usize {
+        self.files.iter().map(|&i| files[i].shown()).sum::<usize>() + self.dirs.iter().map(|(_, d)| d.count(files)).sum::<usize>()
+    }
+}
+
+/// Rows of the tree view, with their indent levels and folders: folders first (sorted,
+/// compacted), then files (sorted by name), each followed by its matches unless collapsed.
+/// Dismissed matches, and files with only dismissed ones, are left out.
+fn tree_rows(files: &[SFile], collapsed: &HashSet<String>, collapsed_dirs: &HashSet<String>) -> (Vec<SRow>, Vec<u8>, Vec<SDir>) {
+    #[allow(clippy::too_many_arguments)]
+    fn emit(node: &DirNode, parent: &str, depth: u8, files: &[SFile], collapsed: &HashSet<String>, collapsed_dirs: &HashSet<String>, out: &mut (Vec<SRow>, Vec<u8>, Vec<SDir>)) {
+        let mut subs: Vec<&(String, DirNode)> = node.dirs.iter().collect();
+        subs.sort_by_key(|(n, _)| n.to_lowercase());
+        for (name, first) in subs {
+            let mut label = name.clone();
+            let mut node = first;
+            while node.files.is_empty() && node.dirs.len() == 1 {
+                let (n, child) = &node.dirs[0];
+                label.push('/');
+                label.push_str(n);
+                node = child;
+            }
+            let path = if parent.is_empty() { label.clone() } else { format!("{parent}/{label}") };
+            out.2.push(SDir { path: path.clone(), label, count: node.count(files) });
+            out.0.push(SRow::Dir(out.2.len() - 1));
+            out.1.push(depth);
+            if !collapsed_dirs.contains(&path) {
+                emit(node, &path, depth.saturating_add(1), files, collapsed, collapsed_dirs, out);
+            }
+        }
+        let mut fs = node.files.clone();
+        fs.sort_by_key(|&i| files[i].path.rsplit('/').next().unwrap_or_default().to_lowercase());
+        for fi in fs {
+            out.0.push(SRow::File(fi));
+            out.1.push(depth);
+            if !collapsed.contains(&files[fi].path) {
+                let before = out.0.len();
+                out.0.extend(files[fi].matches.iter().enumerate().filter(|(_, m)| !m.dismissed).map(|(mi, _)| SRow::Match(fi, mi)));
+                out.1.extend(std::iter::repeat_n(depth.saturating_add(1), out.0.len() - before));
+            }
+        }
+    }
+    let mut root = DirNode::default();
+    for (i, f) in files.iter().enumerate().filter(|(_, f)| f.shown() > 0) {
+        root.insert(&f.path, i);
+    }
+    let mut out = (Vec::new(), Vec::new(), Vec::new());
+    emit(&root, "", 0, files, collapsed, collapsed_dirs, &mut out);
+    out
 }
 
 /// The options a search ran with.
@@ -121,8 +215,16 @@ pub struct SearchView {
     pub show_replace: bool,
     pub files: Vec<SFile>,
     pub rows: Vec<SRow>,
+    /// Indent level of each row in `rows`.
+    pub depth: Vec<u8>,
+    /// Folder rows of the tree view.
+    pub dirs: Vec<SDir>,
+    /// Results shown as a folder tree (`Settings::search_tree`).
+    pub tree: bool,
     /// Files whose matches are hidden.
     pub collapsed: HashSet<String>,
+    /// Collapsed tree folders.
+    pub collapsed_dirs: HashSet<String>,
     /// Selected row.
     pub sel: Option<usize>,
     pub running: bool,
@@ -173,7 +275,11 @@ impl Default for SearchView {
             show_replace: false,
             files: Vec::new(),
             rows: Vec::new(),
+            depth: Vec::new(),
+            dirs: Vec::new(),
+            tree: false,
             collapsed: HashSet::new(),
+            collapsed_dirs: HashSet::new(),
             sel: None,
             running: false,
             done: None,
@@ -204,14 +310,23 @@ impl SearchView {
     }
 
     fn rebuild_rows(&mut self) {
-        self.rows.clear();
-        for (fi, f) in self.files.iter().enumerate() {
-            if f.shown() == 0 {
-                continue;
-            }
-            self.rows.push(SRow::File(fi));
-            if !self.collapsed.contains(&f.path) {
-                self.rows.extend(f.matches.iter().enumerate().filter(|(_, m)| !m.dismissed).map(|(mi, _)| SRow::Match(fi, mi)));
+        if self.tree {
+            (self.rows, self.depth, self.dirs) = tree_rows(&self.files, &self.collapsed, &self.collapsed_dirs);
+        } else {
+            self.rows.clear();
+            self.depth.clear();
+            self.dirs.clear();
+            for (fi, f) in self.files.iter().enumerate() {
+                if f.shown() == 0 {
+                    continue;
+                }
+                self.rows.push(SRow::File(fi));
+                self.depth.push(0);
+                if !self.collapsed.contains(&f.path) {
+                    let before = self.rows.len();
+                    self.rows.extend(f.matches.iter().enumerate().filter(|(_, m)| !m.dismissed).map(|(mi, _)| SRow::Match(fi, mi)));
+                    self.depth.extend(std::iter::repeat_n(1, self.rows.len() - before));
+                }
             }
         }
         if let Some(s) = self.sel {
@@ -834,8 +949,9 @@ impl App {
         if !u.files.is_empty() {
             let s = &mut self.srch;
             let sel = s.sel.and_then(|i| s.rows.get(i).copied()).map(|r| match r {
-                SRow::File(fi) => (s.files[fi].path.clone(), None),
-                SRow::Match(fi, mi) => (s.files[fi].path.clone(), Some(s.files[fi].matches[mi].range)),
+                SRow::Dir(di) => (s.dirs[di].path.clone(), None, true),
+                SRow::File(fi) => (s.files[fi].path.clone(), None, false),
+                SRow::Match(fi, mi) => (s.files[fi].path.clone(), Some(s.files[fi].matches[mi].range), false),
             });
             for (path, mut matches, mut complete) in u.files {
                 let at = s.files.iter().position(|f| f.path == path);
@@ -867,13 +983,14 @@ impl App {
                 }
             }
             s.rebuild_rows();
-            if let Some((p, range)) = sel {
-                let (files, rows) = (&s.files, &s.rows);
+            if let Some((p, range, dir)) = sel {
+                let (files, rows, dirs) = (&s.files, &s.rows, &s.dirs);
                 let same = rows.iter().position(|r| match *r {
-                    SRow::File(fi) => range.is_none() && files[fi].path == p,
-                    SRow::Match(fi, mi) => files[fi].path == p && Some(files[fi].matches[mi].range) == range,
+                    SRow::Dir(di) => dir && dirs[di].path == p,
+                    SRow::File(fi) => !dir && range.is_none() && files[fi].path == p,
+                    SRow::Match(fi, mi) => !dir && files[fi].path == p && Some(files[fi].matches[mi].range) == range,
                 });
-                let file = || rows.iter().position(|r| matches!(*r, SRow::File(fi) if files[fi].path == p));
+                let file = || rows.iter().position(|r| matches!(*r, SRow::File(fi) if !dir && files[fi].path == p));
                 if let Some(i) = same.or_else(file) {
                     s.sel = Some(i);
                 }
@@ -982,15 +1099,35 @@ impl App {
     }
 
     pub fn search_collapse_all(&mut self) {
-        let all_collapsed = self.srch.files.iter().all(|f| self.srch.collapsed.contains(&f.path));
+        // every folder of the tree, also the ones hidden in collapsed folders
+        let dirs: Vec<String> = if self.srch.tree { tree_rows(&self.srch.files, &HashSet::new(), &HashSet::new()).2.into_iter().map(|d| d.path).collect() } else { Vec::new() };
+        let all_collapsed = self.srch.files.iter().all(|f| self.srch.collapsed.contains(&f.path)) && dirs.iter().all(|d| self.srch.collapsed_dirs.contains(d));
         if all_collapsed {
             self.srch.collapsed.clear();
+            self.srch.collapsed_dirs.clear();
         } else {
             self.srch.collapsed = self.srch.files.iter().map(|f| f.path.clone()).collect();
+            self.srch.collapsed_dirs.extend(dirs);
         }
         self.srch.sel = None;
         self.srch.rebuild_rows();
         self.clamp_scroll(Area::Search);
+        self.invalidate();
+    }
+
+    /// View as Tree / View as List: the results as a folder tree or a list of files. The
+    /// selected file or match stays selected.
+    pub fn search_toggle_tree(&mut self) {
+        let cur = self.srch.sel.and_then(|i| self.srch.rows.get(i).copied()).filter(|r| !matches!(r, SRow::Dir(_)));
+        self.st.search_tree = !self.st.search_tree;
+        self.st.save();
+        self.srch.tree = self.st.search_tree;
+        self.srch.rebuild_rows();
+        self.srch.sel = cur.and_then(|r| self.srch.rows.iter().position(|x| *x == r));
+        self.clamp_scroll(Area::Search);
+        if let Some(i) = self.srch.sel {
+            self.reveal_row(Area::Search, i);
+        }
         self.invalidate();
     }
 
@@ -1024,6 +1161,7 @@ impl App {
             S_REFRESH => self.search_start(),
             S_CLEAR => self.search_clear(),
             S_COLLAPSE => self.search_collapse_all(),
+            S_TREE => self.search_toggle_tree(),
             _ => {}
         }
         self.invalidate();
@@ -1042,6 +1180,8 @@ impl App {
                 S_CLEAR => "Clear Search Results",
                 S_COLLAPSE => "Collapse All / Expand All",
                 S_DETAILS => "Toggle Search Details",
+                S_TREE if self.srch.tree => "View as List",
+                S_TREE => "View as Tree",
                 _ => return None,
             }
             .into(),
@@ -1049,23 +1189,24 @@ impl App {
     }
 
     pub fn search_row_tooltip(&self, i: usize) -> Option<String> {
-        match *self.srch.rows.get(i)? {
-            SRow::File(fi) => {
-                let f = self.srch.files.get(fi)?;
-                Some(self.folder()?.join(&f.path).display().to_string().replace('/', "\\"))
-            }
-            SRow::Match(..) => None,
-        }
+        let path = match *self.srch.rows.get(i)? {
+            SRow::Dir(di) => &self.srch.dirs.get(di)?.path,
+            SRow::File(fi) => &self.srch.files.get(fi)?.path,
+            SRow::Match(..) => return None,
+        };
+        Some(self.folder()?.join(path).display().to_string().replace('/', "\\"))
     }
 
     pub fn search_act_tooltip(&self, i: usize, a: u8) -> Option<String> {
-        let file = matches!(self.srch.rows.get(i)?, SRow::File(_));
+        let row = *self.srch.rows.get(i)?;
         Some(
-            match (a, file) {
-                (A_REPLACE, true) => "Replace All in File",
-                (A_REPLACE, false) => "Replace",
-                (_, true) => "Dismiss File",
-                (_, false) => "Dismiss",
+            match (a, row) {
+                (A_REPLACE, SRow::Dir(_)) => "Replace All in Folder",
+                (A_REPLACE, SRow::File(_)) => "Replace All in File",
+                (A_REPLACE, SRow::Match(..)) => "Replace",
+                (_, SRow::Dir(_)) => "Dismiss Folder",
+                (_, SRow::File(_)) => "Dismiss File",
+                (_, SRow::Match(..)) => "Dismiss",
             }
             .into(),
         )
@@ -1095,10 +1236,10 @@ impl App {
         self.srch.sel = Some(i);
         self.focus = Focus::Search;
         match row {
+            SRow::Dir(_) => self.search_fold(row, None),
+            SRow::File(_) if !pin => self.search_fold(row, None),
             SRow::File(fi) => {
-                if !pin {
-                    self.search_fold(fi, None);
-                } else if let Some(f) = self.srch.files.get(fi) {
+                if let Some(f) = self.srch.files.get(fi) {
                     let path = f.path.clone();
                     self.open_file_viewer(path, true);
                     self.focus = Focus::Main;
@@ -1113,23 +1254,55 @@ impl App {
         self.invalidate();
     }
 
-    /// Folds (`Some(false)`), unfolds (`Some(true)`) or toggles the matches of file `fi`.
-    fn search_fold(&mut self, fi: usize, open: Option<bool>) {
-        let Some(f) = self.srch.files.get(fi) else { return };
-        let path = f.path.clone();
-        let is_open = !self.srch.collapsed.contains(&path);
+    /// The folder or file of `row` and whether it is a folder; None for a match.
+    fn search_fold_key(&self, row: SRow) -> Option<(String, bool)> {
+        match row {
+            SRow::Dir(di) => Some((self.srch.dirs.get(di)?.path.clone(), true)),
+            SRow::File(fi) => Some((self.srch.files.get(fi)?.path.clone(), false)),
+            SRow::Match(..) => None,
+        }
+    }
+
+    /// The folder or file row `row` shows its contents.
+    fn search_row_open(&self, row: SRow) -> bool {
+        match self.search_fold_key(row) {
+            Some((p, true)) => !self.srch.collapsed_dirs.contains(&p),
+            Some((p, false)) => !self.srch.collapsed.contains(&p),
+            None => false,
+        }
+    }
+
+    /// Folds (`Some(false)`), unfolds (`Some(true)`) or toggles a folder row or the matches of
+    /// a file row.
+    fn search_fold(&mut self, row: SRow, open: Option<bool>) {
+        let Some((path, dir)) = self.search_fold_key(row) else { return };
+        let is_open = self.search_row_open(row);
         let want = open.unwrap_or(!is_open);
         if want == is_open {
             return;
         }
+        let set = if dir { &mut self.srch.collapsed_dirs } else { &mut self.srch.collapsed };
         if want {
-            self.srch.collapsed.remove(&path);
+            set.remove(&path);
         } else {
-            self.srch.collapsed.insert(path);
+            set.insert(path.clone());
         }
         self.srch.rebuild_rows();
-        self.srch.sel = self.srch.rows.iter().position(|r| *r == SRow::File(fi));
+        let dirs = &self.srch.dirs;
+        self.srch.sel = self.srch.rows.iter().position(|r| match *r {
+            SRow::Dir(d) => dir && dirs[d].path == path,
+            r => !dir && r == row,
+        });
         self.clamp_scroll(Area::Search);
+    }
+
+    /// The row of the folder or file row `i` is in.
+    fn search_parent(&self, i: usize) -> Option<usize> {
+        let d = *self.srch.depth.get(i)?;
+        if d == 0 {
+            return None;
+        }
+        self.srch.depth[..i].iter().rposition(|&x| x == d - 1)
     }
 
     fn search_open(&mut self, path: String, range: Range, pin: bool) {
@@ -1175,10 +1348,16 @@ impl App {
         }
     }
 
-    /// Removes a match, or a file's matches, from the results.
+    /// Removes a match, or the matches of a file or a folder, from the results.
     fn search_dismiss(&mut self, i: usize) {
         let Some(row) = self.srch.rows.get(i).copied() else { return };
         match row {
+            SRow::Dir(di) => {
+                let dir = self.srch.dirs[di].path.clone();
+                for f in self.srch.files.iter_mut().filter(|f| in_dir(&f.path, &dir)) {
+                    f.matches.iter_mut().for_each(|m| m.dismissed = true);
+                }
+            }
             SRow::File(fi) => self.srch.files[fi].matches.iter_mut().for_each(|m| m.dismissed = true),
             SRow::Match(fi, mi) => self.srch.files[fi].matches[mi].dismissed = true,
         }
@@ -1190,12 +1369,9 @@ impl App {
     pub fn search_act(&mut self, i: usize, a: u8) {
         match a {
             A_REPLACE => {
-                let target = match self.srch.rows.get(i) {
-                    Some(SRow::File(fi)) => Some((*fi, None)),
-                    Some(SRow::Match(fi, mi)) => Some((*fi, Some(*mi))),
-                    None => return,
-                };
-                self.search_replace(target);
+                if let Some(row) = self.srch.rows.get(i).copied() {
+                    self.search_replace(Some(row));
+                }
             }
             _ => self.search_dismiss(i),
         }
@@ -1203,18 +1379,24 @@ impl App {
 
     // -------------------------------------------------------------- replace
 
-    /// Replace All (`target` None, after asking), or the matches of one file / one match.
-    pub fn search_replace(&mut self, target: Option<(usize, Option<usize>)>) {
+    /// Replace All (`target` None, after asking), or the matches of the folder, file or match
+    /// of one row.
+    pub fn search_replace(&mut self, target: Option<SRow>) {
         if self.srch.running || self.srch.done.as_ref() != Some(&self.srch.query()) {
             self.info("The search is not finished yet. Try again when it is done.");
             return;
         }
+        let dir = match target {
+            Some(SRow::Dir(di)) => self.srch.dirs.get(di).map(|d| d.path.clone()),
+            _ => None,
+        };
         // per file, which of its matches (in order) to replace
         let mut todo: Vec<(String, Vec<bool>)> = Vec::new();
         for (fi, f) in self.srch.files.iter().enumerate() {
             let keep: Vec<bool> = match target {
-                Some((t, _)) if t != fi => continue,
-                Some((_, Some(mi))) => (0..f.matches.len()).map(|k| k == mi).collect(),
+                Some(SRow::Dir(_)) if !dir.as_deref().is_some_and(|d| in_dir(&f.path, d)) => continue,
+                Some(SRow::File(t) | SRow::Match(t, _)) if t != fi => continue,
+                Some(SRow::Match(_, mi)) => (0..f.matches.len()).map(|k| k == mi).collect(),
                 _ => f.matches.iter().map(|m| !m.dismissed).collect(),
             };
             if keep.contains(&true) {
@@ -1501,19 +1683,16 @@ impl App {
             // Enter opens a match in a kept tab, Space in the preview tab
             0x0D => self.search_activate(c, matches!(self.srch.rows[c], SRow::Match(..))),
             0x20 => self.search_activate(c, false),
-            0x25 => match self.srch.rows[c] {
-                SRow::File(fi) => self.search_fold(fi, Some(false)),
-                SRow::Match(fi, _) => {
-                    if let Some(p) = self.srch.rows.iter().position(|r| *r == SRow::File(fi)) {
-                        self.srch.sel = Some(p);
-                    }
-                }
-            },
-            0x27 => {
-                if let SRow::File(fi) = self.srch.rows[c] {
-                    self.search_fold(fi, Some(true));
+            // Left folds an open folder or file, else goes to the row it is in; Right unfolds
+            0x25 => {
+                let row = self.srch.rows[c];
+                if self.search_row_open(row) {
+                    self.search_fold(row, Some(false));
+                } else if let Some(p) = self.search_parent(c) {
+                    self.srch.sel = Some(p);
                 }
             }
+            0x27 => self.search_fold(self.srch.rows[c], Some(true)),
             0x2E | 0x08 if cur.is_some() => self.search_dismiss(c),
             _ => {}
         }
@@ -1540,12 +1719,17 @@ impl App {
         let by = l.title.top + (rh(&l.title) - bs) / 2;
         let mut x = l.title.right - self.s(8) - bs;
         let has = !self.srch.files.is_empty();
-        for (what, glyph, enabled) in [(S_COLLAPSE, '\u{E70E}', has), (S_CLEAR, '\u{E894}', has || !self.srch.query.is_empty()), (S_REFRESH, '\u{E72C}', !self.srch.query.is_empty())] {
+        // right to left, as VS Code's: Refresh, Clear, View as Tree / List, Collapse All
+        for (what, glyph, enabled) in [(S_COLLAPSE, '\u{E70E}', has), (S_TREE, ' ', true), (S_CLEAR, '\u{E894}', has || !self.srch.query.is_empty()), (S_REFRESH, '\u{E72C}', !self.srch.query.is_empty())] {
             let r = xywh(x, by, bs, bs);
             if enabled && hover == Hit::Search(what) {
                 g.round_rect(&r, self.s(5), t.toolbar_hover, None);
             }
-            g.icon(&r, glyph, self.fonts.icon, if enabled { t.fg } else { t.fg_dim });
+            if what == S_TREE {
+                self.paint_tree_toggle(g, &r);
+            } else {
+                g.icon(&r, glyph, self.fonts.icon, if enabled { t.fg } else { t.fg_dim });
+            }
             if enabled {
                 hits.push((r, Hit::Search(what)));
             }
@@ -1656,6 +1840,34 @@ impl App {
         self.paint_search_results(g, geo.list);
     }
 
+    /// The View as Tree / View as List button's icon, drawn like VS Code's: in list view a tree
+    /// (a line, then two indented lines hanging from it) to switch to, in tree view a flat list.
+    fn paint_tree_toggle(&self, g: &Gfx, r: &RECT) {
+        let c = self.t.fg;
+        let (w, step) = (self.s(14), self.s(4));
+        let x0 = r.left + (rw(r) - w) / 2;
+        let x1 = x0 + w;
+        let y0 = r.top + (rh(r) - 2 * step) / 2;
+        let thick = |x0: i32, x1: i32, y: i32| {
+            g.hline(x0, x1, y, c);
+            g.hline(x0, x1, y + 1, c);
+        };
+        if self.srch.tree {
+            for k in 0..3 {
+                thick(x0, x1, y0 + k * step);
+            }
+        } else {
+            let ix = x0 + self.s(5);
+            thick(x0, x1, y0);
+            g.vline(x0 + self.s(1), y0, y0 + 2 * step + 2, c);
+            for k in 1..3 {
+                let y = y0 + k * step;
+                g.hline(x0 + self.s(1), ix - self.s(1), y, c);
+                thick(ix, x1, y);
+            }
+        }
+    }
+
     fn paint_search_results(&mut self, g: &Gfx, r: RECT) {
         let rh22 = self.s(22);
         let saved = g.clip(&r);
@@ -1687,7 +1899,7 @@ impl App {
             let acts: Vec<(u8, char)> = if hovered || sel == Some(i) {
                 let mut v = Vec::new();
                 if replace {
-                    v.push((A_REPLACE, if matches!(row, SRow::File(_)) { '\u{E8EE}' } else { '\u{E8AB}' }));
+                    v.push((A_REPLACE, if matches!(row, SRow::Match(..)) { '\u{E8AB}' } else { '\u{E8EE}' }));
                 }
                 v.push((A_DISMISS, '\u{E711}'));
                 v
@@ -1708,25 +1920,39 @@ impl App {
                 acts_left = ax;
                 ax -= bw;
             }
+            // tree rows are indented by their level; a match lines up under its file's name
+            let level = self.srch.depth.get(i).copied().unwrap_or(0) as i32 - matches!(row, SRow::Match(..)) as i32;
+            let indent = level.max(0) * self.s(crate::ui::TREE_INDENT);
             let t = &self.t;
             match row {
-                SRow::File(fi) => {
-                    let f = &self.srch.files[fi];
-                    let open = !self.srch.collapsed.contains(&f.path);
-                    let x0 = rr.left + self.s(8);
+                SRow::Dir(_) | SRow::File(_) => {
+                    let (name, dir, count, glyph) = match row {
+                        SRow::Dir(di) => {
+                            let d = &self.srch.dirs[di];
+                            (d.label.as_str(), "", d.count, '\u{E8B7}')
+                        }
+                        SRow::File(fi) => {
+                            let f = &self.srch.files[fi];
+                            // the folder is shown by the tree itself; list view shows it after the name
+                            let (dir, name) = match f.path.rsplit_once('/') {
+                                Some((d, n)) => (if self.srch.tree { "" } else { d }, n),
+                                None => ("", f.path.as_str()),
+                            };
+                            (name, dir, f.shown(), '\u{E8A5}')
+                        }
+                        SRow::Match(..) => unreachable!(),
+                    };
+                    let open = self.search_row_open(row);
+                    let x0 = rr.left + self.s(8) + indent;
                     g.icon(&xywh(x0, y, self.s(16), rh22), if open { '\u{E70D}' } else { '\u{E76C}' }, self.fonts.icon_small, t.fg);
-                    g.icon(&xywh(x0 + self.s(18), y, self.s(16), rh22), '\u{E8A5}', self.fonts.icon_small, t.fg_dim);
+                    g.icon(&xywh(x0 + self.s(18), y, self.s(16), rh22), glyph, self.fonts.icon_small, t.fg_dim);
                     // the match count badge, then the name and the folder (dimmed)
-                    let count = f.shown().to_string();
+                    let count = count.to_string();
                     let cw = g.text_w(&count, self.fonts.cap).max(self.s(8)) + self.s(10);
                     let badge_right = if acts.is_empty() { rr.right - self.s(10) } else { acts_left - self.s(4) };
                     let b = rect(badge_right - cw, y + self.s(3), badge_right, y + rh22 - self.s(3));
                     g.round_rect(&b, self.s(16), t.badge_bg, None);
                     g.text_in(&b, &count, self.fonts.cap, t.badge_fg, DT_LINE | windows_sys::Win32::Graphics::Gdi::DT_CENTER);
-                    let (dir, name) = match f.path.rsplit_once('/') {
-                        Some((d, n)) => (d, n),
-                        None => ("", f.path.as_str()),
-                    };
                     let tx = x0 + self.s(38);
                     let right = b.left - self.s(6);
                     let nw = g.text_w(name, self.fonts.ui);
@@ -1737,7 +1963,7 @@ impl App {
                 }
                 SRow::Match(fi, mi) => {
                     let mt = &self.srch.files[fi].matches[mi];
-                    let x0 = rr.left + self.s(46);
+                    let x0 = rr.left + self.s(46) + indent;
                     let clip = rect(x0, y, if acts.is_empty() { rr.right - self.s(8) } else { acts_left - self.s(2) }, y + rh22);
                     let chars: Vec<char> = mt.preview.chars().collect();
                     let (hs, he) = (mt.hl.0.min(chars.len()), mt.hl.1.min(chars.len()));
@@ -1794,6 +2020,16 @@ impl App {
         self.focus = Focus::Search;
         let replace = self.srch.show_replace;
         match row {
+            SRow::Dir(di) => {
+                let Some(d) = self.srch.dirs.get(di) else { return v };
+                let rel = d.path.clone();
+                v.push(m.it_if("Replace All in Folder", replace, move |a| a.search_act(i, A_REPLACE)));
+                v.push(m.it("Dismiss", move |a| a.search_dismiss(i)));
+                v.push(win::MenuItem::Sep);
+                let abs = self.folder().map(|r| r.join(&rel).display().to_string().replace('/', "\\")).unwrap_or_default();
+                v.push(m.it("Copy Path", move |a| win::set_clipboard(a.hwnd, &abs)));
+                v.push(m.it("Copy Relative Path", move |a| win::set_clipboard(a.hwnd, &rel)));
+            }
             SRow::File(fi) => {
                 let Some(f) = self.srch.files.get(fi) else { return v };
                 let path = f.path.clone();
@@ -1823,6 +2059,7 @@ impl App {
         v.push(win::MenuItem::Sep);
         v.push(m.it("Collapse All / Expand All", |a| a.search_collapse_all()));
         v.push(m.it("Clear Search Results", |a| a.search_clear()));
+        v.push(m.check_cmd("View as Tree", self.srch.tree, Cmd::SearchToggleTree));
         v
     }
 }
@@ -1922,6 +2159,41 @@ mod tests {
         let (p, hl) = preview(&long, 100, 106);
         assert!(p.starts_with('\u{2026}'));
         assert_eq!(&p.chars().collect::<Vec<_>>()[hl.0..hl.1].iter().collect::<String>(), "needle");
+    }
+
+    fn sfile(path: &str, n: usize) -> SFile {
+        SFile { path: path.into(), matches: (0..n).map(|k| SMatch { range: ((k, 0), (k, 1)), preview: String::new(), hl: (0, 1), dismissed: false }).collect(), complete: true }
+    }
+
+    /// Tree rows as "depth:label" (folders end with '/', matches are "m"), and folder counts.
+    fn tree(files: &[SFile], collapsed: &[&str], collapsed_dirs: &[&str]) -> (Vec<String>, Vec<usize>) {
+        let c: HashSet<String> = collapsed.iter().map(|s| s.to_string()).collect();
+        let cd: HashSet<String> = collapsed_dirs.iter().map(|s| s.to_string()).collect();
+        let (rows, depth, dirs) = tree_rows(files, &c, &cd);
+        assert_eq!(rows.len(), depth.len());
+        let got = rows
+            .iter()
+            .zip(&depth)
+            .map(|(r, d)| match r {
+                SRow::Dir(i) => format!("{d}:{}/", dirs[*i].label),
+                SRow::File(i) => format!("{d}:{}", files[*i].path.rsplit('/').next().unwrap()),
+                SRow::Match(..) => format!("{d}:m"),
+            })
+            .collect();
+        (got, dirs.iter().map(|d| d.count).collect())
+    }
+
+    #[test]
+    fn tree_view_rows() {
+        let files = vec![sfile("src/ui.rs", 1), sfile("README.md", 2), sfile("src/deep/x/y.rs", 1), sfile("docs/a/b.md", 3)];
+        // folders first (compacted), then files, each file followed by its matches
+        let (got, counts) = tree(&files, &[], &[]);
+        assert_eq!(got, vec!["0:docs/a/", "1:b.md", "2:m", "2:m", "2:m", "0:src/", "1:deep/x/", "2:y.rs", "3:m", "1:ui.rs", "2:m", "0:README.md", "1:m", "1:m"]);
+        assert_eq!(counts, vec![3, 2, 1]);
+        // a collapsed folder hides what is in it, a collapsed file its matches
+        let (got, _) = tree(&files, &["README.md"], &["src/deep/x", "docs/a"]);
+        assert_eq!(got, vec!["0:docs/a/", "0:src/", "1:deep/x/", "1:ui.rs", "2:m", "0:README.md"]);
+        assert!(in_dir("src/deep/x/y.rs", "src/deep") && !in_dir("srcx/a.rs", "src") && !in_dir("src", "src"));
     }
 
     #[test]
