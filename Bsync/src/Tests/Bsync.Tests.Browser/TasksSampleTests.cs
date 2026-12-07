@@ -1,24 +1,32 @@
 using Microsoft.Data.SqlClient;
 using Microsoft.Playwright;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.Browser;
+namespace Bit.Bsync.Tests.Browser;
 
 /// <summary>
 /// The published tasks sample (SQL Server system of record, WebAssembly client) with attachments (task F1): bytes are
 /// kept in IndexedDB, uploaded before the task that names them, and downloaded on another device.
 /// </summary>
-[Collection(BrowserCollection.Name)]
-public sealed class TasksSampleTests(BrowserFixture fixture) : IAsyncLifetime
+[TestClass]
+// Every browser test class shares one host and one set of browsers, so they run one at a time.
+[DoNotParallelize]
+public sealed class TasksSampleTests
 {
+    private readonly BrowserFixture _fixture = BrowserFixture.Shared;
+
+    [ClassInitialize]
+    public static Task StartBrowsersAsync(TestContext context) => BrowserFixture.StartAsync();
+
     private readonly string _database = $"bs_browser_{Guid.NewGuid():N}";
     private readonly string _blobs = Path.Combine(Path.GetTempPath(), "bsync-tasks-blobs-" + Guid.NewGuid().ToString("N"));
     private SampleServer? _server;
 
-    public static TheoryData<string> Browsers() => new() { "chromium", "firefox", "webkit" };
+    public static TestRows<string> Browsers() => new() { "chromium", "firefox", "webkit" };
 
     private static string? Admin => Environment.GetEnvironmentVariable("BSYNC_SQLSERVER");
 
+    [TestInitialize]
     public async Task InitializeAsync()
     {
         if (string.IsNullOrEmpty(Admin))
@@ -35,6 +43,7 @@ public sealed class TasksSampleTests(BrowserFixture fixture) : IAsyncLifetime
         await _server.StartAsync();
     }
 
+    [TestCleanup]
     public async Task DisposeAsync()
     {
         if (_server is null)
@@ -75,12 +84,13 @@ public sealed class TasksSampleTests(BrowserFixture fixture) : IAsyncLifetime
         return page;
     }
 
-    [SqlServerTheory(DisplayName = "F1 I01 I13: an attachment added while the server is unreachable waits with its task, is uploaded on reconnect, and opens verified on another device after a reload")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "F1 I01 I13: an attachment added while the server is unreachable waits with its task, is uploaded on reconnect, and opens verified on another device after a reload")]
+    [SqlServerCondition]
+    [DynamicData(nameof(Browsers))]
     public async Task AttachmentsReachOtherDevices(string browser)
     {
         var text = $"minutes of the {browser} meeting";
-        var laptop = await (await fixture.BrowserAsync(browser)).NewContextAsync();
+        var laptop = await (await _fixture.BrowserAsync(browser)).NewContextAsync();
         await using var _ = laptop;
         var onLaptop = await SignInAsync(laptop, "alice");
         await onLaptop.GetByTestId("new-title").FillAsync("Write report");
@@ -95,14 +105,14 @@ public sealed class TasksSampleTests(BrowserFixture fixture) : IAsyncLifetime
         await Expect(onLaptop.GetByTestId("attachment-name")).ToHaveTextAsync("minutes.txt");
         await Expect(onLaptop.GetByTestId("attachment-open")).ToBeVisibleAsync();
         await Expect(onLaptop.GetByTestId("pending")).ToHaveTextAsync("1");
-        Assert.False(Directory.Exists(Path.Combine(_blobs, "objects")) && Directory.EnumerateFiles(Path.Combine(_blobs, "objects"), "*", SearchOption.AllDirectories).Any());
+        Assert.IsFalse(Directory.Exists(Path.Combine(_blobs, "objects")) && Directory.EnumerateFiles(Path.Combine(_blobs, "objects"), "*", SearchOption.AllDirectories).Any());
 
         await laptop.UnrouteAsync("**/sync/**");
         await Expect(onLaptop.GetByTestId("pending")).ToHaveTextAsync("0", new() { Timeout = 60_000 });
-        Assert.Single(Directory.EnumerateFiles(Path.Combine(_blobs, "objects"), "*", SearchOption.AllDirectories));
+        Assert.ContainsSingle(Directory.EnumerateFiles(Path.Combine(_blobs, "objects"), "*", SearchOption.AllDirectories));
 
         // Another device sees the task at once and downloads the attachment on demand.
-        var phone = await (await fixture.BrowserAsync(browser)).NewContextAsync();
+        var phone = await (await _fixture.BrowserAsync(browser)).NewContextAsync();
         await using var __ = phone;
         var onPhone = await SignInAsync(phone, "bob");
         await Expect(onPhone.GetByTestId("attachment-name")).ToHaveTextAsync("minutes.txt", new() { Timeout = 30_000 });
@@ -118,11 +128,12 @@ public sealed class TasksSampleTests(BrowserFixture fixture) : IAsyncLifetime
         await Expect(onPhone.GetByTestId("attachment-preview")).ToHaveTextAsync(text);
     }
 
-    [SqlServerTheory]
-    [MemberData(nameof(Browsers))]
+    [TestMethod]
+    [SqlServerCondition]
+    [DynamicData(nameof(Browsers))]
     public async Task ExpiredBlobCredentialsPreserveAttachmentAndResumeAfterSignIn(string browser)
     {
-        await using var context = await (await fixture.BrowserAsync(browser)).NewContextAsync();
+        await using var context = await (await _fixture.BrowserAsync(browser)).NewContextAsync();
         var page = await SignInAsync(context, "alice");
         await page.GetByTestId("new-title").FillAsync("Credential recovery");
         await page.GetByTestId("add").ClickAsync();
@@ -140,14 +151,15 @@ public sealed class TasksSampleTests(BrowserFixture fixture) : IAsyncLifetime
         page = await SignInAsync(context, "alice");
         await Expect(page.GetByTestId("attachment-transfer")).ToHaveTextAsync("Uploaded", new() { Timeout = 60000 });
         await Expect(page.GetByTestId("pending")).ToHaveTextAsync("0", new() { Timeout = 30000 });
-        Assert.Single(Directory.EnumerateFiles(Path.Combine(_blobs, "objects"), "*", SearchOption.AllDirectories));
+        Assert.ContainsSingle(Directory.EnumerateFiles(Path.Combine(_blobs, "objects"), "*", SearchOption.AllDirectories));
     }
 
-    [SqlServerTheory]
-    [MemberData(nameof(Browsers))]
+    [TestMethod]
+    [SqlServerCondition]
+    [DynamicData(nameof(Browsers))]
     public async Task SwitchingBrowserSessionsPreservesPendingWorkUnderItsOriginalActor(string browser)
     {
-        await using var context = await (await fixture.BrowserAsync(browser)).NewContextAsync();
+        await using var context = await (await _fixture.BrowserAsync(browser)).NewContextAsync();
         await context.RouteAsync("**/sync/**", route => route.AbortAsync("internetdisconnected"));
         var alice = await SignInAsync(context, "alice");
         await alice.GetByTestId("new-title").FillAsync("Alice's pending work");
@@ -172,7 +184,7 @@ public sealed class TasksSampleTests(BrowserFixture fixture) : IAsyncLifetime
         await connection.OpenAsync();
         await using var command = new SqlCommand("SELECT ChangedBy FROM dbo.Tasks WHERE Title=@title", connection);
         command.Parameters.AddWithValue("@title", "Alice's pending work");
-        Assert.Equal("alice", await command.ExecuteScalarAsync());
+        Assert.AreEqual("alice", await command.ExecuteScalarAsync());
         await alice.CloseAsync();
         bob = await SignInAsync(context, "bob");
         await Expect(bob.GetByTestId("pending")).ToHaveTextAsync("0", new() { Timeout = 60000 });
@@ -182,14 +194,15 @@ public sealed class TasksSampleTests(BrowserFixture fixture) : IAsyncLifetime
         object? actor;
         while ((actor = await command.ExecuteScalarAsync()) is null && DateTimeOffset.UtcNow < deadline)
             await Task.Delay(100);
-        Assert.Equal("bob", actor);
+        Assert.AreEqual("bob", actor);
     }
 
-    [SqlServerTheory]
-    [MemberData(nameof(Browsers))]
+    [TestMethod]
+    [SqlServerCondition]
+    [DynamicData(nameof(Browsers))]
     public async Task OfflineActionShowsLocalTransportAndServerExecutionSeparately(string browser)
     {
-        await using var context = await (await fixture.BrowserAsync(browser)).NewContextAsync();
+        await using var context = await (await _fixture.BrowserAsync(browser)).NewContextAsync();
         var page = await SignInAsync(context, "alice");
         await page.GetByTestId("new-title").FillAsync("Complete the inspection");
         await page.GetByTestId("add").ClickAsync();

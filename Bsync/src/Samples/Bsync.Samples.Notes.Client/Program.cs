@@ -1,7 +1,6 @@
-using Bsync.Blazor.IndexedDb;
-using Bsync.Client;
-using Bsync.Samples.Notes.Client;
-using Bsync.Samples.Shared;
+using Bit.Bsync;
+using Bit.Bsync.Samples.Notes.Client;
+using Bit.Bsync.Samples.Shared;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.AspNetCore.Components.WebAssembly.Hosting;
 
@@ -12,7 +11,7 @@ builder.Services.AddScoped<IContentLibraryFactory, BrowserContentLibraryFactory>
 
 // An IndexedDB replica for this browser, replicated over HTTP by whichever tab holds the lease (D2). The sample has no
 // sign-in, so every visitor uses the default account; a real app adds .UseAccount(...).
-builder.Services.AddBsync(bsync => bsync
+builder.Services.AddBitBsyncServices(bsync => bsync
     .UseHttp(new Uri(builder.HostEnvironment.BaseAddress))
     .UseIndexedDb()
     .AddCollection<Note>("notes", NotesJson.Default, NotesJson.SchemaId,

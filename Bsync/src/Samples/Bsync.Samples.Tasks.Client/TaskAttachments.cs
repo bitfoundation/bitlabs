@@ -1,12 +1,9 @@
-using Bsync.Blazor.Blobs;
-using Bsync.Blobs;
-using Bsync.Client;
 using Microsoft.JSInterop;
 
-namespace Bsync.Samples.Tasks.Client;
+namespace Bit.Bsync.Samples.Tasks.Client;
 
 /// <summary>
-/// Attachments in the browser (task F1) through the <see cref="Attachments"/> facade (D7): verified bytes in IndexedDB,
+/// Attachments in the browser (task F1) through the <see cref="BsyncAttachments"/> facade (D7): verified bytes in IndexedDB,
 /// one store per server/tenant/user account, moved by durable jobs. A task is pushed only once the server holds every
 /// attachment this device added to it (<see cref="EnsureUploadedAsync"/> is the collection's <c>ReadyToPush</c>), so
 /// other devices never see a task whose attachment cannot be downloaded.
@@ -16,7 +13,7 @@ public sealed class TaskAttachments(SignIn session, Uri server) : IAsyncDisposab
     /// <summary>The largest file the app attaches.</summary>
     public const long MaxSize = 50L * 1024 * 1024;
 
-    private Attachments? _attachments;
+    private BsyncAttachments? _attachments;
     private HttpClient? _http;
 
     public event Action? Changed;
@@ -26,33 +23,33 @@ public sealed class TaskAttachments(SignIn session, Uri server) : IAsyncDisposab
     {
         await DisposeAsync();
         _http = new HttpClient(new BearerHandler(session) { InnerHandler = new HttpClientHandler() }) { BaseAddress = server };
-        _attachments = await BrowserAttachments.OpenAsync(js, session.Account, _http, new AttachmentOptions
+        _attachments = await BsyncBrowserAttachments.OpenAsync(js, session.Account, _http, new BsyncAttachmentOptions
         {
             SoftBudgetBytes = 128 * 1024 * 1024,
             HardBudgetBytes = 256 * 1024 * 1024,
             MaxUnseekableImportBytes = MaxSize,
-            Transfer = new HttpBlobTransferOptions { DownloadTickets = true },
+            Transfer = new BsyncHttpBlobTransferOptions { DownloadTickets = true },
         });
         _attachments.Changed += () => Changed?.Invoke();
     }
 
-    private Attachments Files => _attachments ?? throw new InvalidOperationException("Sign in first.");
+    private BsyncAttachments Files => _attachments ?? throw new InvalidOperationException("Sign in first.");
 
     /// <summary>Stores a file on this device, verified, and returns the reference to save in the task.</summary>
-    public Task<BlobReference> ImportAsync(Stream content, string fileName, string contentType, CancellationToken cancellationToken = default) =>
+    public Task<BsyncBlobReference> ImportAsync(Stream content, string fileName, string contentType, CancellationToken cancellationToken = default) =>
         Files.ImportAsync(content, fileName, contentType, cancellationToken);
 
     /// <summary>Whether the verified content is on this device.</summary>
-    public Task<bool> IsLocalAsync(BlobReference attachment) => Files.IsLocalAsync(attachment);
+    public Task<bool> IsLocalAsync(BsyncBlobReference attachment) => Files.IsLocalAsync(attachment);
 
     /// <summary>Downloads an attachment, continuing an interrupted download.</summary>
-    public Task DownloadAsync(BlobReference attachment, CancellationToken cancellationToken = default) => Files.EnsureLocalAsync(attachment, cancellationToken);
+    public Task DownloadAsync(BsyncBlobReference attachment, CancellationToken cancellationToken = default) => Files.EnsureLocalAsync(attachment, cancellationToken);
 
-    public async Task<BlobTransferState?> UploadStateAsync(BlobReference attachment) =>
-        (await Files.Jobs.GetAsync(attachment.Sha256, BlobTransferDirection.Upload))?.State;
+    public async Task<BsyncBlobTransferState?> UploadStateAsync(BsyncBlobReference attachment) =>
+        (await Files.Jobs.GetAsync(attachment.Sha256, BsyncBlobTransferDirection.Upload))?.State;
 
     /// <summary>Opens the verified content, or returns <see langword="null"/> when it is not on this device.</summary>
-    public Task<Stream?> OpenReadAsync(BlobReference attachment) => Files.OpenAsync(attachment);
+    public Task<Stream?> OpenReadAsync(BsyncBlobReference attachment) => Files.OpenAsync(attachment);
 
     /// <summary>
     /// Uploads the attachments of <paramref name="task"/> that this device holds and the server may not, and returns
@@ -68,7 +65,7 @@ public sealed class TaskAttachments(SignIn session, Uri server) : IAsyncDisposab
     /// the task was pushed only after the server held every attachment, so the bytes may now leave the cache under
     /// capacity pressure and be downloaded again on demand. Until then the pin keeps them for the upload.
     /// </summary>
-    public Task ReleaseAcceptedAsync(TaskDocument task, SyncItemStatus? status, CancellationToken cancellationToken = default) =>
+    public Task ReleaseAcceptedAsync(TaskDocument task, BsyncItemStatus? status, CancellationToken cancellationToken = default) =>
         _attachments?.ReleaseAcceptedAsync(task.Attachments, status, cancellationToken) ?? Task.CompletedTask;
 
     public async ValueTask DisposeAsync()

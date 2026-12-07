@@ -1,14 +1,15 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Bit.Bsync</RootNamespace>
+    <TargetFrameworks>net11.0;net10.0</TargetFrameworks>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <IsAotCompatible>true</IsAotCompatible>
-    <Description>ASP.NET Core endpoints for the Bsync protocol over any ISyncAuthority (docs/protocol.md section 8).</Description>
+    <Description>ASP.NET Core endpoints for the Bsync protocol over any IBsyncAuthority: pull, push, hint and page streams, blob and multipart upload routes, the operator API, retention and workflow workers.</Description>
   </PropertyGroup>
 
   <ItemGroup>

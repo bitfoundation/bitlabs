@@ -1,11 +1,7 @@
 using BenchmarkDotNet.Attributes;
 using BenchmarkDotNet.Columns;
 using BenchmarkDotNet.Configs;
-using Bsync;
-using Bsync.Client;
-using Bsync.Clocks;
-using Bsync.Server;
-using Bsync.Storage;
+using Bit.Bsync;
 
 /// <summary>
 /// Task E1: the views an app shows, through the public collection API: a 50-item page ordered by a
@@ -17,16 +13,16 @@ using Bsync.Storage;
 public class LocalQuery
 {
     private string _directory = string.Empty;
-    private SyncSession<BenchDocument> _session = null!;
-    private LocalSyncCollection<BenchDocument> _collection = null!;
+    private BsyncSession<BenchDocument> _session = null!;
+    private BsyncLocalSyncCollection<BenchDocument> _collection = null!;
 
-    private static readonly SyncQuery<BenchDocument> Ordered = new() { Order = (a, b) => b.Due.CompareTo(a.Due), Limit = 50 };
+    private static readonly BsyncQuery<BenchDocument> Ordered = new() { Order = (a, b) => b.Due.CompareTo(a.Due), Limit = 50 };
 
-    private static readonly SyncQuery<BenchDocument> Selective = new() { Where = d => d.Category == 42, Limit = 50 };
+    private static readonly BsyncQuery<BenchDocument> Selective = new() { Where = d => d.Category == 42, Limit = 50 };
 
-    private static readonly SyncQuery<BenchDocument> Indexed = new() { Index = Workload.Due.All().Descending(), Limit = 50 };
+    private static readonly BsyncQuery<BenchDocument> Indexed = new() { Index = Workload.Due.All().Descending(), Limit = 50 };
 
-    private static readonly SyncQuery<BenchDocument> IndexedRange = new() { Index = Workload.Due.Between(Workload.Start.AddDays(100), Workload.Start.AddDays(200)), Skip = 50, Limit = 50 };
+    private static readonly BsyncQuery<BenchDocument> IndexedRange = new() { Index = Workload.Due.Between(Workload.Start.AddDays(100), Workload.Start.AddDays(200)), Skip = 50, Limit = 50 };
 
     [Params(10_000, 50_000, 100_000)]
     public int Count { get; set; }
@@ -41,15 +37,15 @@ public class LocalQuery
         var store = await Workload.StoreAsync(Store, _directory, [Workload.Due]);
         await Workload.SeedSyncedAsync(store, Count, "seed");
         var server = Workload.Server();
-        _session = new SyncSession<BenchDocument>(new SyncSessionOptions<BenchDocument>
+        _session = new BsyncSession<BenchDocument>(new BsyncSessionOptions<BenchDocument>
         {
             Cloner = Workload.Clone,
-            OpenReplica = (_, _) => Task.FromResult(new LocalReplica<BenchDocument>(store, "reader")),
-            CreateTransport = _ => new InProcessTransport<BenchDocument>(server),
+            OpenReplica = (_, _) => Task.FromResult(new BsyncLocalReplica<BenchDocument>(store, "reader")),
+            CreateTransport = _ => new BsyncInProcessTransport<BenchDocument>(server),
             Interval = TimeSpan.FromHours(1),
             StartReplication = false,
         });
-        _collection = new LocalSyncCollection<BenchDocument>(_session, _ => Task.FromResult("bench"));
+        _collection = new BsyncLocalSyncCollection<BenchDocument>(_session, _ => Task.FromResult("bench"));
         await _collection.QueryAsync(); // opens the replica
     }
 

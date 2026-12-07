@@ -1,17 +1,21 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Bit.Bsync</RootNamespace>
+    <TargetFrameworks>net11.0;net10.0</TargetFrameworks>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <Description>Entity Framework Core integration for the Bsync PostgreSQL and SQL Server authorities: an entity set mapped to a sync collection, a write handler that applies replicated writes to it in the sync transaction, and SaveChanges that publishes the application's own changes to the feed.</Description>
+    <!-- Maps documents to EF entities by reflection over the EF model: for servers, not for trimmed or AOT apps (K4). -->
+    <IsAotCompatible>false</IsAotCompatible>
+    <Description>Entity Framework Core for Bsync servers: an authority whose feeds, receipts and read membership are tables of the application's own DbContext (created by its migrations) on any relational provider, an entity set mapped to a sync collection, a write handler that applies replicated writes to it in the sync transaction, and SaveChanges that publishes the application's own changes to the feed.</Description>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.12" />
+    <PackageReference Condition="'$(TargetFramework)' == 'net10.0'" Include="Microsoft.EntityFrameworkCore.Relational" Version="[10.0.12,11.0.0)" />
+    <PackageReference Condition="'$(TargetFramework)' == 'net11.0'" Include="Microsoft.EntityFrameworkCore.Relational" Version="[11.0.0,12.0.0)" />
   </ItemGroup>
 
   <ItemGroup>

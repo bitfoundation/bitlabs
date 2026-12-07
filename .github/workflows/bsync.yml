@@ -23,6 +23,8 @@ defaults:
     working-directory: Bsync
 
 env:
+  # Bsync.Maui's platform targets need the MAUI workloads; these jobs build the platform-neutral frameworks only.
+  BsyncMauiPlatforms: false
   DOTNET_NOLOGO: true
   DOTNET_CLI_TELEMETRY_OPTOUT: true
 
@@ -52,17 +54,19 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: |
+            10.0.x
+            11.0.x
       # The solution includes a Windows-only WPF sample; the test projects build everywhere.
       - run: dotnet build src/Bsync.slnx -c Release
         if: runner.os == 'Windows'
       - run: dotnet build src/Tests/Bsync.Tests -c Release
       - id: core-tests
-        run: dotnet test src/Tests/Bsync.Tests -c Release --no-build --logger "trx;LogFileName=unit.trx"
+        run: dotnet test src/Tests/Bsync.Tests -c Release --no-build --logger "trx;LogFilePrefix=unit"
       # The encrypted SQLite store (SQLCipher) cannot share a process with the plain one: its own test project.
       # Preserve its independent result even when the core suite fails; neither failure is suppressed.
       - if: ${{ !cancelled() && steps.core-tests.outcome != 'skipped' }}
-        run: dotnet test src/Tests/Bsync.Tests.SqliteEncrypted -c Release --logger "trx;LogFileName=sqlite-encrypted.trx"
+        run: dotnet test src/Tests/Bsync.Tests.SqliteEncrypted -c Release --logger "trx;LogFilePrefix=sqlite-encrypted"
       # Paths of `uses:` steps are relative to the repository root, not to the default working directory.
       - uses: actions/upload-artifact@v4
         if: always()
@@ -89,7 +93,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: |
+            10.0.x
+            11.0.x
       # The restore drill (O6) runs pg_dump and pg_restore of the server's major version.
       - name: PostgreSQL 17 client tools
         run: |
@@ -98,7 +104,7 @@ jobs:
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           sudo apt-get install -y postgresql-client-17
           echo "BSYNC_PG_BIN=/usr/lib/postgresql/17/bin" >> "$GITHUB_ENV"
-      - run: dotnet test src/Tests/Bsync.Tests.PostgreSql -c Release --logger "trx;LogFileName=postgres.trx"
+      - run: dotnet test src/Tests/Bsync.Tests.PostgreSql -c Release --logger "trx;LogFilePrefix=postgres"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -125,7 +131,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: |
+            10.0.x
+            11.0.x
       # An S3-compatible server for the object storage test of the tasks sample (TasksSampleTests.AttachmentsInObjectStorage).
       - uses: actions/setup-python@v5
         with:
@@ -134,7 +142,7 @@ jobs:
           pip install "moto[server]"
           nohup moto_server -H 127.0.0.1 -p 59000 > moto.log 2>&1 &
           for i in $(seq 1 30); do curl -s http://127.0.0.1:59000 > /dev/null && break; sleep 1; done
-      - run: dotnet test src/Tests/Bsync.Tests.SqlServer -c Release --logger "trx;LogFileName=sqlserver.trx"
+      - run: dotnet test src/Tests/Bsync.Tests.SqlServer -c Release --logger "trx;LogFilePrefix=sqlserver"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -148,7 +156,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: |
+            10.0.x
+            11.0.x
       - run: dotnet build src/Tests/Bsync.Tests.Browser -c Release
       # The tasks sample (TasksSampleTests) needs SQL Server: LocalDB where the runner image has it, else those tests skip.
       - shell: pwsh
@@ -184,9 +194,11 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: |
+            10.0.x
+            11.0.x
       - run: >-
-          for p in Bsync Bsync.Attachments Bsync.Offline Bsync.Blazor Bsync.Server.AspNetCore Bsync.Server.EntityFrameworkCore Bsync.Server.PostgreSql Bsync.Server.SqlServer Bsync.Storage.Sqlite;
+          for p in Bsync Bsync.Attachments Bsync.Offline Bsync.Blazor Bsync.Server.AspNetCore Bsync.Server.EntityFrameworkCore Bsync.Server.PostgreSql Bsync.Server.SqlServer Bsync.Storage.Sqlite Bsync.Testing;
           do dotnet pack src/Bsync/$p -c Release -o artifacts/packages -p:VersionSuffix=$BSYNC_PACKAGE_SUFFIX || exit 1; done
       - name: Resolve the packed version
         run: echo "BSYNC_PACKAGE_VERSION=$(ls artifacts/packages/Bsync.Storage.Sqlite.*.nupkg | sed -E 's|.*/Bsync\.Storage\.Sqlite\.(.*)\.nupkg|\1|')" >> "$GITHUB_ENV"
@@ -207,13 +219,13 @@ jobs:
       - name: ASP.NET Core host, browser assets and SQLite replica from the packages
         run: |
           dotnet publish src/Tests/PackageConsumers/Bsync.PackageConsumer.Web -c Release -p:BsyncPackageVersion=$BSYNC_PACKAGE_VERSION -o artifacts/consumer-web
-          test -f artifacts/consumer-web/wwwroot/_content/Bsync.Blazor/bsync-indexeddb.js
+          test -f artifacts/consumer-web/wwwroot/_content/Bsync.Blazor/bit-bsync-indexeddb.js
           dotnet artifacts/consumer-web/Bsync.PackageConsumer.Web.dll --smoke
       - uses: actions/upload-artifact@v4
         with:
           name: bsync-packages
           path: Bsync/artifacts/packages
-      # After archiving the nine candidate packages: published fixtures add older archives to the local-only feed.
+      # After archiving the ten candidate packages: published fixtures add older archives to the local-only feed.
       - name: Published 0.5.0 metadata upgrade and downgrade refusal
         run: python scripts/check_capabilities_migration.py --version "$BSYNC_PACKAGE_VERSION" --output artifacts/capabilities-migration
       - uses: actions/upload-artifact@v4
@@ -249,7 +261,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: |
+            10.0.x
+            11.0.x
       - uses: actions/download-artifact@v4
         with:
           name: bsync-packages
@@ -273,7 +287,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: |
+            10.0.x
+            11.0.x
       - uses: actions/download-artifact@v4
         with:
           name: bsync-packages

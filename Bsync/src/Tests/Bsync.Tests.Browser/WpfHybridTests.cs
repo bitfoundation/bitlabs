@@ -1,14 +1,15 @@
 using System.Diagnostics;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.Browser;
+namespace Bit.Bsync.Tests.Browser;
 
 /// <summary>
 /// ADR-007 native host: the WPF Blazor Hybrid sample (WebView2, SQLite replica, HTTP) driven through its real UI by its
 /// smoke mode: an online write reaches the server; a write made while the server is down survives an app restart and
 /// is uploaded when the server is back.
 /// </summary>
-public sealed class WpfHybridTests : IAsyncLifetime
+[TestClass]
+public sealed class WpfHybridTests
 {
     private readonly SampleServer _server = new("notes-sample", "Bsync.Samples.Notes.Server.dll");
     private readonly string _data = Path.Combine(Path.GetTempPath(), "bsync-wpf", Guid.NewGuid().ToString("N"));
@@ -22,8 +23,10 @@ public sealed class WpfHybridTests : IAsyncLifetime
 #endif
         "net10.0-windows10.0.19041.0", "Bsync.Samples.Hybrid.Wpf.exe"));
 
+    [TestInitialize]
     public Task InitializeAsync() => _server.StartAsync();
 
+    [TestCleanup]
     public async Task DisposeAsync()
     {
         await _server.DisposeAsync();
@@ -73,7 +76,8 @@ public sealed class WpfHybridTests : IAsyncLifetime
         return await (await http.SendAsync(request)).Content.ReadAsStringAsync();
     }
 
-    [WindowsDesktopFact(DisplayName = "ADR-007 I01 I16: the WPF Hybrid app writes through its UI, keeps an offline write across a restart and uploads it later")]
+    [TestMethod(DisplayName = "ADR-007 I01 I16: the WPF Hybrid app writes through its UI, keeps an offline write across a restart and uploads it later")]
+    [WindowsDesktopCondition]
     public async Task HybridAppSyncs()
     {
         var online = await RunAsync("online", "written in WPF");
@@ -90,7 +94,8 @@ public sealed class WpfHybridTests : IAsyncLifetime
         Assert.Contains("written offline in WPF", await ServerFeedAsync());
     }
 
-    [WindowsDesktopFact]
+    [TestMethod]
+    [WindowsDesktopCondition]
     public async Task NativeContentLibrarySurvivesInterruptedUpdateAndOfflineProcessRestart()
     {
         Assert.StartsWith("ok", await RunAsync("library-prepare", ""));

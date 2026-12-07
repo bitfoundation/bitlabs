@@ -1,8 +1,5 @@
-using Bsync.Clocks;
-using Bsync.Storage;
-using Bsync.Transport;
 
-namespace Bsync.Tests.TestSupport;
+namespace Bit.Bsync.Tests.TestSupport;
 
 /// <summary>A local replica wired to a shared in-memory server with fault-injecting doubles.</summary>
 public sealed class TestReplica
@@ -10,30 +7,30 @@ public sealed class TestReplica
     public TestReplica(
         InMemorySyncServerRef server,
         string node,
-        Conflicts.IConflictHandler<Note>? conflictHandler = null,
-        SyncOptions<Note>? options = null,
-        IPhysicalClock? physicalClock = null,
-        ILocalStore<Note>? store = null,
-        Func<ISyncTransport<Note>, ISyncTransport<Note>>? transport = null)
+        IBsyncConflictHandler<Note>? conflictHandler = null,
+        BsyncOptions<Note>? options = null,
+        IBsyncPhysicalClock? physicalClock = null,
+        IBsyncLocalStore<Note>? store = null,
+        Func<IBsyncTransport<Note>, IBsyncTransport<Note>>? transport = null)
     {
         Physical = physicalClock ?? new ManualClock(1_000);
-        Store = new InterceptingStore<Note>(store ?? new InMemoryLocalStore<Note>(NoteJson.Clone));
-        ISyncTransport<Note> wire = new ServerRefTransport(server);
+        Store = new InterceptingStore<Note>(store ?? new BsyncInMemoryLocalStore<Note>(NoteJson.Clone));
+        IBsyncTransport<Note> wire = new ServerRefTransport(server);
         Transport = new FaultyTransport<Note>(transport is null ? wire : transport(wire));
-        Clock = new HybridLogicalClock(node, Physical);
-        Engine = new SyncEngine<Note>(Store, Transport, Clock, NoteJson.Clone, conflictHandler, options);
+        Clock = new BsyncHybridLogicalClock(node, Physical);
+        Engine = new BsyncEngine<Note>(Store, Transport, Clock, NoteJson.Clone, conflictHandler, options);
     }
 
-    public IPhysicalClock Physical { get; }
+    public IBsyncPhysicalClock Physical { get; }
 
     public InterceptingStore<Note> Store { get; }
 
     public FaultyTransport<Note> Transport { get; }
 
-    public HybridLogicalClock Clock { get; }
+    public BsyncHybridLogicalClock Clock { get; }
 
-    public SyncEngine<Note> Engine { get; }
+    public BsyncEngine<Note> Engine { get; }
 
-    public async Task<SyncRecord<Note>> RecordAsync(string id) =>
+    public async Task<BsyncRecord<Note>> RecordAsync(string id) =>
         await Engine.GetAsync(id) ?? throw new InvalidOperationException($"No record '{id}'.");
 }

@@ -1,46 +1,42 @@
 using System.Collections.Concurrent;
-using Bsync.Blobs;
-using Bsync.Client;
-using Bsync.Server;
-using Bsync.Server.AspNetCore;
-using Bsync.Server.AspNetCore.Blobs;
-using Bsync.Storage;
-using Bsync.Tests.TestSupport;
+using Bit.Bsync.Tests.TestSupport;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.Http;
+namespace Bit.Bsync.Tests.Http;
 
 /// <summary>
 /// D7: the attachments facade imports and pins a file, holds a document back until the server has its files, downloads
 /// them on another device, and releases the pins once the document is accepted.
 /// </summary>
-[Collection("Blob metric isolation")]
-public sealed class AttachmentsFacadeTests : IAsyncLifetime
-{
+[TestClass]
+[DoNotParallelize]
+public sealed class AttachmentsFacadeTests {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "bsync-attachments-" + Guid.NewGuid().ToString("N"));
     private WebApplication _app = null!;
 
-    private sealed class Access : IBlobAccess
+    private sealed class Access : IBsyncBlobAccess
     {
         private readonly ConcurrentDictionary<(string Scope, string Sha256), bool> _held = new();
 
-        public Task<bool> HoldsAsync(SyncCallContext caller, string sha256, CancellationToken cancellationToken = default) =>
+        public Task<bool> HoldsAsync(BsyncCallContext caller, string sha256, CancellationToken cancellationToken = default) =>
             Task.FromResult(_held.ContainsKey((caller.Scope, sha256)));
 
-        public Task RecordAsync(SyncCallContext caller, string sha256, long size, CancellationToken cancellationToken = default)
+        public Task RecordAsync(BsyncCallContext caller, string sha256, long size, CancellationToken cancellationToken = default)
         {
             _held[(caller.Scope, sha256)] = true;
             return Task.CompletedTask;
         }
 
-        public Task<bool> CanReadAsync(SyncCallContext caller, string sha256, CancellationToken cancellationToken = default) =>
+        public Task<bool> CanReadAsync(BsyncCallContext caller, string sha256, CancellationToken cancellationToken = default) =>
             Task.FromResult(_held.ContainsKey((caller.Scope, sha256)));
     }
+
+    [TestInitialize]
 
     public async Task InitializeAsync()
     {
@@ -52,13 +48,15 @@ public sealed class AttachmentsFacadeTests : IAsyncLifetime
         _app = builder.Build();
         _app.UseAuthentication();
         _app.UseAuthorization();
-        _app.MapSyncBlobs(
-                new FileSystemBlobStore(Path.Combine(_root, "server")),
+        _app.MapBitBsyncBlobs(
+                new BsyncFileSystemBlobStore(Path.Combine(_root, "server")),
                 new Access(),
-                new SyncEndpointOptions { SupportedSchemas = new HashSet<string>(["blobs-v1"]), ResolveScope = http => http.User.FindFirst("tenant")?.Value })
+                new BsyncEndpointOptions { SupportedSchemas = new HashSet<string>(["blobs-v1"]), ResolveScope = http => http.User.FindFirst("tenant")?.Value })
             .RequireAuthorization();
         await _app.StartAsync();
     }
+
+    [TestCleanup]
 
     public async Task DisposeAsync()
     {
@@ -72,21 +70,21 @@ public sealed class AttachmentsFacadeTests : IAsyncLifetime
         }
     }
 
-    private async Task<Attachments> DeviceAsync(string name)
+    private async Task<BsyncAttachments> DeviceAsync(string name)
     {
         var client = _app.GetTestServer().CreateClient();
         client.DefaultRequestHeaders.Add(TestAuthHandler.UserHeader, "user");
         client.DefaultRequestHeaders.Add(TestAuthHandler.TenantHeader, "team");
         var directory = Path.Combine(_root, name);
-        return await Attachments.CreateAsync(
-            new FileBlobCache(Path.Combine(directory, "bytes")),
-            new InMemoryOrchestrationStore(),
-            new FileBlobCacheLock(Path.Combine(directory, "locks")),
+        return await BsyncAttachments.CreateAsync(
+            new BsyncFileBlobCache(Path.Combine(directory, "bytes")),
+            new BsyncInMemoryOrchestrationStore(),
+            new BsyncFileBlobCacheLock(Path.Combine(directory, "locks")),
             client,
-            new AttachmentOptions { Transfer = new HttpBlobTransferOptions { DirectUploads = false } });
+            new BsyncAttachmentOptions { Transfer = new BsyncHttpBlobTransferOptions { DirectUploads = false } });
     }
 
-    [Fact(DisplayName = "D7 F1 B4: import pins, ReadyToPush waits for the upload, another device downloads, acceptance releases the pin")]
+    [TestMethod(DisplayName = "D7 F1 B4: import pins, ReadyToPush waits for the upload, another device downloads, acceptance releases the pin")]
     public async Task FileTravelsWithItsDocument()
     {
         await using var phone = await DeviceAsync("phone");
@@ -104,35 +102,35 @@ public sealed class AttachmentsFacadeTests : IAsyncLifetime
         {
             using var copy = new MemoryStream();
             await read.CopyToAsync(copy);
-            Assert.Equal(content, copy.ToArray());
+            Assert.AreSequenceEqual(content, copy.ToArray());
         }
 
-        await phone.ReleaseAcceptedAsync([reference], new SyncItemStatus(SyncItemState.Pending));
+        await phone.ReleaseAcceptedAsync([reference], new BsyncItemStatus(BsyncItemState.Pending));
         var stillPinned = (await phone.Cache.GetEntryAsync(reference.Sha256)).Owners;
-        await phone.ReleaseAcceptedAsync([reference], new SyncItemStatus(SyncItemState.Synced));
+        await phone.ReleaseAcceptedAsync([reference], new BsyncItemStatus(BsyncItemState.Synced));
         var released = (await phone.Cache.GetEntryAsync(reference.Sha256)).Owners;
         var maintenance = await phone.RunMaintenanceAsync(TimeSpan.FromSeconds(5));
 
-        Assert.Equal((100_000L, "photo.jpg"), (reference.Size, reference.FileName));
+        Assert.AreEqual((100_000L, "photo.jpg"), (reference.Size, reference.FileName));
         Assert.Contains("attachment/" + reference.Id, entry.Owners);
-        Assert.True(pushable);
-        Assert.True(await laptop.IsLocalAsync(reference));
+        Assert.IsTrue(pushable);
+        Assert.IsTrue(await laptop.IsLocalAsync(reference));
         Assert.Contains("attachment/" + reference.Id, stillPinned); // not accepted yet
         Assert.DoesNotContain("attachment/" + reference.Id, released);
-        Assert.False(maintenance.HasRemainingWork);
+        Assert.IsFalse(maintenance.HasRemainingWork);
     }
 
-    [Fact(DisplayName = "D7: a deleted document is ready without uploads, and an oversized unseekable import is refused")]
+    [TestMethod(DisplayName = "D7: a deleted document is ready without uploads, and an oversized unseekable import is refused")]
     public async Task EdgeCases()
     {
         await using var device = await DeviceAsync("device");
         var ready = device.ReadyToPush<Note>(_ => throw new InvalidOperationException("not asked for a deleted document"));
 
-        Assert.True(await ready(new Note { Id = "gone", Deleted = true }, CancellationToken.None));
-        await using var small = await Attachments.CreateAsync(
-            new FileBlobCache(Path.Combine(_root, "small", "bytes")), new InMemoryOrchestrationStore(), new FileBlobCacheLock(Path.Combine(_root, "small", "locks")),
-            _app.GetTestServer().CreateClient(), new AttachmentOptions { MaxUnseekableImportBytes = 10 });
-        await Assert.ThrowsAsync<IOException>(() => small.ImportAsync(new UnseekableStream(new byte[11]), "big", "application/octet-stream"));
+        Assert.IsTrue(await ready(new Note { Id = "gone", Deleted = true }, CancellationToken.None));
+        await using var small = await BsyncAttachments.CreateAsync(
+            new BsyncFileBlobCache(Path.Combine(_root, "small", "bytes")), new BsyncInMemoryOrchestrationStore(), new BsyncFileBlobCacheLock(Path.Combine(_root, "small", "locks")),
+            _app.GetTestServer().CreateClient(), new BsyncAttachmentOptions { MaxUnseekableImportBytes = 10 });
+        await Assert.ThrowsExactlyAsync<IOException>(() => small.ImportAsync(new UnseekableStream(new byte[11]), "big", "application/octet-stream"));
     }
 
     private sealed class UnseekableStream(byte[] content) : MemoryStream(content)

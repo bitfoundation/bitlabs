@@ -1,13 +1,11 @@
 using System.Text.Json.Serialization;
-using Bsync.Documents;
-using Bsync.Server;
 
-namespace Bsync.Tests.TestSupport;
+namespace Bit.Bsync.Tests.TestSupport;
 
 /// <summary>Source-generated JSON metadata so tests exercise the trim/AOT-safe code paths.</summary>
 [JsonSerializable(typeof(Note))]
-[JsonSerializable(typeof(Protocol.PullRequest))]
-[JsonSerializable(typeof(Protocol.PullResult<Note>))]
-[JsonSerializable(typeof(Protocol.PushRequest<Note>))]
-[JsonSerializable(typeof(Protocol.PushResult<Note>))]
+[JsonSerializable(typeof(BsyncPullRequest))]
+[JsonSerializable(typeof(BsyncPullResult<Note>))]
+[JsonSerializable(typeof(BsyncPushRequest<Note>))]
+[JsonSerializable(typeof(BsyncPushResult<Note>))]
 public sealed partial class NoteJsonContext : JsonSerializerContext;

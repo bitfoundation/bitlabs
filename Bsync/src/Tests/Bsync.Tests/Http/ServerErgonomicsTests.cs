@@ -1,26 +1,22 @@
 using System.Net;
 using System.Security.Claims;
-using Bsync.Protocol;
-using Bsync.Server;
-using Bsync.Server.AspNetCore;
-using Bsync.Testing;
-using Bsync.Tests.TestSupport;
-using Bsync.Transport;
+using Bit.Bsync.Tests.TestSupport;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.Http;
+namespace Bit.Bsync.Tests.Http;
 
 /// <summary>Task B4: several collections under one policy, the caller in validation, and advertised limits.</summary>
+[TestClass]
 public sealed class ServerErgonomicsTests
 {
-    private static readonly SyncEndpointOptions Options = new()
+    private static readonly BsyncEndpointOptions Options = new()
     {
-        SupportedSchemas = new HashSet<string>([SyncTestHost.SchemaId, HttpAuthorityDriver.SchemaId], StringComparer.Ordinal),
+        SupportedSchemas = new HashSet<string>([SyncTestHost.SchemaId, BsyncHttpAuthorityDriver.SchemaId], StringComparer.Ordinal),
         ResolveScope = http => http.User.FindFirst("tenant")?.Value,
     };
 
@@ -52,66 +48,66 @@ public sealed class ServerErgonomicsTests
         return client;
     }
 
-    [Fact(DisplayName = "B4 I07 I18: collections mapped together share the scope resolver and one authorization policy")]
+    [TestMethod(DisplayName = "B4 I07 I18: collections mapped together share the scope resolver and one authorization policy")]
     public async Task CollectionsShareOptionsAndPolicy()
     {
-        var notes = new ScopedAuthority<Note>(_ => new InMemorySyncServer<Note>(NoteJson.ServerOptions(Clocks.SystemPhysicalClock.Instance)), new AuthorityLimits(1000, 1000));
+        var notes = new BsyncScopedAuthority<Note>(_ => new BsyncInMemorySyncServer<Note>(NoteJson.ServerOptions(BsyncSystemPhysicalClock.Instance)), new BsyncAuthorityLimits(1000, 1000));
         await using var app = await StartAsync(
-            b => b.Services.AddSingleton<ISyncAuthority<ConformanceDocument>>(new InMemorySyncServer<ConformanceDocument>(new InMemorySyncServerOptions<ConformanceDocument>
+            b => b.Services.AddSingleton<IBsyncAuthority<BsyncConformanceDocument>>(new BsyncInMemorySyncServer<BsyncConformanceDocument>(new BsyncInMemorySyncServerOptions<BsyncConformanceDocument>
             {
-                Cloner = Documents.DocumentCloner.Json(ConformanceJsonContext.Default.ConformanceDocument),
-                Fingerprint = Documents.DocumentCloner.JsonFingerprint(ConformanceJsonContext.Default.ConformanceDocument),
-            })).AddSingleton(HttpAuthorityDriver.Json),
-            a => a.MapSyncCollections(Options, group => group
+                Cloner = BsyncDocumentCloner.Json(BsyncConformanceJsonContext.Default.BsyncConformanceDocument),
+                Fingerprint = BsyncDocumentCloner.JsonFingerprint(BsyncConformanceJsonContext.Default.BsyncConformanceDocument),
+            })).AddSingleton(BsyncHttpAuthorityDriver.Json),
+            a => a.MapBitBsyncCollections(Options, group => group
                 .Add("notes", notes, SyncTestHost.Json)
-                .Add<ConformanceDocument>(HttpAuthorityDriver.Collection)).RequireAuthorization("sync"));
+                .Add<BsyncConformanceDocument>(BsyncHttpAuthorityDriver.Collection)).RequireAuthorization("sync"));
 
         var anonymous = await Client(app, null).PostAsync("sync/collections/notes/pull", new StringContent("{}"));
-        var anonymousOther = await Client(app, null).PostAsync($"sync/collections/{HttpAuthorityDriver.Collection}/pull", new StringContent("{}"));
-        var a = new HttpSyncTransport<Note>(Client(app, "tenant-a"), new HttpSyncTransportOptions { Collection = "notes", SchemaId = SyncTestHost.SchemaId }, SyncTestHost.Json);
-        var b = new HttpSyncTransport<Note>(Client(app, "tenant-b"), new HttpSyncTransportOptions { Collection = "notes", SchemaId = SyncTestHost.SchemaId }, SyncTestHost.Json);
-        var other = new HttpSyncTransport<ConformanceDocument>(Client(app, "tenant-a"), new HttpSyncTransportOptions { Collection = HttpAuthorityDriver.Collection, SchemaId = HttpAuthorityDriver.SchemaId }, HttpAuthorityDriver.Json);
-        var stamp = new Clocks.HlcTimestamp(Clocks.SystemPhysicalClock.Instance.NowMilliseconds(), 0, "n");
-        await a.PushAsync(new PushRequest<Note>([new PushOperation<Note>("o1", "n1", null, new Note { Id = "n1", UpdatedAt = stamp })]));
-        await other.PushAsync(new PushRequest<ConformanceDocument>([new PushOperation<ConformanceDocument>("o1", "c1", null, new ConformanceDocument { Id = "c1", UpdatedAt = stamp })]));
+        var anonymousOther = await Client(app, null).PostAsync($"sync/collections/{BsyncHttpAuthorityDriver.Collection}/pull", new StringContent("{}"));
+        var a = new BsyncHttpSyncTransport<Note>(Client(app, "tenant-a"), new BsyncHttpSyncTransportOptions { Collection = "notes", SchemaId = SyncTestHost.SchemaId }, SyncTestHost.Json);
+        var b = new BsyncHttpSyncTransport<Note>(Client(app, "tenant-b"), new BsyncHttpSyncTransportOptions { Collection = "notes", SchemaId = SyncTestHost.SchemaId }, SyncTestHost.Json);
+        var other = new BsyncHttpSyncTransport<BsyncConformanceDocument>(Client(app, "tenant-a"), new BsyncHttpSyncTransportOptions { Collection = BsyncHttpAuthorityDriver.Collection, SchemaId = BsyncHttpAuthorityDriver.SchemaId }, BsyncHttpAuthorityDriver.Json);
+        var stamp = new BsyncHlcTimestamp(BsyncSystemPhysicalClock.Instance.NowMilliseconds(), 0, "n");
+        await a.PushAsync(new BsyncPushRequest<Note>([new BsyncPushOperation<Note>("o1", "n1", null, new Note { Id = "n1", UpdatedAt = stamp })]));
+        await other.PushAsync(new BsyncPushRequest<BsyncConformanceDocument>([new BsyncPushOperation<BsyncConformanceDocument>("o1", "c1", null, new BsyncConformanceDocument { Id = "c1", UpdatedAt = stamp })]));
 
-        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
-        Assert.Equal(HttpStatusCode.Unauthorized, anonymousOther.StatusCode);
-        Assert.Single((await a.PullAsync(new PullRequest(Checkpoint.Start, 10))).Changes);
-        Assert.Empty((await b.PullAsync(new PullRequest(Checkpoint.Start, 10))).Changes); // tenant-b's scope is resolved separately
-        Assert.Single((await other.PullAsync(new PullRequest(Checkpoint.Start, 10))).Changes);
+        Assert.AreEqual(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        Assert.AreEqual(HttpStatusCode.Unauthorized, anonymousOther.StatusCode);
+        Assert.ContainsSingle((await a.PullAsync(new BsyncPullRequest(BsyncCheckpoint.Start, 10))).Changes);
+        Assert.IsEmpty((await b.PullAsync(new BsyncPullRequest(BsyncCheckpoint.Start, 10))).Changes); // tenant-b's scope is resolved separately
+        Assert.ContainsSingle((await other.PullAsync(new BsyncPullRequest(BsyncCheckpoint.Start, 10))).Changes);
     }
 
-    [Fact(DisplayName = "B4: a collection cannot be mapped twice in one group")]
+    [TestMethod(DisplayName = "B4: a collection cannot be mapped twice in one group")]
     public async Task DuplicateCollectionRefused()
     {
-        var error = await Assert.ThrowsAsync<ArgumentException>(() => StartAsync(null, a => a.MapSyncCollections(Options, group => group
-            .Add("notes", new InMemorySyncServer<Note>(NoteJson.ServerOptions()), SyncTestHost.Json)
-            .Add("notes", new InMemorySyncServer<Note>(NoteJson.ServerOptions()), SyncTestHost.Json))));
+        var error = await Assert.ThrowsExactlyAsync<ArgumentException>(() => StartAsync(null, a => a.MapBitBsyncCollections(Options, group => group
+            .Add("notes", new BsyncInMemorySyncServer<Note>(NoteJson.ServerOptions()), SyncTestHost.Json)
+            .Add("notes", new BsyncInMemorySyncServer<Note>(NoteJson.ServerOptions()), SyncTestHost.Json))));
 
         Assert.Contains("notes", error.Message);
     }
 
-    [Fact(DisplayName = "B4 F5 I18: validation receives the caller")]
+    [TestMethod(DisplayName = "B4 F5 I18: validation receives the caller")]
     public async Task ValidatorReceivesCaller()
     {
-        var authority = new InMemorySyncServer<Note>(NoteJson.ServerOptions(validator: (caller, _, _) => caller.Principal.IsInRole("reader") ? PushErrorCodes.Forbidden : null));
-        var reader = new SyncCallContext(new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Role, "reader")], "test")), "default");
-        var writer = new SyncCallContext(new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Role, "writer")], "test")), "default");
-        Note Doc(string id) => new() { Id = id, UpdatedAt = new Clocks.HlcTimestamp(1_000, 0, "n") };
+        var authority = new BsyncInMemorySyncServer<Note>(NoteJson.ServerOptions(validator: (caller, _, _) => caller.Principal.IsInRole("reader") ? BsyncPushErrorCodes.Forbidden : null));
+        var reader = new BsyncCallContext(new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Role, "reader")], "test")), "default");
+        var writer = new BsyncCallContext(new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Role, "writer")], "test")), "default");
+        Note Doc(string id) => new() { Id = id, UpdatedAt = new BsyncHlcTimestamp(1_000, 0, "n") };
 
-        var refused = (await authority.PushAsync(reader, new PushRequest<Note>([new PushOperation<Note>("o1", "a", null, Doc("a"))]))).Outcomes.Single();
-        var allowed = (await authority.PushAsync(writer, new PushRequest<Note>([new PushOperation<Note>("o2", "b", null, Doc("b"))]))).Outcomes.Single();
+        var refused = (await authority.PushAsync(reader, new BsyncPushRequest<Note>([new BsyncPushOperation<Note>("o1", "a", null, Doc("a"))]))).Outcomes.Single();
+        var allowed = (await authority.PushAsync(writer, new BsyncPushRequest<Note>([new BsyncPushOperation<Note>("o2", "b", null, Doc("b"))]))).Outcomes.Single();
 
-        Assert.Equal(PushErrorCodes.Forbidden, refused.ErrorCode);
-        Assert.Equal(PushOutcomeKind.Accepted, allowed.Kind);
+        Assert.AreEqual(BsyncPushErrorCodes.Forbidden, refused.ErrorCode);
+        Assert.AreEqual(BsyncPushOutcomeKind.Accepted, allowed.Kind);
     }
 
-    [Fact(DisplayName = "B4 F6 I08: the server advertises its limits and the replica clamps its batch sizes to them")]
+    [TestMethod(DisplayName = "B4 F6 I08: the server advertises its limits and the replica clamps its batch sizes to them")]
     public async Task ReplicaClampsToAdvertisedLimits()
     {
         var options = NoteJson.ServerOptions(maxOperationsPerPush: 3);
-        var server = new InMemorySyncServerRef(new InMemorySyncServer<Note>(new InMemorySyncServerOptions<Note>
+        var server = new InMemorySyncServerRef(new BsyncInMemorySyncServer<Note>(new BsyncInMemorySyncServerOptions<Note>
         {
             Cloner = options.Cloner,
             Fingerprint = options.Fingerprint,
@@ -120,29 +116,29 @@ public sealed class ServerErgonomicsTests
             MaxPageSize = 2,
         }));
         var pulls = new List<int>();
-        var client = new TestReplica(server, "c", options: new SyncOptions<Note> { PushBatchSize = 50, PullBatchSize = 50 }, transport: inner => new JsonWireTransport<Note>(new RecordingPulls(inner, pulls), NoteJsonContext.Default));
+        var client = new TestReplica(server, "c", options: new BsyncOptions<Note> { PushBatchSize = 50, PullBatchSize = 50 }, transport: inner => new JsonWireTransport<Note>(new RecordingPulls(inner, pulls), NoteJsonContext.Default));
         for (var i = 0; i < 10; i++)
         {
             await client.Engine.WriteAsync(new Note { Id = $"n{i}", Title = "x" });
         }
 
         var result = await client.Engine.SyncAsync();
-        var other = new TestReplica(server, "o", options: new SyncOptions<Note> { PullBatchSize = 50 }, transport: inner => new RecordingPulls(inner, pulls));
+        var other = new TestReplica(server, "o", options: new BsyncOptions<Note> { PullBatchSize = 50 }, transport: inner => new RecordingPulls(inner, pulls));
         await other.Engine.PullAsync();
-        var page = await server.Server.PullAsync(SyncCallContext.Anonymous, new PullRequest(Checkpoint.Start, 1));
+        var page = await server.Server.PullAsync(BsyncCallContext.Anonymous, new BsyncPullRequest(BsyncCheckpoint.Start, 1));
 
-        Assert.True(result.IsComplete);
-        Assert.Equal(10, result.Pushed);
-        Assert.All(client.Transport.PushLog, push => Assert.InRange(push.Operations.Count, 1, 3));
-        Assert.Equal(50, pulls[0]); // before the server is known, the configured size
+        Assert.IsTrue(result.IsComplete);
+        Assert.AreEqual(10, result.Pushed);
+        AssertEx.All(client.Transport.PushLog, push => Assert.IsInRange(1, 3, push.Operations.Count));
+        Assert.AreEqual(50, pulls[0]); // before the server is known, the configured size
         Assert.Contains(2, pulls.Skip(1));
-        Assert.Equal([SyncFeatures.Groups, SyncFeatures.Limits, SyncFeatures.ServerTime, SyncFeatures.Retention], page.Features);
-        Assert.Equal(new SyncLimits(3, 2), page.Limits);
+        Assert.AreSequenceEqual([BsyncFeatures.Groups, BsyncFeatures.Limits, BsyncFeatures.ServerTime, BsyncFeatures.Retention], page.Features);
+        Assert.AreEqual(new BsyncLimits(3, 2), page.Limits);
     }
 
-    private sealed class RecordingPulls(ISyncTransport<Note> inner, List<int> batches) : ISyncTransport<Note>
+    private sealed class RecordingPulls(IBsyncTransport<Note> inner, List<int> batches) : IBsyncTransport<Note>
     {
-        public Task<PullResult<Note>> PullAsync(PullRequest request, CancellationToken cancellationToken = default)
+        public Task<BsyncPullResult<Note>> PullAsync(BsyncPullRequest request, CancellationToken cancellationToken = default)
         {
             lock (batches)
             {
@@ -152,8 +148,8 @@ public sealed class ServerErgonomicsTests
             return inner.PullAsync(request, cancellationToken);
         }
 
-        public Task<PushResult<Note>> PushAsync(PushRequest<Note> request, CancellationToken cancellationToken = default) => inner.PushAsync(request, cancellationToken);
+        public Task<BsyncPushResult<Note>> PushAsync(BsyncPushRequest<Note> request, CancellationToken cancellationToken = default) => inner.PushAsync(request, cancellationToken);
 
-        public IAsyncEnumerable<StreamEvent<Note>> StreamAsync(Checkpoint since, CancellationToken cancellationToken = default) => inner.StreamAsync(since, cancellationToken);
+        public IAsyncEnumerable<BsyncStreamEvent<Note>> StreamAsync(BsyncCheckpoint since, CancellationToken cancellationToken = default) => inner.StreamAsync(since, cancellationToken);
     }
 }

@@ -1,4 +1,4 @@
-namespace Bsync.Demo.Services;
+namespace Bit.Bsync.Demo.Services;
 
 /// <summary>The severity/category of an <see cref="ActivityEntry"/>, used for colour-coding in the UI.</summary>
 public enum ActivityKind

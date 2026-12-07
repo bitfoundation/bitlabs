@@ -1,14 +1,7 @@
 using System.Text.Json;
-using Bsync.Clocks;
-using Bsync.Documents;
-using Bsync.Protocol;
-using Bsync.Storage;
-using Bsync.Blazor.IndexedDb;
-using Bsync.Testing;
-using Bsync.Transport;
 using Microsoft.JSInterop;
 
-namespace Bsync.Tests.BrowserHost;
+namespace Bit.Bsync.Tests.BrowserHost;
 
 /// <summary>
 /// Entry points the Playwright tests call with <c>DotNet.invokeMethodAsync("Bsync.Tests.BrowserHost", ...)</c>.
@@ -21,22 +14,22 @@ public static partial class Harness
     private static IJSRuntime _js = null!;
     private static Uri _baseAddress = null!;
     private static Replica? _replica;
-    private static IndexedDbReplicaLease? _lease;
+    private static BsyncIndexedDbReplicaLease? _lease;
     private static IAsyncDisposable? _cacheLock;
     private static Stream? _managedReader;
-    private static Bsync.Blobs.PackageSnapshot? _managedSnapshot;
+    private static BsyncPackageSnapshot? _managedSnapshot;
     private static readonly List<IAsyncDisposable> AccountLocks = [];
 
     [JSInvokable(nameof(EncryptedBlobChecks))]
     public static async Task<string> EncryptedBlobChecks(string accountName, bool reopened)
     {
-        var account = new Bsync.Client.AccountScope("tests", "browser", accountName);
-        await using var metadata = await IndexedDbOrchestrationStore.OpenAsync(_js, account);
-        await using var locks = await Bsync.Blazor.Blobs.BrowserBlobCacheLock.OpenAsync(_js, account);
-        await using var crypto = await Bsync.Blazor.Blobs.BrowserBlobEncryption.OpenAsync(_js);
-        var backing = await Bsync.Blazor.Blobs.BrowserBlobStore.OpenAsync(_js, account.StorageKey);
+        var account = new BsyncAccountScope("tests", "browser", accountName);
+        await using var metadata = await BsyncIndexedDbOrchestrationStore.OpenAsync(_js, account);
+        await using var locks = await BsyncBrowserBlobCacheLock.OpenAsync(_js, account);
+        await using var crypto = await BsyncBrowserBlobEncryption.OpenAsync(_js);
+        var backing = await BsyncBrowserBlobStore.OpenAsync(_js, account.StorageKey);
         var keys = new BlobTestKeys();
-        Bsync.Blobs.EncryptedBlobCache Cache(int version) => new(backing, metadata, locks, keys, new(account, "blobs", version), crypto);
+        BsyncEncryptedBlobCache Cache(int version) => new(backing, metadata, locks, keys, new(account, "blobs", version), crypto);
         var bytes = System.Text.Encoding.UTF8.GetBytes("Private content survives an offline browser restart.");
         var hash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
         var cache = Cache(1);
@@ -77,7 +70,7 @@ public static partial class Harness
     [JSInvokable(nameof(BlobCryptoInterop))]
     public static async Task<string> BlobCryptoInterop(string envelopeBase64)
     {
-        await using var crypto = await Bsync.Blazor.Blobs.BrowserBlobEncryption.OpenAsync(_js);
+        await using var crypto = await BsyncBrowserBlobEncryption.OpenAsync(_js);
         var key = Enumerable.Repeat((byte)7, 32).ToArray();
         var aad = new byte[] { 1, 2, 3 };
         var bytes = await crypto.OpenAsync(key, Convert.FromBase64String(envelopeBase64), aad);
@@ -85,18 +78,18 @@ public static partial class Harness
         return Convert.ToBase64String(await crypto.SealAsync(key, bytes, aad));
     }
 
-    private sealed class BlobTestKeys : Bsync.Client.ILocalKeyProvider
+    private sealed class BlobTestKeys : IBsyncLocalKeyProvider
     {
         public bool Wrong; public int MinimumVersion = 1;
-        public ValueTask<Bsync.Client.LocalKeyAccess> AcquireAsync(Bsync.Client.LocalKeyReference reference, CancellationToken cancellationToken = default) =>
-            ValueTask.FromResult(reference.Version < MinimumVersion ? Bsync.Client.LocalKeyAccess.Unavailable(reference) :
-                Bsync.Client.LocalKeyAccess.Available(reference, Enumerable.Repeat((byte)(Wrong ? 99 : reference.Version), 32).ToArray()));
+        public ValueTask<BsyncLocalKeyAccess> AcquireAsync(BsyncLocalKeyReference reference, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult(reference.Version < MinimumVersion ? BsyncLocalKeyAccess.Unavailable(reference) :
+                BsyncLocalKeyAccess.Available(reference, Enumerable.Repeat((byte)(Wrong ? 99 : reference.Version), 32).ToArray()));
     }
 
     [JSInvokable(nameof(AccountResourceCheck))]
     public static async Task<string> AccountResourceCheck(string accountName, bool exclusive, bool hold)
     {
-        var locks = await BrowserAccountResourceLock.OpenAsync(_js);
+        var locks = await BsyncBrowserAccountResourceLock.OpenAsync(_js);
         var acquired = await locks.TryAcquireAsync(new("tests", "browser", accountName), exclusive);
         if (acquired is null) { await locks.DisposeAsync(); return "blocked"; }
         if (hold) { AccountLocks.Add(locks); AccountLocks.Add(acquired); }
@@ -107,17 +100,17 @@ public static partial class Harness
     [JSInvokable(nameof(ReaderRecoveryChecks))]
     public static async Task<string> ReaderRecoveryChecks(string accountName, bool hold)
     {
-        var account = new Bsync.Client.AccountScope("tests", "browser", accountName);
-        var metadata = await IndexedDbOrchestrationStore.OpenAsync(_js, account);
-        var locks = await Bsync.Blazor.Blobs.BrowserBlobCacheLock.OpenAsync(_js, account);
-        var bytes = await Bsync.Blazor.Blobs.BrowserBlobStore.OpenAsync(_js, account.StorageKey);
-        var cache = new Bsync.Blobs.ManagedBlobCache(bytes, metadata, locks, 8, 8);
+        var account = new BsyncAccountScope("tests", "browser", accountName);
+        var metadata = await BsyncIndexedDbOrchestrationStore.OpenAsync(_js, account);
+        var locks = await BsyncBrowserBlobCacheLock.OpenAsync(_js, account);
+        var bytes = await BsyncBrowserBlobStore.OpenAsync(_js, account.StorageKey);
+        var cache = new BsyncManagedBlobCache(bytes, metadata, locks, 8, 8);
         var hash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(new byte[] { 1 }));
         if (hold)
         {
             // Deliberately keep the readers/resources alive until the test terminates this entire tab.
-            var jobs = new Bsync.Blobs.BlobTransferManager(metadata, cache, new(new HttpClient { BaseAddress = _baseAddress }));
-            var packages = new Bsync.Blobs.OfflinePackageManager(metadata, cache, jobs, locks, (_, _) => Task.FromResult(true));
+            var jobs = new BsyncBlobTransferManager(metadata, cache, new(new HttpClient { BaseAddress = _baseAddress }));
+            var packages = new BsyncOfflinePackageManager(metadata, cache, jobs, locks, (_, _) => Task.FromResult(true));
             await cache.ImportPinnedAsync(new MemoryStream([1]), "pending/work");
             await packages.StageAsync(new(1, "manual", "one", null, [new("page", hash, 1, true, [])]));
             if (!await packages.TryActivateAsync("manual", "one")) throw new Exception("Activation failed.");
@@ -138,9 +131,9 @@ public static partial class Harness
     [JSInvokable(nameof(ReadModelChecks))]
     public static async Task<string> ReadModelChecks(string accountName, bool reopen)
     {
-        await using var store = await IndexedDbOrchestrationStore.OpenAsync(_js, new("tests", "browser", accountName));
-        var model = new Bsync.Client.LocalReadModel(store, "catalog");
-        static async IAsyncEnumerable<Bsync.Client.ReadModelRow> Rows(int count, bool fail)
+        await using var store = await BsyncIndexedDbOrchestrationStore.OpenAsync(_js, new("tests", "browser", accountName));
+        var model = new BsyncLocalReadModel(store, "catalog");
+        static async IAsyncEnumerable<BsyncReadModelRow> Rows(int count, bool fail)
         {
             for (var i = 0; i < count; i++) yield return new(i.ToString(System.Globalization.CultureInfo.InvariantCulture), "derived");
             await Task.CompletedTask;
@@ -159,7 +152,7 @@ public static partial class Harness
         if (!await model.RebuildAsync("2", "new-epoch/snapshot", Rows(1, false), TimeSpan.FromSeconds(15))) throw new Exception("Rebuild failed.");
         if ((await old.ReadPageAsync(10)).Rows.Count != 3 || (await (await model.OpenActiveAsync())!.ReadPageAsync(10)).Rows.Count != 1)
             throw new Exception("Reader mixed generations or removal was not reconciled.");
-        var report = await Bsync.Diagnostics.OfflineDiagnosticExport.ExportJsonAsync(store);
+        var report = await BsyncOfflineDiagnosticExport.ExportJsonAsync(store);
         if (report.Contains("new-epoch", StringComparison.Ordinal)) throw new Exception("Diagnostic report leaked source identity.");
         await store.DeleteAllAsync();
         return "ok";
@@ -169,7 +162,7 @@ public static partial class Harness
     public static async Task<string> CacheLockCheck(string accountName, bool hold)
     {
         if (hold && _cacheLock is not null) throw new InvalidOperationException("This test tab already holds the cache lock.");
-        var locks = await Bsync.Blazor.Blobs.BrowserBlobCacheLock.OpenAsync(_js, new("tests", "browser", accountName));
+        var locks = await BsyncBrowserBlobCacheLock.OpenAsync(_js, new("tests", "browser", accountName));
         using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
         try
         {
@@ -184,7 +177,7 @@ public static partial class Harness
     [JSInvokable(nameof(OrchestrationChecks))]
     public static async Task<string> OrchestrationChecks(string accountName, bool reopen)
     {
-        await using var store = await IndexedDbOrchestrationStore.OpenAsync(_js, new("tests", "browser", accountName));
+        await using var store = await BsyncIndexedDbOrchestrationStore.OpenAsync(_js, new("tests", "browser", accountName));
         if (reopen)
         {
             if ((await store.ReadAsync("jobs/a"))?.Payload != "durable") throw new Exception("Metadata did not survive reload.");
@@ -198,7 +191,7 @@ public static partial class Harness
         if (first.Key != "jobs/a" || (await store.ReadPageAsync("jobs/", first.Key, 1)).Single().Key != "jobs/b") throw new Exception("Bad page order.");
         if (!await store.TryWriteAsync([new("lease", null, "old", 1)])) throw new Exception("Lease setup failed.");
         if (await store.TryWriteAsync([new("stale", null, "bad")], new("lease", "old"))) throw new Exception("Expired owner committed.");
-        await using var other = await IndexedDbOrchestrationStore.OpenAsync(_js, new("tests", "browser", accountName + "-other"));
+        await using var other = await BsyncIndexedDbOrchestrationStore.OpenAsync(_js, new("tests", "browser", accountName + "-other"));
         if (await other.ReadAsync("jobs/a") is not null) throw new Exception("Account leak.");
         await other.DeleteAllAsync();
         return "ok";
@@ -213,11 +206,11 @@ public static partial class Harness
     [JSInvokable(nameof(CacheRepairChecks))]
     public static async Task<string> CacheRepairChecks(string accountName, bool repair)
     {
-        var account = new Bsync.Client.AccountScope("tests", "browser", accountName);
-        await using var metadata = await IndexedDbOrchestrationStore.OpenAsync(_js, account);
-        await using var locks = await Bsync.Blazor.Blobs.BrowserBlobCacheLock.OpenAsync(_js, account);
-        var bytes = await Bsync.Blazor.Blobs.BrowserBlobStore.OpenAsync(_js, account.StorageKey);
-        var cache = new Bsync.Blobs.ManagedBlobCache(bytes, metadata, locks, 8, 8);
+        var account = new BsyncAccountScope("tests", "browser", accountName);
+        await using var metadata = await BsyncIndexedDbOrchestrationStore.OpenAsync(_js, account);
+        await using var locks = await BsyncBrowserBlobCacheLock.OpenAsync(_js, account);
+        var bytes = await BsyncBrowserBlobStore.OpenAsync(_js, account.StorageKey);
+        var cache = new BsyncManagedBlobCache(bytes, metadata, locks, 8, 8);
         var hash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(new byte[] { 1, 1, 1, 1 }));
         if (!repair)
         {
@@ -233,23 +226,23 @@ public static partial class Harness
         }
         if (!(await cache.GetEntryAsync(hash)).Owners.Contains("pending/work")) throw new Exception("Repair lost pending pin.");
         await metadata.DeleteAllAsync();
-        await Bsync.Blazor.Blobs.BrowserBlobStore.DeleteAllAsync(_js, account.StorageKey);
+        await BsyncBrowserBlobStore.DeleteAllAsync(_js, account.StorageKey);
         return "ok";
     }
 
     [JSInvokable(nameof(PackageChecks))]
     public static async Task<string> PackageChecks(string accountName, bool reopen)
     {
-        var account = new Bsync.Client.AccountScope("tests", "browser", accountName);
-        await using var metadata = await IndexedDbOrchestrationStore.OpenAsync(_js, account);
-        await using var locks = await Bsync.Blazor.Blobs.BrowserBlobCacheLock.OpenAsync(_js, account);
-        var bytes = await Bsync.Blazor.Blobs.BrowserBlobStore.OpenAsync(_js, account.StorageKey);
+        var account = new BsyncAccountScope("tests", "browser", accountName);
+        await using var metadata = await BsyncIndexedDbOrchestrationStore.OpenAsync(_js, account);
+        await using var locks = await BsyncBrowserBlobCacheLock.OpenAsync(_js, account);
+        var bytes = await BsyncBrowserBlobStore.OpenAsync(_js, account.StorageKey);
         var estimate = await bytes.EstimateStorageAsync();
         if (estimate.QuotaBytes < 0 || estimate.UsageBytes < 0) throw new Exception("Invalid browser storage estimate.");
-        var cache = new Bsync.Blobs.ManagedBlobCache(bytes, metadata, locks, 8, 8);
-        var transfer = new Bsync.Blobs.BlobTransferManager(metadata, cache, new(new HttpClient { BaseAddress = _baseAddress }));
-        var packages = new Bsync.Blobs.OfflinePackageManager(metadata, cache, transfer, locks, (_, _) => Task.FromResult(true));
-        static Bsync.Blobs.OfflinePackageManifest Manifest(string revision, byte value) => new(1, "manual", revision, null,
+        var cache = new BsyncManagedBlobCache(bytes, metadata, locks, 8, 8);
+        var transfer = new BsyncBlobTransferManager(metadata, cache, new(new HttpClient { BaseAddress = _baseAddress }));
+        var packages = new BsyncOfflinePackageManager(metadata, cache, transfer, locks, (_, _) => Task.FromResult(true));
+        static BsyncOfflinePackageManifest Manifest(string revision, byte value) => new(1, "manual", revision, null,
             [new("page", Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(new[] { value })), 1, true, [])]);
         if (!reopen)
         {
@@ -262,7 +255,7 @@ public static partial class Harness
         }
         if ((await packages.GetStatusAsync("manual")).ActiveRevision != "one") throw new Exception("Active revision lost across reload.");
         if ((await packages.GetLastVerificationAsync("manual"))?.ActiveRevision != "one") throw new Exception("Cached verification missing.");
-        using (var metrics = new Bsync.Diagnostics.OfflineMetrics(metadata))
+        using (var metrics = new BsyncOfflineMetrics(metadata))
             if ((await metrics.RefreshAsync()).Counts["package.last_verified.ReadyKnownOutdated"] != 1) throw new Exception("Package diagnostic count missing.");
         await using (var snapshot = await packages.OpenActiveAsync("manual"))
         {
@@ -274,9 +267,9 @@ public static partial class Harness
             if (await content!.ReadAsync(buffer) != 1 || buffer[0] != 1) throw new Exception("Reader mixed revisions.");
         }
         await bytes.DeleteAsync(Manifest("two", 2).Items[0].Sha256);
-        if ((await packages.GetStatusAsync("manual")).Readiness != Bsync.Blobs.OfflinePackageReadiness.Incomplete) throw new Exception("Storage loss still reported ready.");
+        if ((await packages.GetStatusAsync("manual")).Readiness != BsyncOfflinePackageReadiness.Incomplete) throw new Exception("Storage loss still reported ready.");
         await metadata.DeleteAllAsync();
-        await Bsync.Blazor.Blobs.BrowserBlobStore.DeleteAllAsync(_js, account.StorageKey);
+        await BsyncBrowserBlobStore.DeleteAllAsync(_js, account.StorageKey);
         return "ok";
     }
 
@@ -286,19 +279,19 @@ public static partial class Harness
         var key = encrypted ? System.Security.Cryptography.RandomNumberGenerator.GetBytes(32) : null;
         var results = new List<CaseResult>();
         var n = 0;
-        foreach (var (conformanceCase, indexes) in LocalStoreConformance.Cases.Select(c => (c, (IReadOnlyList<SyncIndex<ConformanceDocument>>)[]))
-            .Concat(LocalStoreIndexConformance.Cases.Select(c => (c, LocalStoreIndexConformance.Indexes))))
+        foreach (var (conformanceCase, indexes) in BsyncLocalStoreConformance.Cases.Select(c => (c, (IReadOnlyList<BsyncIndex<BsyncConformanceDocument>>)[]))
+            .Concat(BsyncLocalStoreIndexConformance.Cases.Select(c => (c, BsyncLocalStoreIndexConformance.Indexes))))
         {
-            var opened = new List<IndexedDbLocalStore<ConformanceDocument>>();
+            var opened = new List<BsyncIndexedDbLocalStore<BsyncConformanceDocument>>();
             var database = $"{databasePrefix}-{n++}";
             try
             {
                 await conformanceCase.RunAsync(async () =>
                 {
-                    var store = await IndexedDbLocalStore<ConformanceDocument>.OpenAsync(
+                    var store = await BsyncIndexedDbLocalStore<BsyncConformanceDocument>.OpenAsync(
                         _js,
-                        new IndexedDbStoreOptions { DatabaseName = database, Collection = "conformance", EncryptionKey = key },
-                        ConformanceJsonContext.Default.ConformanceDocument,
+                        new BsyncIndexedDbStoreOptions { DatabaseName = database, Collection = "conformance", EncryptionKey = key },
+                        BsyncConformanceJsonContext.Default.BsyncConformanceDocument,
                         indexes);
                     opened.Add(store);
                     return store;
@@ -316,7 +309,7 @@ public static partial class Harness
                     await store.DisposeAsync();
                 }
 
-                await IndexedDbLocalStore<ConformanceDocument>.DeleteDatabaseAsync(_js, database);
+                await BsyncIndexedDbLocalStore<BsyncConformanceDocument>.DeleteDatabaseAsync(_js, database);
             }
         }
 
@@ -331,24 +324,24 @@ public static partial class Harness
     public static async Task<string> RunIndexLifecycle(string database)
     {
         var steps = new List<string>();
-        var options = new IndexedDbStoreOptions { DatabaseName = database, Collection = "conformance" };
-        var title = LocalStoreIndexConformance.Title;
-        static RecordUpdate<ConformanceDocument> Put(string id, string text) =>
-            new(id, _ => new SyncRecord<ConformanceDocument>(new ConformanceDocument { Id = id, Title = text }, null, IsDirty: true) { LocalRevision = 1 });
-        async Task<string> Ids(ILocalStore<ConformanceDocument> store) =>
+        var options = new BsyncIndexedDbStoreOptions { DatabaseName = database, Collection = "conformance" };
+        var title = BsyncLocalStoreIndexConformance.Title;
+        static BsyncRecordUpdate<BsyncConformanceDocument> Put(string id, string text) =>
+            new(id, _ => new BsyncRecord<BsyncConformanceDocument>(new BsyncConformanceDocument { Id = id, Title = text }, null, IsDirty: true) { LocalRevision = 1 });
+        async Task<string> Ids(IBsyncLocalStore<BsyncConformanceDocument> store) =>
             string.Join(",", (await store.QueryIndexAsync(title.All(), null, 100)).Select(d => d.Id));
         try
         {
-            var plain = await IndexedDbLocalStore<ConformanceDocument>.OpenAsync(_js, options, ConformanceJsonContext.Default.ConformanceDocument);
+            var plain = await BsyncIndexedDbLocalStore<BsyncConformanceDocument>.OpenAsync(_js, options, BsyncConformanceJsonContext.Default.BsyncConformanceDocument);
             await plain.UpdateAsync([Put("a", "b"), Put("b", "a")]); // written before any index existed
-            var indexed = await IndexedDbLocalStore<ConformanceDocument>.OpenAsync(_js, options, ConformanceJsonContext.Default.ConformanceDocument, LocalStoreIndexConformance.Indexes);
+            var indexed = await BsyncIndexedDbLocalStore<BsyncConformanceDocument>.OpenAsync(_js, options, BsyncConformanceJsonContext.Default.BsyncConformanceDocument, BsyncLocalStoreIndexConformance.Indexes);
             steps.Add($"rebuilt:{await indexed.IndexStateAsync()}|{await Ids(indexed)}");
             await indexed.UpdateAsync([Put("c", "0")]);
             steps.Add($"maintained:{await indexed.IndexStateAsync()}|{await Ids(indexed)}|{await indexed.CountIndexAsync(title.All())}");
             await plain.UpdateAsync([Put("d", "1")]);
             steps.Add($"invalidated:{await indexed.IndexStateAsync()}|{await Ids(indexed)}");
             await indexed.DisposeAsync();
-            var reopened = await IndexedDbLocalStore<ConformanceDocument>.OpenAsync(_js, options, ConformanceJsonContext.Default.ConformanceDocument, LocalStoreIndexConformance.Indexes);
+            var reopened = await BsyncIndexedDbLocalStore<BsyncConformanceDocument>.OpenAsync(_js, options, BsyncConformanceJsonContext.Default.BsyncConformanceDocument, BsyncLocalStoreIndexConformance.Indexes);
             steps.Add($"reopened:{await reopened.IndexStateAsync()}|{await Ids(reopened)}");
             await reopened.DisposeAsync();
             await plain.DisposeAsync();
@@ -359,7 +352,7 @@ public static partial class Harness
         }
         finally
         {
-            await IndexedDbLocalStore<ConformanceDocument>.DeleteDatabaseAsync(_js, database);
+            await BsyncIndexedDbLocalStore<BsyncConformanceDocument>.DeleteDatabaseAsync(_js, database);
         }
 
         return string.Join(" ;; ", steps);
@@ -370,25 +363,25 @@ public static partial class Harness
     public static async Task<string> RunEncryptionChecks(string database)
     {
         var key = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
-        IndexedDbStoreOptions Options(byte[]? k) => new() { DatabaseName = database, Collection = "conformance", EncryptionKey = k };
+        BsyncIndexedDbStoreOptions Options(byte[]? k) => new() { DatabaseName = database, Collection = "conformance", EncryptionKey = k };
         var steps = new List<string>();
-        var store = await IndexedDbLocalStore<ConformanceDocument>.OpenAsync(_js, Options(key), ConformanceJsonContext.Default.ConformanceDocument);
-        await store.UpdateAsync([new("n1", _ => new SyncRecord<ConformanceDocument>(new ConformanceDocument { Id = "n1", Title = "secret-title-0123456789" }, null, IsDirty: true) { LocalRevision = 1 })]);
+        var store = await BsyncIndexedDbLocalStore<BsyncConformanceDocument>.OpenAsync(_js, Options(key), BsyncConformanceJsonContext.Default.BsyncConformanceDocument);
+        await store.UpdateAsync([new("n1", _ => new BsyncRecord<BsyncConformanceDocument>(new BsyncConformanceDocument { Id = "n1", Title = "secret-title-0123456789" }, null, IsDirty: true) { LocalRevision = 1 })]);
         await store.DisposeAsync();
         foreach (var (name, k) in new[] { ("none", (byte[]?)null), ("wrong", System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)) })
         {
             try
             {
-                await (await IndexedDbLocalStore<ConformanceDocument>.OpenAsync(_js, Options(k), ConformanceJsonContext.Default.ConformanceDocument)).DisposeAsync();
+                await (await BsyncIndexedDbLocalStore<BsyncConformanceDocument>.OpenAsync(_js, Options(k), BsyncConformanceJsonContext.Default.BsyncConformanceDocument)).DisposeAsync();
                 steps.Add($"{name}:opened");
             }
-            catch (LocalStoreUnavailableException error)
+            catch (BsyncLocalStoreUnavailableException error)
             {
                 steps.Add($"{name}:{error.Reason}");
             }
         }
 
-        var reopened = await IndexedDbLocalStore<ConformanceDocument>.OpenAsync(_js, Options(key), ConformanceJsonContext.Default.ConformanceDocument);
+        var reopened = await BsyncIndexedDbLocalStore<BsyncConformanceDocument>.OpenAsync(_js, Options(key), BsyncConformanceJsonContext.Default.BsyncConformanceDocument);
         steps.Add($"right:{(await reopened.GetAsync("n1"))!.Current.Title}");
         await reopened.DisposeAsync();
         return string.Join(" ;; ", steps);
@@ -406,7 +399,7 @@ public static partial class Harness
     public static async Task<string> RunBlobChecks(string name)
     {
         var steps = new List<string>();
-        var store = await Bsync.Blazor.Blobs.BrowserBlobStore.OpenAsync(_js, name);
+        var store = await BsyncBrowserBlobStore.OpenAsync(_js, name);
         var content = BlobContent(1, 3 * 1024 * 1024 + 17);
         var (sha, size) = await store.ImportAsync(new MemoryStream(content));
         await using (var read = store.OpenRead(sha, size))
@@ -421,7 +414,7 @@ public static partial class Harness
         await store.AppendPartialAsync(claimed, BlobContent(3, 1024 * 1024)); // not the bytes the hash names
         steps.Add($"corrupt:{await store.CompletePartialAsync(claimed)}|{await store.SizeAsync(claimed) is null}|{await store.PartialLengthAsync(claimed)}");
         steps.Add($"list:{string.Join(",", await store.ListAsync()) == sha}");
-        await Bsync.Blazor.Blobs.BrowserBlobStore.DeleteAllAsync(_js, name);
+        await BsyncBrowserBlobStore.DeleteAllAsync(_js, name);
         steps.Add($"wiped:{(await store.ListAsync()).Count}");
         return string.Join(" ;; ", steps);
     }
@@ -430,13 +423,13 @@ public static partial class Harness
     [JSInvokable(nameof(SameAsCurrentRecord))]
     public static async Task<string> SameAsCurrentRecord(string database)
     {
-        var store = await IndexedDbLocalStore<ConformanceDocument>.OpenAsync(
-            _js, new IndexedDbStoreOptions { DatabaseName = database, Collection = "p10" }, ConformanceJsonContext.Default.ConformanceDocument);
-        var document = new ConformanceDocument { Id = "d1", Title = "same", UpdatedAt = new Bsync.Clocks.HlcTimestamp(5, 0, "n") };
-        await store.UpdateAsync([new RecordUpdate<ConformanceDocument>("d1", _ => new SyncRecord<ConformanceDocument>(document, document, IsDirty: false)
+        var store = await BsyncIndexedDbLocalStore<BsyncConformanceDocument>.OpenAsync(
+            _js, new BsyncIndexedDbStoreOptions { DatabaseName = database, Collection = "p10" }, BsyncConformanceJsonContext.Default.BsyncConformanceDocument);
+        var document = new BsyncConformanceDocument { Id = "d1", Title = "same", UpdatedAt = new BsyncHlcTimestamp(5, 0, "n") };
+        await store.UpdateAsync([new BsyncRecordUpdate<BsyncConformanceDocument>("d1", _ => new BsyncRecord<BsyncConformanceDocument>(document, document, IsDirty: false)
         {
             BaseVersion = 7,
-            Observed = new ConformanceDocument { Id = "d1", Title = "same", UpdatedAt = new Bsync.Clocks.HlcTimestamp(5, 0, "n") },
+            Observed = new BsyncConformanceDocument { Id = "d1", Title = "same", UpdatedAt = new BsyncHlcTimestamp(5, 0, "n") },
             ObservedVersion = 7,
         })]);
         var read = (await store.GetAsync("d1"))!;
@@ -452,13 +445,13 @@ public static partial class Harness
     public static async Task<string> LocalWriteCalls(string database)
     {
         var counting = new CountingRuntime(_js);
-        var options = new IndexedDbStoreOptions { DatabaseName = database, Collection = "p10" };
-        var store = await IndexedDbLocalStore<ConformanceDocument>.OpenAsync(counting, options, ConformanceJsonContext.Default.ConformanceDocument);
-        var other = await IndexedDbLocalStore<ConformanceDocument>.OpenAsync(_js, options, ConformanceJsonContext.Default.ConformanceDocument);
-        static RecordUpdate<ConformanceDocument> Write(string title) => new("d1", existing =>
+        var options = new BsyncIndexedDbStoreOptions { DatabaseName = database, Collection = "p10" };
+        var store = await BsyncIndexedDbLocalStore<BsyncConformanceDocument>.OpenAsync(counting, options, BsyncConformanceJsonContext.Default.BsyncConformanceDocument);
+        var other = await BsyncIndexedDbLocalStore<BsyncConformanceDocument>.OpenAsync(_js, options, BsyncConformanceJsonContext.Default.BsyncConformanceDocument);
+        static BsyncRecordUpdate<BsyncConformanceDocument> Write(string title) => new("d1", existing =>
         {
-            var document = new ConformanceDocument { Id = "d1", Title = title, UpdatedAt = new Bsync.Clocks.HlcTimestamp(5, 0, "n") };
-            return new SyncRecord<ConformanceDocument>(document, existing?.Base, IsDirty: true) { BaseVersion = existing?.BaseVersion };
+            var document = new BsyncConformanceDocument { Id = "d1", Title = title, UpdatedAt = new BsyncHlcTimestamp(5, 0, "n") };
+            return new BsyncRecord<BsyncConformanceDocument>(document, existing?.Base, IsDirty: true) { BaseVersion = existing?.BaseVersion };
         });
 
         async Task<string> MeasureAsync(string title)
@@ -483,14 +476,14 @@ public static partial class Harness
     [JSInvokable(nameof(ScanSeed))]
     public static async Task<string> ScanSeed(string database, int from, int count, int size)
     {
-        await using var store = await IndexedDbLocalStore<ConformanceDocument>.OpenAsync(_js, new IndexedDbStoreOptions { DatabaseName = database, Collection = "p9" }, ConformanceJsonContext.Default.ConformanceDocument);
+        await using var store = await BsyncIndexedDbLocalStore<BsyncConformanceDocument>.OpenAsync(_js, new BsyncIndexedDbStoreOptions { DatabaseName = database, Collection = "p9" }, BsyncConformanceJsonContext.Default.BsyncConformanceDocument);
         var body = new string('x', size);
         for (var start = from; start < from + count; start += 1000)
         {
             var updates = Enumerable.Range(start, Math.Min(1000, from + count - start)).Select(i =>
             {
-                var document = new ConformanceDocument { Id = $"d{i:000000}", Title = body, UpdatedAt = new HlcTimestamp(5, 0, "n") };
-                return new RecordUpdate<ConformanceDocument>(document.Id, _ => new SyncRecord<ConformanceDocument>(document, document, IsDirty: false) { BaseVersion = 1 });
+                var document = new BsyncConformanceDocument { Id = $"d{i:000000}", Title = body, UpdatedAt = new BsyncHlcTimestamp(5, 0, "n") };
+                return new BsyncRecordUpdate<BsyncConformanceDocument>(document.Id, _ => new BsyncRecord<BsyncConformanceDocument>(document, document, IsDirty: false) { BaseVersion = 1 });
             }).ToList();
             await store.UpdateAsync(updates);
         }
@@ -502,7 +495,7 @@ public static partial class Harness
     [JSInvokable(nameof(ScanMeasure))]
     public static async Task<string> ScanMeasure(string database)
     {
-        await using var store = await IndexedDbLocalStore<ConformanceDocument>.OpenAsync(_js, new IndexedDbStoreOptions { DatabaseName = database, Collection = "p9" }, ConformanceJsonContext.Default.ConformanceDocument);
+        await using var store = await BsyncIndexedDbLocalStore<BsyncConformanceDocument>.OpenAsync(_js, new BsyncIndexedDbStoreOptions { DatabaseName = database, Collection = "p9" }, BsyncConformanceJsonContext.Default.BsyncConformanceDocument);
         await store.QueryPageAsync(null, 1); // warm the connection
         var clock = System.Diagnostics.Stopwatch.StartNew();
         var all = await store.QueryAsync();
@@ -549,8 +542,8 @@ public static partial class Harness
     [JSInvokable(nameof(OrchestrationRoundTrips))]
     public static async Task<string> OrchestrationRoundTrips(string name, int count)
     {
-        var account = new Bsync.Client.AccountScope("harness", "local", name);
-        var first = await Bsync.Blazor.IndexedDb.IndexedDbOrchestrationStore.OpenAsync(_js, account);
+        var account = new BsyncAccountScope("harness", "local", name);
+        var first = await BsyncIndexedDbOrchestrationStore.OpenAsync(_js, account);
         for (var i = 0; i < count; i++)
         {
             var key = "p14/" + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -560,7 +553,7 @@ public static partial class Harness
             }
         }
 
-        var second = await Bsync.Blazor.IndexedDb.IndexedDbOrchestrationStore.OpenAsync(_js, account);
+        var second = await BsyncIndexedDbOrchestrationStore.OpenAsync(_js, account);
         await first.DisposeAsync();
         var page = await second.ReadPageAsync("p14/", null, 1000);
         await second.DeleteAllAsync();
@@ -568,14 +561,14 @@ public static partial class Harness
         return page.Count == count ? "ok" : "page " + page.Count;
     }
 
-    private static Bsync.Blazor.IndexedDb.BrowserPeerChannel? _peers;
+    private static BsyncBrowserPeerChannel? _peers;
     private static readonly System.Collections.Concurrent.ConcurrentQueue<string> PeerInbox = new();
 
     /// <summary>E1: joins the peer channel <paramref name="name"/> and records what it receives.</summary>
     [JSInvokable(nameof(PeerOpen))]
     public static async Task<string> PeerOpen(string name)
     {
-        _peers = await Bsync.Blazor.IndexedDb.BrowserPeerChannel.OpenAsync(_js, name);
+        _peers = await BsyncBrowserPeerChannel.OpenAsync(_js, name);
         if (_peers is null)
         {
             return "unsupported";
@@ -589,7 +582,7 @@ public static partial class Harness
     [JSInvokable(nameof(PeerPost))]
     public static string PeerPost(int signal, string ids)
     {
-        _peers!.Post(new((Bsync.Client.SyncPeerSignal)signal, ids.Length == 0 ? [] : ids.Split(',')));
+        _peers!.Post(new((BsyncPeerSignal)signal, ids.Length == 0 ? [] : ids.Split(',')));
         return "posted";
     }
 
@@ -615,7 +608,7 @@ public static partial class Harness
     [JSInvokable(nameof(CollectStagingChecks))]
     public static async Task<string> CollectStagingChecks(string name)
     {
-        var store = await Bsync.Blazor.Blobs.BrowserBlobStore.OpenAsync(_js, name);
+        var store = await BsyncBrowserBlobStore.OpenAsync(_js, name);
         var abandoned = $"import-{Guid.NewGuid():N}";
         var live = $"import-{Guid.NewGuid():N}";
         var download = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(BlobContent(5, 1000)));
@@ -628,7 +621,7 @@ public static partial class Harness
         var second = await store.CollectAbandonedImportsAsync(TimeSpan.Zero);
         var after = await store.GetStoredBytesAsync();
         var lengths = $"{await store.PartialLengthAsync(abandoned)}|{await store.PartialLengthAsync(live)}|{await store.PartialLengthAsync(download)}";
-        await Bsync.Blazor.Blobs.BrowserBlobStore.DeleteAllAsync(_js, name);
+        await BsyncBrowserBlobStore.DeleteAllAsync(_js, name);
         return $"{first};{second};{before - after};{lengths}";
     }
 
@@ -637,7 +630,7 @@ public static partial class Harness
     public static async Task<string> BlobFirstHalf(string name)
     {
         var content = BlobContent(4, 2 * 1024 * 1024);
-        var store = await Bsync.Blazor.Blobs.BrowserBlobStore.OpenAsync(_js, name);
+        var store = await BsyncBrowserBlobStore.OpenAsync(_js, name);
         var sha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(content));
         await store.AppendPartialAsync(sha, content[..(1024 * 1024)]);
         return sha;
@@ -648,12 +641,12 @@ public static partial class Harness
     public static async Task<string> BlobSecondHalf(string name, string sha)
     {
         var content = BlobContent(4, 2 * 1024 * 1024);
-        var store = await Bsync.Blazor.Blobs.BrowserBlobStore.OpenAsync(_js, name);
+        var store = await BsyncBrowserBlobStore.OpenAsync(_js, name);
         var kept = await store.PartialLengthAsync(sha);
         await store.AppendPartialAsync(sha, content[(int)kept..]);
         var completed = await store.CompletePartialAsync(sha);
         var size = await store.SizeAsync(sha);
-        await Bsync.Blazor.Blobs.BrowserBlobStore.DeleteAllAsync(_js, name);
+        await BsyncBrowserBlobStore.DeleteAllAsync(_js, name);
         return $"kept:{kept} ;; completed:{completed} ;; size:{size}";
     }
 
@@ -667,20 +660,20 @@ public static partial class Harness
                 await _replica.Store.DisposeAsync();
             }
 
-            var store = await IndexedDbLocalStore<ConformanceDocument>.OpenAsync(
+            var store = await BsyncIndexedDbLocalStore<BsyncConformanceDocument>.OpenAsync(
                 _js,
-                new IndexedDbStoreOptions { DatabaseName = database, Collection = "notes" },
-                ConformanceJsonContext.Default.ConformanceDocument);
+                new BsyncIndexedDbStoreOptions { DatabaseName = database, Collection = "notes" },
+                BsyncConformanceJsonContext.Default.BsyncConformanceDocument);
             var http = new HttpClient { BaseAddress = _baseAddress };
-            var transport = new HttpSyncTransport<ConformanceDocument>(
+            var transport = new BsyncHttpSyncTransport<BsyncConformanceDocument>(
                 http,
-                new HttpSyncTransportOptions { Collection = "notes", SchemaId = "notes-v1", RequestTimeout = TimeSpan.FromSeconds(10) },
-                SyncJsonTypes<ConformanceDocument>.From(ConformanceJsonContext.Default));
-            var engine = new SyncEngine<ConformanceDocument>(
+                new BsyncHttpSyncTransportOptions { Collection = "notes", SchemaId = "notes-v1", RequestTimeout = TimeSpan.FromSeconds(10) },
+                BsyncJsonTypes<BsyncConformanceDocument>.From(BsyncConformanceJsonContext.Default));
+            var engine = new BsyncEngine<BsyncConformanceDocument>(
                 store,
                 transport,
-                new HybridLogicalClock(node),
-                DocumentCloner.Json(ConformanceJsonContext.Default.ConformanceDocument));
+                new BsyncHybridLogicalClock(node),
+                BsyncDocumentCloner.Json(BsyncConformanceJsonContext.Default.BsyncConformanceDocument));
             _replica = new Replica(store, engine);
             return Ok();
         }
@@ -692,7 +685,7 @@ public static partial class Harness
 
     [JSInvokable(nameof(Write))]
     public static Task<string> Write(string id, string title) =>
-        Guard(async replica => (await replica.Engine.WriteAsync(new ConformanceDocument { Id = id, Title = title })).LocalRevision.ToString());
+        Guard(async replica => (await replica.Engine.WriteAsync(new BsyncConformanceDocument { Id = id, Title = title })).LocalRevision.ToString());
 
     [JSInvokable(nameof(Delete))]
     public static Task<string> Delete(string id) =>
@@ -744,7 +737,7 @@ public static partial class Harness
     {
         try
         {
-            _lease = await IndexedDbReplicaLease.TryAcquireAsync(_js, name);
+            _lease = await BsyncIndexedDbReplicaLease.TryAcquireAsync(_js, name);
             return _lease is null ? "busy" : "acquired";
         }
         catch (Exception error)
@@ -759,8 +752,8 @@ public static partial class Harness
     {
         try
         {
-            await using var store = await IndexedDbLocalStore<ConformanceDocument>.OpenAsync(_js, SealedOptions(database, keyMode), ConformanceJsonContext.Default.ConformanceDocument);
-            await store.UpdateAsync([new(id, _ => new SyncRecord<ConformanceDocument>(new ConformanceDocument { Id = id, Title = title }, null, IsDirty: true) { LocalRevision = 1 })]);
+            await using var store = await BsyncIndexedDbLocalStore<BsyncConformanceDocument>.OpenAsync(_js, SealedOptions(database, keyMode), BsyncConformanceJsonContext.Default.BsyncConformanceDocument);
+            await store.UpdateAsync([new(id, _ => new BsyncRecord<BsyncConformanceDocument>(new BsyncConformanceDocument { Id = id, Title = title }, null, IsDirty: true) { LocalRevision = 1 })]);
             return Ok();
         }
         catch (Exception error)
@@ -775,7 +768,7 @@ public static partial class Harness
     {
         try
         {
-            await using var store = await IndexedDbLocalStore<ConformanceDocument>.OpenAsync(_js, SealedOptions(database, keyMode), ConformanceJsonContext.Default.ConformanceDocument);
+            await using var store = await BsyncIndexedDbLocalStore<BsyncConformanceDocument>.OpenAsync(_js, SealedOptions(database, keyMode), BsyncConformanceJsonContext.Default.BsyncConformanceDocument);
             return (await store.GetAsync(id))?.Current.Title ?? "missing";
         }
         catch (Exception error)
@@ -784,7 +777,7 @@ public static partial class Harness
         }
     }
 
-    private static IndexedDbStoreOptions SealedOptions(string database, string keyMode) => new()
+    private static BsyncIndexedDbStoreOptions SealedOptions(string database, string keyMode) => new()
     {
         DatabaseName = database,
         Collection = "conformance",
@@ -805,7 +798,7 @@ public static partial class Harness
     {
         try
         {
-            return (await IndexedDbEncryption.RotateKeyAsync(_js, database, TestKey(database, from)!, TestKey(database, to)!, TimeSpan.FromSeconds(10), stopAfter, CancellationToken.None)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return (await BsyncIndexedDbEncryption.RotateKeyAsync(_js, database, TestKey(database, from)!, TestKey(database, to)!, TimeSpan.FromSeconds(10), stopAfter, CancellationToken.None)).ToString(System.Globalization.CultureInfo.InvariantCulture);
         }
         catch (Exception error)
         {
@@ -819,9 +812,9 @@ public static partial class Harness
     {
         try
         {
-            await using var stale = await IndexedDbLocalStore<ConformanceDocument>.OpenAsync(_js, SealedOptions(database, "key"), ConformanceJsonContext.Default.ConformanceDocument);
-            if (await IndexedDbEncryption.RotateKeyAsync(_js, database, TestKey(database, "key")!, TestKey(database, "key2")!) < 1) return "nothing-rotated";
-            await stale.UpdateAsync([new("late", _ => new SyncRecord<ConformanceDocument>(new ConformanceDocument { Id = "late", Title = "old key" }, null, IsDirty: true) { LocalRevision = 1 })]);
+            await using var stale = await BsyncIndexedDbLocalStore<BsyncConformanceDocument>.OpenAsync(_js, SealedOptions(database, "key"), BsyncConformanceJsonContext.Default.BsyncConformanceDocument);
+            if (await BsyncIndexedDbEncryption.RotateKeyAsync(_js, database, TestKey(database, "key")!, TestKey(database, "key2")!) < 1) return "nothing-rotated";
+            await stale.UpdateAsync([new("late", _ => new BsyncRecord<BsyncConformanceDocument>(new BsyncConformanceDocument { Id = "late", Title = "old key" }, null, IsDirty: true) { LocalRevision = 1 })]);
             return "written";
         }
         catch (Exception error)
@@ -836,10 +829,10 @@ public static partial class Harness
     {
         try
         {
-            await using var store = await IndexedDbLocalStore<ConformanceDocument>.OpenAsync(
+            await using var store = await BsyncIndexedDbLocalStore<BsyncConformanceDocument>.OpenAsync(
                 _js,
-                new IndexedDbStoreOptions { DatabaseName = database, Collection = "notes", BlockedTimeout = TimeSpan.FromMilliseconds(timeoutMs) },
-                ConformanceJsonContext.Default.ConformanceDocument);
+                new BsyncIndexedDbStoreOptions { DatabaseName = database, Collection = "notes", BlockedTimeout = TimeSpan.FromMilliseconds(timeoutMs) },
+                BsyncConformanceJsonContext.Default.BsyncConformanceDocument);
             return Ok();
         }
         catch (Exception error)
@@ -857,7 +850,7 @@ public static partial class Harness
         {
             // Cancelled once the request reached the browser (tests delay the grant by 300 ms).
             cancel.CancelAfter(TimeSpan.FromMilliseconds(100));
-            var lease = await IndexedDbReplicaLease.TryAcquireAsync(_js, name, cancel.Token);
+            var lease = await BsyncIndexedDbReplicaLease.TryAcquireAsync(_js, name, cancel.Token);
             if (lease is null) return "busy";
             await lease.DisposeAsync();
             return "acquired";
@@ -889,7 +882,7 @@ public static partial class Harness
     {
         try
         {
-            await IndexedDbLocalStore<ConformanceDocument>.DeleteDatabaseAsync(_js, name);
+            await BsyncIndexedDbLocalStore<BsyncConformanceDocument>.DeleteDatabaseAsync(_js, name);
             return Ok();
         }
         catch (Exception error)
@@ -919,10 +912,10 @@ public static partial class Harness
 
     private static string Error(Exception error) => error switch
     {
-        LocalStoreUnavailableException store => $"error:store:{store.Reason}",
-        SyncTransportException transport => $"error:transport:{transport.ErrorCode}",
+        BsyncLocalStoreUnavailableException store => $"error:store:{store.Reason}",
+        BsyncTransportException transport => $"error:transport:{transport.ErrorCode}",
         _ => $"error:{error.GetType().Name}:{error.Message}",
     };
 
-    private sealed record Replica(IndexedDbLocalStore<ConformanceDocument> Store, SyncEngine<ConformanceDocument> Engine);
+    private sealed record Replica(BsyncIndexedDbLocalStore<BsyncConformanceDocument> Store, BsyncEngine<BsyncConformanceDocument> Engine);
 }

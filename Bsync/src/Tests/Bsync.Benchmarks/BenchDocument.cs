@@ -1,19 +1,14 @@
 using BenchmarkDotNet.Attributes;
 using BenchmarkDotNet.Engines;
 using BenchmarkDotNet.Running;
-using Bsync;
-using Bsync.Clocks;
-using Bsync.Documents;
-using Bsync.Server;
-using Bsync.Storage;
-using Bsync.Storage.Sqlite;
+using Bit.Bsync;
 
 /// <summary>A document of about 1 KiB (ADR-012 functional workload).</summary>
-public sealed class BenchDocument : ISyncEntity
+public sealed class BenchDocument : IBsyncEntity
 {
     public string Id { get; set; } = string.Empty;
 
-    public HlcTimestamp UpdatedAt { get; set; }
+    public BsyncHlcTimestamp UpdatedAt { get; set; }
 
     public bool Deleted { get; set; }
 

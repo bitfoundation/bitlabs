@@ -3,7 +3,7 @@
 - **Prepared:** 2026-11-24, from the source at `7a49daf` (unreleased 0.6.0 on top of published 0.5.0).
 - **Status:** active. This is the single plan for the repository. It replaces `docs/Improvement-Plan.md`,
   `docs/roadmap.md` and the dated execution records in `docs/review/`. Those files remain readable in the
-  [history at `7a49daf`](https://github.com/msynk/Bsync/tree/7a49dafad358240c7d1fd1afe0bcd08e51bfafee/docs).
+  history of the source repository at commit `7a49daf` (archived; not carried into bitlabs).
 - **Inputs:** a full review of the source (engine, client session, stores, Blazor layer, server authorities,
   endpoints, blobs, encryption, orchestration) and a survey of comparable sync engines as of November 2026.
 - **Release and verification status:** [README](../README.md#status). **Evidence:** [support matrix](guide.md#support-matrix).

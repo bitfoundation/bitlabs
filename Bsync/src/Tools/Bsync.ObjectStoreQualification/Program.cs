@@ -6,9 +6,8 @@ using System.Text.Json;
 using Amazon.Runtime;
 using Amazon.S3;
 using Amazon.S3.Model;
-using Bsync.Blobs;
-using Bsync.Samples.Tasks.Server;
-using Bsync.Server.AspNetCore.Blobs;
+using Bit.Bsync;
+using Bit.Bsync.Samples.Tasks.Server;
 using Microsoft.Playwright;
 
 return await Qualification.RunAsync(args);
@@ -43,7 +42,7 @@ internal static class Qualification
             ServiceURL = settings.Endpoint.AbsoluteUri, ForcePathStyle = true,
             AuthenticationRegion = settings.Region, Timeout = TimeSpan.FromSeconds(30), MaxErrorRetry = 1
         });
-        var store = new S3BlobStore(s3, settings.Bucket, new FileSystemBlobStore(Path.Combine(local, "partials")), prefix)
+        var store = new S3BlobStore(s3, settings.Bucket, new BsyncFileSystemBlobStore(Path.Combine(local, "partials")), prefix)
         { PresignUploads = true, PresignHttp = settings.Endpoint.Scheme == "http" };
         var directGuard = new CredentialGuard();
         using var direct = new HttpClient(directGuard) { Timeout = TimeSpan.FromSeconds(30) };
@@ -53,9 +52,9 @@ internal static class Qualification
         var authority = new TicketAuthority(store, hash, bytes.Length);
         using var authenticated = new HttpClient(authority) { BaseAddress = new Uri("https://qualification.invalid/") };
         authenticated.DefaultRequestHeaders.Authorization = new("Bearer", "qualification-only");
-        var transfer = new HttpBlobTransfer(authenticated, new() { DownloadTickets = true, DirectClient = direct, ChunkSize = 1048576 });
-        var source = new FileBlobCache(Path.Combine(local, "source"));
-        var destination = new FileBlobCache(Path.Combine(local, "destination"));
+        var transfer = new BsyncHttpBlobTransfer(authenticated, new() { DownloadTickets = true, DirectClient = direct, ChunkSize = 1048576 });
+        var source = new BsyncFileBlobCache(Path.Combine(local, "source"));
+        var destination = new BsyncFileBlobCache(Path.Combine(local, "destination"));
         var safeToWrite = false;
         try
         {
@@ -156,7 +155,7 @@ internal static class Qualification
                 Require(resolved.StartsWith(Path.GetFullPath(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase) &&
                     Path.GetFileName(resolved).StartsWith("bsync-objectstore-", StringComparison.Ordinal), "cleanup-path-outside-temporary-root");
                 foreach (var name in new[] { "multipart-server.db", "multipart-client.db" })
-                    await Bsync.Storage.Sqlite.SqliteStorePool.DeleteDatabaseAsync(Path.Combine(resolved, name));
+                    await BsyncSqliteStorePool.DeleteDatabaseAsync(Path.Combine(resolved, name));
                 Directory.Delete(resolved, true);
             });
             var report = new
@@ -166,7 +165,7 @@ internal static class Qualification
                 Endpoint = settings.Endpoint.GetLeftPart(UriPartial.Authority), settings.Bucket, settings.Region,
                 BrowserOrigin = settings.Origin, Prefix = prefix, Runtime = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
                 OS = System.Runtime.InteropServices.RuntimeInformation.OSDescription, Checks = checks,
-                Assemblies = new[] { typeof(Qualification).Assembly, typeof(HttpBlobTransfer).Assembly, typeof(FileSystemBlobStore).Assembly }
+                Assemblies = new[] { typeof(Qualification).Assembly, typeof(BsyncHttpBlobTransfer).Assembly, typeof(BsyncFileSystemBlobStore).Assembly }
                     .Select(a => new { Name = a.GetName().Name, Sha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(a.Location))) }),
                 Limits = new[] { "Synthetic in-process authority; tenant authorization and SQL transaction qualification remain separate.",
                     "Browser engines are desktop Playwright, not physical devices or native Safari.",

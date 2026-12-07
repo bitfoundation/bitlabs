@@ -1,27 +1,26 @@
-using Bsync.Conflicts;
-using Bsync.Demo.Models;
+using Bit.Bsync.Demo.Models;
 
-namespace Bsync.Demo.Services;
+namespace Bit.Bsync.Demo.Services;
 
 /// <summary>
-/// An <see cref="IConflictHandler{TDocument}"/> whose underlying strategy can be swapped at runtime,
+/// An <see cref="IBsyncConflictHandler{TDocument}"/> whose underlying strategy can be swapped at runtime,
 /// so the demo UI can flip a device between client-wins, server-wins, last-write-wins and a custom
 /// field merge without rebuilding its sync engine.
 /// </summary>
-public sealed class SwitchableConflictHandler : IConflictHandler<DemoNote>
+public sealed class SwitchableConflictHandler : IBsyncConflictHandler<DemoNote>
 {
-    private readonly Dictionary<ConflictStrategy, IConflictHandler<DemoNote>> _handlers;
+    private readonly Dictionary<ConflictStrategy, IBsyncConflictHandler<DemoNote>> _handlers;
 
     /// <summary>Creates the handler with all strategies registered.</summary>
     public SwitchableConflictHandler(ConflictStrategy initial = ConflictStrategy.ClientWins)
     {
         Strategy = initial;
-        _handlers = new Dictionary<ConflictStrategy, IConflictHandler<DemoNote>>
+        _handlers = new Dictionary<ConflictStrategy, IBsyncConflictHandler<DemoNote>>
         {
-            [ConflictStrategy.ClientWins] = new ClientWinsConflictHandler<DemoNote>(),
-            [ConflictStrategy.ServerWins] = new ServerWinsConflictHandler<DemoNote>(),
-            [ConflictStrategy.LastWriteWins] = new LastWriteWinsConflictHandler<DemoNote>(),
-            [ConflictStrategy.FieldMerge] = new DelegateConflictHandler<DemoNote>(MergeFields),
+            [ConflictStrategy.ClientWins] = new BsyncClientWinsConflictHandler<DemoNote>(),
+            [ConflictStrategy.ServerWins] = new BsyncServerWinsConflictHandler<DemoNote>(),
+            [ConflictStrategy.LastWriteWins] = new BsyncLastWriteWinsConflictHandler<DemoNote>(),
+            [ConflictStrategy.FieldMerge] = new BsyncDelegateConflictHandler<DemoNote>(MergeFields),
         };
     }
 
@@ -29,7 +28,7 @@ public sealed class SwitchableConflictHandler : IConflictHandler<DemoNote>
     public ConflictStrategy Strategy { get; set; }
 
     /// <inheritdoc />
-    public ConflictResolution<DemoNote> Resolve(ConflictContext<DemoNote> context) =>
+    public BsyncConflictResolution<DemoNote> Resolve(BsyncConflictContext<DemoNote> context) =>
         _handlers[Strategy].Resolve(context);
 
     /// <summary>
@@ -37,7 +36,7 @@ public sealed class SwitchableConflictHandler : IConflictHandler<DemoNote>
     /// ancestor (assumed master), and concatenates bodies when both sides edited them. Demonstrates
     /// that a handler has full three-way context (real master, assumed master, fork).
     /// </summary>
-    private static ConflictResolution<DemoNote> MergeFields(ConflictContext<DemoNote> context)
+    private static BsyncConflictResolution<DemoNote> MergeFields(BsyncConflictContext<DemoNote> context)
     {
         var ancestor = context.AssumedMaster;
         var master = context.RealMaster;
@@ -59,6 +58,6 @@ public sealed class SwitchableConflictHandler : IConflictHandler<DemoNote>
         // Deletion is sticky: if either side deleted, the merged record is deleted.
         merged.Deleted = fork.Deleted || master.Deleted;
 
-        return ConflictResolution<DemoNote>.Resolve(merged);
+        return BsyncConflictResolution<DemoNote>.Resolve(merged);
     }
 }

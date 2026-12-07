@@ -1,15 +1,9 @@
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json.Serialization.Metadata;
-using Bsync.Blobs;
-using Bsync.Client;
-using Bsync.Documents;
-using Bsync.Protocol;
-using Bsync.Storage.Sqlite;
-using Bsync.Transport;
 using Microsoft.Extensions.DependencyInjection;
 
-namespace Bsync.Samples.Tasks.Console;
+namespace Bit.Bsync.Samples.Tasks.Console;
 
 /// <summary>
 /// A native client of the tasks server: a SQLite replica in <c>dataDirectory</c> per user, synchronized over HTTP with a
@@ -23,7 +17,7 @@ public sealed class TasksClient : IAsyncDisposable
     private readonly LocalBlobStore _blobs;
     private readonly HttpClient _blobHttp;
     private readonly HttpClient _directHttp;
-    private readonly HttpBlobTransfer _transfer;
+    private readonly BsyncHttpBlobTransfer _transfer;
 
     private TasksClient(ServiceProvider services, string databasePath, string user, LocalBlobStore blobs, HttpClient blobHttp, HttpClient directHttp)
     {
@@ -33,20 +27,20 @@ public sealed class TasksClient : IAsyncDisposable
         _blobs = blobs;
         _blobHttp = blobHttp;
         _directHttp = directHttp;
-        _transfer = new HttpBlobTransfer(blobHttp, new HttpBlobTransferOptions { DirectClient = directHttp });
+        _transfer = new BsyncHttpBlobTransfer(blobHttp, new BsyncHttpBlobTransferOptions { DirectClient = directHttp });
     }
 
     /// <summary>The tasks, as the app sees them (local reads; never wait for the network).</summary>
-    public ISyncCollection<TaskDocument> Tasks => _services.GetRequiredService<ISyncCollection<TaskDocument>>();
+    public IBsyncCollection<TaskDocument> Tasks => _services.GetRequiredService<IBsyncCollection<TaskDocument>>();
 
     /// <summary>The intents this user created, with the server's execution state once synced (task F3).</summary>
-    public ISyncCollection<TaskIntent> Intents => _services.GetRequiredService<ISyncCollection<TaskIntent>>();
+    public IBsyncCollection<TaskIntent> Intents => _services.GetRequiredService<IBsyncCollection<TaskIntent>>();
 
     /// <summary>
     /// The latest bundle manifests the device knows of (task F2; read-only). Use <see cref="GetActiveBundle"/> for the
     /// revision to show.
     /// </summary>
-    public ISyncCollection<BundleManifest> Bundles => _services.GetRequiredService<ISyncCollection<BundleManifest>>();
+    public IBsyncCollection<BundleManifest> Bundles => _services.GetRequiredService<IBsyncCollection<BundleManifest>>();
 
     /// <param name="server">The sample server.</param>
     /// <param name="dataDirectory">Where the SQLite replica lives.</param>
@@ -62,12 +56,12 @@ public sealed class TasksClient : IAsyncDisposable
 
         // A task is sent only once the server holds every attachment this device added to it (task F1). Content that is
         // not on this device came from the server (or another device's upload); the server checks those itself.
-        Add(services, TasksJson.Collection, TasksJson.Default.TaskDocument, new SyncOptions<TaskDocument>
+        Add(services, TasksJson.Collection, TasksJson.Default.TaskDocument, new BsyncOptions<TaskDocument>
         {
             ReadyToPush = (task, _) => ValueTask.FromResult(task.Deleted || task.Attachments.All(a => blobs.IsUploaded(a) || !blobs.Has(a))),
         });
         Add(services, TasksJson.IntentCollection, TasksJson.Default.TaskIntent, null);
-        Add(services, TasksJson.BundleCollection, TasksJson.Default.BundleManifest, new SyncOptions<BundleManifest> { Mode = SyncMode.PullOnly });
+        Add(services, TasksJson.BundleCollection, TasksJson.Default.BundleManifest, new BsyncOptions<BundleManifest> { Mode = BsyncMode.PullOnly });
         HttpMessageHandler blobHandler = new BearerHandler(server, user, tenant) { InnerHandler = new HttpClientHandler() };
         var blobHttp = new HttpClient(wrapHandler?.Invoke(blobHandler) ?? blobHandler) { BaseAddress = server, Timeout = TimeSpan.FromMinutes(10) };
         // Presigned object-store URLs carry their own authorization: no bearer token there.
@@ -75,22 +69,22 @@ public sealed class TasksClient : IAsyncDisposable
         return new TasksClient(services.BuildServiceProvider(), databasePath, user, blobs, blobHttp, directHttp);
 
         // Both collections share the database file; each has its own rows, cursor and push queue.
-        void Add<TDocument>(ServiceCollection services, string collection, JsonTypeInfo<TDocument> type, SyncOptions<TDocument>? engineOptions)
-            where TDocument : class, ISyncEntity
+        void Add<TDocument>(ServiceCollection services, string collection, JsonTypeInfo<TDocument> type, BsyncOptions<TDocument>? engineOptions)
+            where TDocument : class, IBsyncEntity
         {
             services.AddLocalSyncCollection<TDocument>(
-                _ => new SyncSessionOptions<TDocument>
+                _ => new BsyncSessionOptions<TDocument>
                 {
                     Host = "native",
-                    Cloner = DocumentCloner.Json(type),
+                    Cloner = BsyncDocumentCloner.Json(type),
                     OpenReplica = async (_, cancellationToken) =>
                     {
-                        var store = await SqliteLocalStore<TDocument>.OpenAsync(
-                            new SqliteLocalStoreOptions { DataSource = databasePath, Collection = collection },
+                        var store = await BsyncSqliteLocalStore<TDocument>.OpenAsync(
+                            new BsyncSqliteLocalStoreOptions { DataSource = databasePath, Collection = collection },
                             type,
                             cancellationToken);
                         var identity = await store.GetReplicaIdentityAsync(cancellationToken);
-                        return new LocalReplica<TDocument>(store, identity.Incarnation);
+                        return new BsyncLocalReplica<TDocument>(store, identity.Incarnation);
                     },
 
                     // A dedicated HttpClient: a shared pipeline that rewrites error responses would hide Retry-After and
@@ -98,10 +92,10 @@ public sealed class TasksClient : IAsyncDisposable
                     CreateTransport = _ =>
                     {
                         HttpMessageHandler handler = new BearerHandler(server, user, tenant) { InnerHandler = new HttpClientHandler() };
-                        return new HttpSyncTransport<TDocument>(
+                        return new BsyncHttpSyncTransport<TDocument>(
                             new HttpClient(wrapHandler?.Invoke(handler) ?? handler) { BaseAddress = server },
-                            new HttpSyncTransportOptions { Collection = collection, SchemaId = TasksJson.SchemaId },
-                            SyncJsonTypes<TDocument>.From(TasksJson.Default));
+                            new BsyncHttpSyncTransportOptions { Collection = collection, SchemaId = TasksJson.SchemaId },
+                            BsyncJsonTypes<TDocument>.From(TasksJson.Default));
                     },
                     EngineOptions = engineOptions,
                     Interval = TimeSpan.FromSeconds(30),
@@ -134,7 +128,7 @@ public sealed class TasksClient : IAsyncDisposable
     /// task is saved with the reference, so a saved reference always has its bytes. The upload happens on the next sync,
     /// before the task itself is sent.
     /// </summary>
-    public async Task<BlobReference> AttachAsync(string taskId, Stream content, string fileName, string contentType, CancellationToken cancellationToken = default)
+    public async Task<BsyncBlobReference> AttachAsync(string taskId, Stream content, string fileName, string contentType, CancellationToken cancellationToken = default)
     {
         var task = await Tasks.GetAsync(taskId, cancellationToken) ?? throw new InvalidOperationException($"No task '{taskId}'.");
         var blob = await _blobs.ImportAsync(content, fileName, contentType, cancellationToken);
@@ -147,10 +141,10 @@ public sealed class TasksClient : IAsyncDisposable
     /// Opens an attachment's verified bytes, or returns <see langword="null"/> when they are not on this device: the task
     /// stays readable, and the attachment is shown as unavailable until <see cref="DownloadAsync"/> succeeds.
     /// </summary>
-    public Stream? OpenAttachment(BlobReference attachment) => _blobs.TryOpenRead(attachment);
+    public Stream? OpenAttachment(BsyncBlobReference attachment) => _blobs.TryOpenRead(attachment);
 
     /// <summary>Downloads an attachment, continuing an interrupted download. Returns the bytes received by this call.</summary>
-    public async Task<long> DownloadAsync(BlobReference attachment, CancellationToken cancellationToken = default)
+    public async Task<long> DownloadAsync(BsyncBlobReference attachment, CancellationToken cancellationToken = default)
     {
         if (_blobs.Has(attachment))
         {
@@ -166,7 +160,7 @@ public sealed class TasksClient : IAsyncDisposable
     /// Stores content locally and uploads it, for the back office to reference (for example in a bundle). Returns its
     /// reference once the server holds it.
     /// </summary>
-    public async Task<BlobReference> UploadContentAsync(Stream content, string fileName, string contentType, CancellationToken cancellationToken = default)
+    public async Task<BsyncBlobReference> UploadContentAsync(Stream content, string fileName, string contentType, CancellationToken cancellationToken = default)
     {
         var blob = await _blobs.ImportAsync(content, fileName, contentType, cancellationToken);
         if (!_blobs.IsUploaded(blob))
@@ -203,7 +197,7 @@ public sealed class TasksClient : IAsyncDisposable
     /// </summary>
     public async Task UpdateBundlesAsync(CancellationToken cancellationToken = default)
     {
-        var engine = await _services.GetRequiredService<SyncSession<BundleManifest>>().GetEngineAsync(_user, cancellationToken);
+        var engine = await _services.GetRequiredService<BsyncSession<BundleManifest>>().GetEngineAsync(_user, cancellationToken);
         var latest = (await engine.QueryAsync(cancellationToken: cancellationToken)).ToDictionary(b => b.Id, StringComparer.Ordinal);
         foreach (var active in _blobs.ActiveBundles().Where(a => !latest.ContainsKey(a.Id)))
         {
@@ -243,7 +237,7 @@ public sealed class TasksClient : IAsyncDisposable
         keep.UnionWith((await Bundles.QueryAsync(cancellationToken: cancellationToken)).SelectMany(b => b.Items).Select(i => i.Sha256));
         foreach (var task in await AllTasksAsync(cancellationToken))
         {
-            if (pinned.Contains(task.Id) || (await Tasks.GetItemStatusAsync(task.Id, cancellationToken))?.State != SyncItemState.Synced)
+            if (pinned.Contains(task.Id) || (await Tasks.GetItemStatusAsync(task.Id, cancellationToken))?.State != BsyncItemState.Synced)
             {
                 keep.UnionWith(task.Attachments.Select(a => a.Sha256));
             }
@@ -258,15 +252,15 @@ public sealed class TasksClient : IAsyncDisposable
     /// receive what the intents changed); finally bundles are pulled and updated, and the attachments of pinned tasks
     /// are downloaded.
     /// </summary>
-    public async Task<SyncResult> SyncNowAsync(CancellationToken cancellationToken = default)
+    public async Task<BsyncResult> SyncNowAsync(CancellationToken cancellationToken = default)
     {
-        var tasks = await _services.GetRequiredService<SyncSession<TaskDocument>>().GetEngineAsync(_user, cancellationToken);
-        var intents = await _services.GetRequiredService<SyncSession<TaskIntent>>().GetEngineAsync(_user, cancellationToken);
+        var tasks = await _services.GetRequiredService<BsyncSession<TaskDocument>>().GetEngineAsync(_user, cancellationToken);
+        var intents = await _services.GetRequiredService<BsyncSession<TaskIntent>>().GetEngineAsync(_user, cancellationToken);
         await UploadAttachmentsAsync(cancellationToken);
         var result = await tasks.SyncAsync(cancellationToken);
         result += await intents.SyncAsync(cancellationToken);
         result += await tasks.SyncAsync(cancellationToken);
-        var bundles = await _services.GetRequiredService<SyncSession<BundleManifest>>().GetEngineAsync(_user, cancellationToken);
+        var bundles = await _services.GetRequiredService<BsyncSession<BundleManifest>>().GetEngineAsync(_user, cancellationToken);
         result += await bundles.SyncAsync(cancellationToken);
         await UpdateBundlesAsync(cancellationToken);
         await PrefetchAsync(cancellationToken);
@@ -302,14 +296,14 @@ public sealed class TasksClient : IAsyncDisposable
     }
 
     private async Task<IReadOnlyList<TaskDocument>> AllTasksAsync(CancellationToken cancellationToken) =>
-        await (await _services.GetRequiredService<SyncSession<TaskDocument>>().GetEngineAsync(_user, cancellationToken)).QueryAsync(cancellationToken: cancellationToken);
+        await (await _services.GetRequiredService<BsyncSession<TaskDocument>>().GetEngineAsync(_user, cancellationToken)).QueryAsync(cancellationToken: cancellationToken);
 
     public async ValueTask DisposeAsync()
     {
         _blobHttp.Dispose();
         _directHttp.Dispose();
         await _services.DisposeAsync();
-        SqliteStorePool.Release(_databasePath);
+        BsyncSqliteStorePool.Release(_databasePath);
     }
 
     /// <summary>Signs in on first use (development token endpoint) and adds the bearer token to every request.</summary>

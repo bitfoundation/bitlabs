@@ -1,13 +1,7 @@
 using BenchmarkDotNet.Attributes;
 using BenchmarkDotNet.Engines;
 using BenchmarkDotNet.Running;
-using Bsync;
-using Bsync.Clocks;
-using Bsync.Conflicts;
-using Bsync.Documents;
-using Bsync.Server;
-using Bsync.Storage;
-using Bsync.Storage.Sqlite;
+using Bit.Bsync;
 
 internal static class SqliteConnectionPools
 {
@@ -15,7 +9,7 @@ internal static class SqliteConnectionPools
     {
         foreach (var file in Directory.EnumerateFiles(directory, "*.db"))
         {
-            SqliteStorePool.Release(file);
+            BsyncSqliteStorePool.Release(file);
         }
     }
 }

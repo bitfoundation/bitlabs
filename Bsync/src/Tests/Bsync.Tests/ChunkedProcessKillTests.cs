@@ -1,19 +1,18 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
-using Bsync.Blobs;
-using Bsync.Client;
-using Bsync.Storage.Sqlite;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Bit.Bsync.Tests.TestSupport;
 
-namespace Bsync.Tests;
+namespace Bit.Bsync.Tests;
 
+[TestClass]
 public sealed class ChunkedProcessKillTests
 {
-    [Theory]
-    [InlineData("before", false)]
-    [InlineData("after", false)]
-    [InlineData("before", true)]
-    [InlineData("after", true)]
+    [TestMethod]
+    [DataRow("before", false)]
+    [DataRow("after", false)]
+    [DataRow("before", true)]
+    [DataRow("after", true)]
     public async Task PublicationAndScrubSurviveRealProcessDeath(string boundary, bool scrub)
     {
         var directory = Directory.CreateTempSubdirectory("bsync-chunk-kill-").FullName;
@@ -26,35 +25,35 @@ public sealed class ChunkedProcessKillTests
         {
             var line = await process.StandardOutput.ReadLineAsync(timeout.Token);
             if (line is null) Assert.Fail("Crash host exited early: " + await process.StandardError.ReadToEndAsync(timeout.Token));
-            Assert.Equal("chunk-publication", line);
-            process.Kill(entireProcessTree: true); await process.WaitForExitAsync(timeout.Token);
-            var account = new AccountScope("crash", "test", "account");
-            await using var metadata = await SqliteOrchestrationStore.OpenAsync(path, account);
-            var cache = new ChunkedEncryptedBlobCache(new BlobCacheChunkStore(new FileBlobCache(path + ".chunks")), metadata,
-                new FileBlobCacheLock(path + ".operations"), new FileAccountResourceLock(path + ".lifetimes"), new Keys(), new(account, "chunks", 2), new PlatformBlobEncryption());
+            Assert.AreEqual("chunk-publication", line);
+            await using var recovered = await CrashedProcess.KillAsync(process, timeout.Token, path);
+            var account = new BsyncAccountScope("crash", "test", "account");
+            await using var metadata = await BsyncSqliteOrchestrationStore.OpenAsync(path, account);
+            var cache = new BsyncChunkedEncryptedBlobCache(new BsyncBlobCacheChunkStore(new BsyncFileBlobCache(path + ".chunks")), metadata,
+                new BsyncFileBlobCacheLock(path + ".operations"), new BsyncFileAccountResourceLock(path + ".lifetimes"), new Keys(), new(account, "chunks", 2), new BsyncPlatformBlobEncryption());
             var bytes = new byte[1048700]; Array.Fill(bytes, (byte)7); var hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
             if (scrub)
             {
                 var progress = await cache.ScrubAsync(hash, TimeSpan.FromSeconds(10), 1048576, cancellationToken: timeout.Token);
-                Assert.Equal(boundary == "before" ? 1 : 2, progress.VerifiedChunks);
-                Assert.Equal(boundary == "before" ? ChunkScrubStatus.Deferred : ChunkScrubStatus.Complete, progress.Status);
+                Assert.AreEqual(boundary == "before" ? 1 : 2, progress.VerifiedChunks);
+                Assert.AreEqual(boundary == "before" ? BsyncChunkScrubStatus.Deferred : BsyncChunkScrubStatus.Complete, progress.Status);
             }
-            else if (boundary == "before") Assert.True(await cache.CompletePartialAsync(hash, timeout.Token));
-            else Assert.Equal(0, await cache.PartialLengthAsync(hash, timeout.Token));
+            else if (boundary == "before") Assert.IsTrue(await cache.CompletePartialAsync(hash, timeout.Token));
+            else Assert.AreEqual(0, await cache.PartialLengthAsync(hash, timeout.Token));
             await cache.CollectAsync(cancellationToken: timeout.Token);
-            Assert.Equal(bytes.Length + 56, await cache.GetStoredBytesAsync(timeout.Token));
+            Assert.AreEqual(bytes.Length + 56, await cache.GetStoredBytesAsync(timeout.Token));
             await using var read = (await cache.OpenReadAsync(hash, timeout.Token))!;
-            Assert.Equal(hash, Convert.ToHexStringLower(await SHA256.HashDataAsync(read, timeout.Token)));
+            Assert.AreEqual(hash, Convert.ToHexStringLower(await SHA256.HashDataAsync(read, timeout.Token)));
         }
         finally
         {
             if (!process.HasExited) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(); }
-            await SqliteStorePool.DeleteDatabaseAsync(path); Directory.Delete(directory, true);
+            await BsyncSqliteStorePool.DeleteDatabaseAsync(path); Directory.Delete(directory, true);
         }
     }
-    private sealed class Keys : ILocalKeyProvider
+    private sealed class Keys : IBsyncLocalKeyProvider
     {
-        public ValueTask<LocalKeyAccess> AcquireAsync(LocalKeyReference reference, CancellationToken cancellationToken = default) =>
-            ValueTask.FromResult(LocalKeyAccess.Available(reference, Enumerable.Repeat((byte)reference.Version, 32).ToArray()));
+        public ValueTask<BsyncLocalKeyAccess> AcquireAsync(BsyncLocalKeyReference reference, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult(BsyncLocalKeyAccess.Available(reference, Enumerable.Repeat((byte)reference.Version, 32).ToArray()));
     }
 }

@@ -1,16 +1,15 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Bsync.Clocks;
-using Bsync.Tests.TestSupport;
-using Xunit;
+using Bit.Bsync.Tests.TestSupport;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests;
+namespace Bit.Bsync.Tests;
 
-public sealed class Card : ISyncEntity
+public sealed class Card : IBsyncEntity
 {
     public string Id { get; set; } = "c1";
 
-    public HlcTimestamp UpdatedAt { get; set; }
+    public BsyncHlcTimestamp UpdatedAt { get; set; }
 
     public bool Deleted { get; set; }
 

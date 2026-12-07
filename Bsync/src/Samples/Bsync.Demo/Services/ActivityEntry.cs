@@ -1,4 +1,4 @@
-namespace Bsync.Demo.Services;
+namespace Bit.Bsync.Demo.Services;
 
 /// <summary>A single timestamped entry in the activity log.</summary>
 /// <param name="Time">When it happened (wall clock).</param>

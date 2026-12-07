@@ -1,30 +1,28 @@
 using System.Security.Claims;
-using Bsync.Server;
-using Bsync.Server.AspNetCore;
-using Bsync.Testing;
-using Bsync.Tests.Conformance;
+using Bit.Bsync.Tests.Conformance;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.Http;
+namespace Bit.Bsync.Tests.Http;
 
 /// <summary>The authority contract observed through the real HTTP endpoints and client.</summary>
+[TestClass]
 public sealed class HttpAuthorityConformanceTests : AuthorityConformanceTests
 {
-    protected override IAuthorityConformanceDriver Driver { get; } = new HttpAuthorityDriver(new InMemoryAuthorityDriver(), TestServerHost.StartAsync);
+    protected override IBsyncAuthorityConformanceDriver Driver { get; } = new BsyncHttpAuthorityDriver(new BsyncInMemoryAuthorityDriver(), TestServerHost.StartAsync);
 
-    [Theory]
-    [MemberData(nameof(CaseNames))]
+    [TestMethod]
+    [DynamicData(nameof(CaseNames))]
     public Task Conformance(string name) => RunAsync(name);
 
     /// <summary>Serves one authority with the real endpoints; the caller's scope travels as an authenticated claim.</summary>
-    private sealed class TestServerHost(WebApplication app) : HttpConformanceServer
+    private sealed class TestServerHost(WebApplication app) : BsyncHttpConformanceServer
     {
-        public static async Task<HttpConformanceServer> StartAsync(ISyncAuthority<ConformanceDocument> authority, CancellationToken cancellationToken)
+        public static async Task<BsyncHttpConformanceServer> StartAsync(IBsyncAuthority<BsyncConformanceDocument> authority, CancellationToken cancellationToken)
         {
             var builder = WebApplication.CreateSlimBuilder();
             builder.WebHost.UseTestServer();
@@ -34,16 +32,16 @@ public sealed class HttpAuthorityConformanceTests : AuthorityConformanceTests
             var app = builder.Build();
             app.UseAuthentication();
             app.UseAuthorization();
-            app.MapSyncCollection(HttpAuthorityDriver.Collection, authority, HttpAuthorityDriver.Json, new SyncEndpointOptions
+            app.MapBitBsyncCollection(BsyncHttpAuthorityDriver.Collection, authority, BsyncHttpAuthorityDriver.Json, new BsyncEndpointOptions
             {
-                SupportedSchemas = new HashSet<string>([HttpAuthorityDriver.SchemaId], StringComparer.Ordinal),
+                SupportedSchemas = new HashSet<string>([BsyncHttpAuthorityDriver.SchemaId], StringComparer.Ordinal),
                 ResolveScope = http => http.User.FindFirst("tenant")?.Value,
             }).RequireAuthorization();
             await app.StartAsync(cancellationToken);
             return new TestServerHost(app);
         }
 
-        public override HttpClient CreateClient(SyncCallContext caller)
+        public override HttpClient CreateClient(BsyncCallContext caller)
         {
             var client = app.GetTestServer().CreateClient();
             client.DefaultRequestHeaders.Add(TestAuthHandler.UserHeader, caller.Principal.FindFirst(ClaimTypes.Name)?.Value ?? "anonymous");

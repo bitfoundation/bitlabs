@@ -1,22 +1,21 @@
 using System.Globalization;
 using System.Text.Json.Serialization;
-using Bsync.Client;
 
-namespace Bsync.Samples.Tasks;
+namespace Bit.Bsync.Samples.Tasks;
 
 /// <summary>Explicit payload registrations shared by clients and the server; no runtime type-name dispatch.</summary>
 public static class TaskIntentDefinitions
 {
     /// <summary>Complete a work item.</summary>
-    public static IntentDefinition<CompleteTaskPayload> Complete { get; } = new(IntentKinds.Complete, 1, TaskIntentPayloadJson.Default.CompleteTaskPayload);
+    public static BsyncIntentDefinition<CompleteTaskPayload> Complete { get; } = new(IntentKinds.Complete, 1, TaskIntentPayloadJson.Default.CompleteTaskPayload);
     /// <summary>Rename a work item.</summary>
-    public static IntentDefinition<RenameTaskPayload> Rename { get; } = new(IntentKinds.Rename, 1, TaskIntentPayloadJson.Default.RenameTaskPayload);
+    public static BsyncIntentDefinition<RenameTaskPayload> Rename { get; } = new(IntentKinds.Rename, 1, TaskIntentPayloadJson.Default.RenameTaskPayload);
 
     /// <summary>
     /// Captures the existing sample document as an immutable request without changing its wire shape or ledger hash.
     /// Unknown definitions fail before decoding. The server separately overwrites all submitted execution fields.
     /// </summary>
-    public static IntentRequest Capture(TaskIntent intent)
+    public static BsyncIntentRequest Capture(TaskIntent intent)
     {
         ArgumentNullException.ThrowIfNull(intent);
         if (intent.RequestSchema != 1) throw new InvalidOperationException("Unsupported request schema.");

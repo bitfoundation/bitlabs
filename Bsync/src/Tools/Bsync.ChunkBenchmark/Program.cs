@@ -2,9 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
-using Bsync.Blobs;
-using Bsync.Client;
-using Bsync.Storage.Sqlite;
+using Bit.Bsync;
 
 // Explicit local measurement, never a substitute for the release/device qualification matrix.
 if (args.FirstOrDefault() == "--memory") return await MemoryQualification.RunAsync(args[1..]);
@@ -23,11 +21,11 @@ for (var run = 0; run < samples; run++)
     var path = Path.Combine(directory, "metadata.db");
     try
     {
-        var account = new AccountScope("benchmark", "native", "local");
-        await using var metadata = await SqliteOrchestrationStore.OpenAsync(path, account);
-        var chunks = new MeasuredChunks(new BlobCacheChunkStore(new FileBlobCache(Path.Combine(directory, "chunks"))));
-        var cache = new ChunkedEncryptedBlobCache(chunks, metadata, new FileBlobCacheLock(Path.Combine(directory, "operations")),
-            new FileAccountResourceLock(Path.Combine(directory, "lifetimes")), new Keys(), new(account, "measurement", 1), new PlatformBlobEncryption());
+        var account = new BsyncAccountScope("benchmark", "native", "local");
+        await using var metadata = await BsyncSqliteOrchestrationStore.OpenAsync(path, account);
+        var chunks = new MeasuredChunks(new BsyncBlobCacheChunkStore(new BsyncFileBlobCache(Path.Combine(directory, "chunks"))));
+        var cache = new BsyncChunkedEncryptedBlobCache(chunks, metadata, new BsyncFileBlobCacheLock(Path.Combine(directory, "operations")),
+            new BsyncFileAccountResourceLock(Path.Combine(directory, "lifetimes")), new Keys(), new(account, "measurement", 1), new BsyncPlatformBlobEncryption());
         var buffer = new byte[1048576]; for (var i = 0; i < buffer.Length; i++) buffer[i] = (byte)(i % 251);
         using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         for (var i = 0; i < size; i++) digest.AppendData(buffer);
@@ -54,9 +52,9 @@ for (var run = 0; run < samples; run++)
         var allocationBytes = GC.GetTotalAllocatedBytes(true) - allocated;
         monitoring.Cancel(); await monitor;
         var scrubStart = Stopwatch.GetTimestamp();
-        ChunkScrubResult result;
+        BsyncChunkScrubResult result;
         do { result = await cache.ScrubAsync(hash, TimeSpan.FromSeconds(30), 8L * 1048576, 8); }
-        while (result.Status != ChunkScrubStatus.Complete);
+        while (result.Status != BsyncChunkScrubStatus.Complete);
         var scrubMilliseconds = Stopwatch.GetElapsedTime(scrubStart).TotalMilliseconds;
         long canceledAt = 0; using var stop = new CancellationTokenSource();
         using var canceled = stop.Token.Register(() => Interlocked.Exchange(ref canceledAt, Stopwatch.GetTimestamp()));
@@ -74,7 +72,7 @@ for (var run = 0; run < samples; run++)
         rows.Add(row);
         Console.WriteLine($"{size} MiB sample {run + 1}: append {appendMilliseconds:F1} ms, payload ratio {(double)appendedBytes / (size * 1048576L):F6}");
     }
-    finally { await SqliteStorePool.DeleteDatabaseAsync(path); Directory.Delete(directory, recursive: true); }
+    finally { await BsyncSqliteStorePool.DeleteDatabaseAsync(path); Directory.Delete(directory, recursive: true); }
 }
 var target = Path.GetFullPath(args[0]); Directory.CreateDirectory(Path.GetDirectoryName(target)!);
 await File.WriteAllTextAsync(target, JsonSerializer.Serialize(new BenchmarkReport
@@ -98,12 +96,12 @@ sealed record Measurement(int Mebibytes, int Sample, double AppendMilliseconds, 
     double AppendP50Milliseconds, double AppendP95Milliseconds, double AppendP99Milliseconds, long AllocatedBytes,
     long ManagedBaselineBytes, long SampledManagedIncreaseBytes, long ChunkPayloadWrittenBytes, long StoredCiphertextBytes,
     ulong? OsLogicalAppendWriteBytes, double ResumableScrubMilliseconds, double? ScrubCancellationMilliseconds);
-sealed class Keys : ILocalKeyProvider
+sealed class Keys : IBsyncLocalKeyProvider
 {
-    public ValueTask<LocalKeyAccess> AcquireAsync(LocalKeyReference reference, CancellationToken cancellationToken = default) =>
-        ValueTask.FromResult(LocalKeyAccess.Available(reference, Enumerable.Repeat((byte)11, 32).ToArray()));
+    public ValueTask<BsyncLocalKeyAccess> AcquireAsync(BsyncLocalKeyReference reference, CancellationToken cancellationToken = default) =>
+        ValueTask.FromResult(BsyncLocalKeyAccess.Available(reference, Enumerable.Repeat((byte)11, 32).ToArray()));
 }
-sealed class MeasuredChunks(IBlobChunkStore inner) : IBlobChunkStore
+sealed class MeasuredChunks(IBsyncBlobChunkStore inner) : IBsyncBlobChunkStore
 {
     public long Written;
     public async Task WriteAsync(string id, ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken = default)

@@ -1,31 +1,29 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
-using Bsync.Protocol;
-using Bsync.Server;
-using Bsync.Server.AspNetCore;
-using Bsync.Tests.TestSupport;
+using Bit.Bsync.Tests.TestSupport;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Logging;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.Http;
+namespace Bit.Bsync.Tests.Http;
 
 /// <summary>
 /// Plan item A6: a pull batch refuses repeated collection names and more parts than the group maps, runs a bounded
 /// number of authority pulls at a time, and streams its parts.
 /// </summary>
+[TestClass]
 public sealed class PullBatchHardeningTests
 {
     private const string Pull = """{"checkpoint":null,"limit":10}""";
 
     /// <summary>Counts concurrent pulls of the wrapped authority.</summary>
-    private sealed class Counting(ISyncAuthority<Note> inner, Gate gate) : ISyncAuthority<Note>
+    private sealed class Counting(IBsyncAuthority<Note> inner, Gate gate) : IBsyncAuthority<Note>
     {
-        public AuthorityLimits Limits => inner.Limits;
+        public BsyncAuthorityLimits Limits => inner.Limits;
 
-        public async Task<PullResult<Note>> PullAsync(SyncCallContext context, PullRequest request, CancellationToken cancellationToken = default)
+        public async Task<BsyncPullResult<Note>> PullAsync(BsyncCallContext context, BsyncPullRequest request, CancellationToken cancellationToken = default)
         {
             gate.Enter();
             try
@@ -39,7 +37,7 @@ public sealed class PullBatchHardeningTests
             }
         }
 
-        public Task<PushResult<Note>> PushAsync(SyncCallContext context, PushRequest<Note> request, CancellationToken cancellationToken = default) =>
+        public Task<BsyncPushResult<Note>> PushAsync(BsyncCallContext context, BsyncPushRequest<Note> request, CancellationToken cancellationToken = default) =>
             inner.PushAsync(context, request, cancellationToken);
     }
 
@@ -73,11 +71,11 @@ public sealed class PullBatchHardeningTests
         builder.Logging.ClearProviders();
         var app = builder.Build();
         var gate = new Gate();
-        app.MapSyncCollections(
-            new SyncEndpointOptions
+        app.MapBitBsyncCollections(
+            new BsyncEndpointOptions
             {
                 SupportedSchemas = new HashSet<string>([SyncTestHost.SchemaId], StringComparer.Ordinal),
-                ResolveScope = SyncEndpointOptions.SharedScope(),
+                ResolveScope = BsyncEndpointOptions.SharedScope(),
                 AllowAnonymous = true,
                 MaxConcurrentBatchPulls = Concurrency,
             },
@@ -110,7 +108,7 @@ public sealed class PullBatchHardeningTests
         return problem.RootElement.TryGetProperty("code", out var code) ? code.GetString() : null;
     }
 
-    [Fact(DisplayName = "A6: a pull batch naming a collection twice is refused with 400 before any pull runs")]
+    [TestMethod(DisplayName = "A6: a pull batch naming a collection twice is refused with 400 before any pull runs")]
     public async Task RepeatedNamesAreRefused()
     {
         var (app, gate) = await StartAsync(collections: 2);
@@ -118,12 +116,12 @@ public sealed class PullBatchHardeningTests
 
         var response = await PostAsync(app, Batch("c0", "c0", "c1"));
 
-        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Equal(SyncErrorCodes.InvalidRequest, await CodeAsync(response));
-        Assert.Equal(0, gate.Calls);
+        Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.AreEqual(BsyncErrorCodes.InvalidRequest, await CodeAsync(response));
+        Assert.AreEqual(0, gate.Calls);
     }
 
-    [Fact(DisplayName = "A6: a pull batch with more parts than the group maps is refused with 400")]
+    [TestMethod(DisplayName = "A6: a pull batch with more parts than the group maps is refused with 400")]
     public async Task TooManyPartsAreRefused()
     {
         var (app, gate) = await StartAsync(collections: 2);
@@ -131,11 +129,11 @@ public sealed class PullBatchHardeningTests
 
         var response = await PostAsync(app, Batch("c0", "c1", "unknown"));
 
-        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Equal(0, gate.Calls);
+        Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.AreEqual(0, gate.Calls);
     }
 
-    [Fact(DisplayName = "A6: a pull batch runs a bounded number of authority pulls at a time and answers every part")]
+    [TestMethod(DisplayName = "A6: a pull batch runs a bounded number of authority pulls at a time and answers every part")]
     public async Task PullsAreBounded()
     {
         const int collections = 3 * Concurrency;
@@ -144,15 +142,15 @@ public sealed class PullBatchHardeningTests
         var response = await PostAsync(app, Batch([.. Enumerable.Range(0, collections).Select(i => $"c{i}")]));
         using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
 
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Equal(collections, gate.Calls);
-        Assert.InRange(gate.Peak, 1, Concurrency);
+        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+        Assert.AreEqual(collections, gate.Calls);
+        Assert.IsInRange(1, Concurrency, gate.Peak);
         var results = body.RootElement.GetProperty("results").EnumerateObject().ToList();
-        Assert.Equal(Enumerable.Range(0, collections).Select(i => $"c{i}"), results.Select(r => r.Name));
-        Assert.All(results, r => Assert.Equal(200, r.Value.GetProperty("status").GetInt32()));
+        Assert.AreSequenceEqual(Enumerable.Range(0, collections).Select(i => $"c{i}"), results.Select(r => r.Name));
+        AssertEx.All(results, r => Assert.AreEqual(200, r.Value.GetProperty("status").GetInt32()));
     }
 
-    [Fact(DisplayName = "A6: an unknown collection within the limit is still answered per part with 404")]
+    [TestMethod(DisplayName = "A6: an unknown collection within the limit is still answered per part with 404")]
     public async Task UnknownCollectionIsAPartProblem()
     {
         var (app, _) = await StartAsync(collections: 2);
@@ -161,7 +159,7 @@ public sealed class PullBatchHardeningTests
         var response = await PostAsync(app, Batch("c0", "unknown"));
         using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
 
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Equal(404, body.RootElement.GetProperty("results").GetProperty("unknown").GetProperty("status").GetInt32());
+        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+        Assert.AreEqual(404, body.RootElement.GetProperty("results").GetProperty("unknown").GetProperty("status").GetInt32());
     }
 }

@@ -1,10 +1,6 @@
-using Bsync;
-using Bsync.Clocks;
-using Bsync.Server;
-using Bsync.Storage;
-using Bsync.Demo.Models;
+using Bit.Bsync.Demo.Models;
 
-namespace Bsync.Demo.Services;
+namespace Bit.Bsync.Demo.Services;
 
 /// <summary>
 /// Represents one simulated device: its own local store, Hybrid Logical Clock, network connection
@@ -13,23 +9,23 @@ namespace Bsync.Demo.Services;
 /// </summary>
 public sealed class DeviceContext
 {
-    private readonly SyncEngine<DemoNote> _engine;
+    private readonly BsyncEngine<DemoNote> _engine;
     private readonly SwitchableConflictHandler _conflictHandler;
     private readonly ActivityLog _log;
 
     /// <summary>Builds a device named <paramref name="name"/> bound to <paramref name="server"/>.</summary>
-    public DeviceContext(string name, string nodeId, InMemorySyncServer<DemoNote> server, ActivityLog log)
+    public DeviceContext(string name, string nodeId, BsyncInMemorySyncServer<DemoNote> server, ActivityLog log)
     {
         Name = name;
         NodeId = nodeId;
         _log = log;
 
-        var store = new InMemoryLocalStore<DemoNote>(static n => n.Clone());
-        Connection = new SimulatedConnection(new InProcessTransport<DemoNote>(server));
+        var store = new BsyncInMemoryLocalStore<DemoNote>(static n => n.Clone());
+        Connection = new SimulatedConnection(new BsyncInProcessTransport<DemoNote>(server));
         _conflictHandler = new SwitchableConflictHandler();
-        var clock = new HybridLogicalClock(nodeId);
+        var clock = new BsyncHybridLogicalClock(nodeId);
 
-        _engine = new SyncEngine<DemoNote>(
+        _engine = new BsyncEngine<DemoNote>(
             store,
             Connection,
             clock,
@@ -70,7 +66,7 @@ public sealed class DeviceContext
     }
 
     /// <summary>The result of the most recent sync, if any.</summary>
-    public SyncResult? LastSync { get; private set; }
+    public BsyncResult? LastSync { get; private set; }
 
     /// <summary>A short human-readable status line.</summary>
     public string Status { get; private set; } = "Ready";
@@ -171,7 +167,7 @@ public sealed class DeviceContext
     }
 
     /// <summary>Returns the sync record (with dirty/base metadata) for a note, for inspection.</summary>
-    public Task<SyncRecord<DemoNote>?> GetRecordAsync(string id) => _engine.GetAsync(id);
+    public Task<BsyncRecord<DemoNote>?> GetRecordAsync(string id) => _engine.GetAsync(id);
 
     private async Task RefreshPendingAsync() => PendingCount = await _engine.CountDirtyAsync();
 

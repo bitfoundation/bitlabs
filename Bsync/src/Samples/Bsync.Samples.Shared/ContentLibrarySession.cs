@@ -1,9 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
-using Bsync.Blobs;
-using Bsync.Storage;
 
-namespace Bsync.Samples.Shared;
+namespace Bit.Bsync.Samples.Shared;
 
 /// <summary>Host-specific storage acquisition; the same controller and UI run on browser and native storage.</summary>
 public interface IContentLibraryFactory
@@ -14,12 +12,12 @@ public interface IContentLibraryFactory
 /// <summary>A tiny content library with two publisher-authored revisions bundled into the sample application.</summary>
 public sealed class ContentLibrarySession : IAsyncDisposable
 {
-    private readonly ManagedBlobCache _cache;
+    private readonly BsyncManagedBlobCache _cache;
     private readonly Func<ValueTask> _close;
     private readonly HttpClient _http = new(new NoNetwork()) { BaseAddress = new("https://bundled-content.invalid/") };
-    public OfflinePackageManager Packages { get; }
+    public BsyncOfflinePackageManager Packages { get; }
 
-    public ContentLibrarySession(IOrchestrationStore metadata, ManagedBlobCache cache, IBlobCacheLock locks, Func<ValueTask> close)
+    public ContentLibrarySession(IBsyncOrchestrationStore metadata, BsyncManagedBlobCache cache, IBsyncBlobCacheLock locks, Func<ValueTask> close)
     {
         _cache = cache; _close = close;
         Packages = new(metadata, cache, new(metadata, cache, new(_http)), locks, (_, _) => Task.FromResult(true));
@@ -30,7 +28,7 @@ public sealed class ContentLibrarySession : IAsyncDisposable
         if (revision is not (1 or 2)) throw new ArgumentOutOfRangeException(nameof(revision));
         var content = new[] { Encoding.UTF8.GetBytes("Field guide: prepared content opens without a server."),
             Encoding.UTF8.GetBytes(revision == 1 ? "Revision 1: carry a local copy before leaving." : "Revision 2: a verified update replaces the whole guide.") };
-        var items = content.Select((bytes, index) => new OfflinePackageItem("chapter-" + index,
+        var items = content.Select((bytes, index) => new BsyncOfflinePackageItem("chapter-" + index,
             Convert.ToHexStringLower(SHA256.HashData(bytes)), bytes.Length, true, [])).ToArray();
         await Packages.StageAsync(new(1, "field-guide", revision.ToString(System.Globalization.CultureInfo.InvariantCulture), null, items), cancellationToken);
         await _cache.ImportAsync(new MemoryStream(content[0], writable: false), cancellationToken);

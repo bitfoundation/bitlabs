@@ -71,8 +71,9 @@ class ReleaseTests(unittest.TestCase):
                         <id>{name}</id><version>{version}</version>
                         <repository type="git" url="{release.REPOSITORY}" commit="{commit or self.commit}"/>
                         </metadata></package>''')
-            self.write(f"src/Bsync/{name}/obj/Release/net10.0/{name}.sourcelink.json",
-                       json.dumps({"documents": {"/_/*": f"https://raw.githubusercontent.com/bitfoundation/bitlabs/{self.commit}/*"}}))
+            for framework in ("net10.0", "net11.0"):
+                self.write(f"src/Bsync/{name}/obj/Release/{framework}/{name}.sourcelink.json",
+                           json.dumps({"documents": {"/_/*": f"https://raw.githubusercontent.com/bitfoundation/bitlabs/{self.commit}/*"}}))
         return directory
 
     def record(self, directory, version="0.3.0-test.1", tag=None):
@@ -110,6 +111,10 @@ class ReleaseTests(unittest.TestCase):
         (directory / "Bsync.0.2.0.nupkg").write_bytes(b"stale")
         with self.assertRaisesRegex(ValueError, "unexpected"):
             self.record(directory)
+
+    def test_source_link_maps_are_recorded_per_framework(self):
+        result = self.record(self.packages())
+        self.assertEqual({"net10.0", "net11.0"}, set(result["sourceLinkBuildMaps"]["Bsync"]))
 
     def test_stale_source_link_fails(self):
         directory = self.packages()

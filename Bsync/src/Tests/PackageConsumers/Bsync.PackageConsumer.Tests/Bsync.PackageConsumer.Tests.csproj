@@ -1,16 +1,16 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
+    <RootNamespace>Bit.Bsync.PackageConsumer.Tests</RootNamespace>
     <IsTestProject>true</IsTestProject>
-    <Description>Runs the public conformance suites from the Bsync package (namespace Bsync.Testing) against the in-memory reference implementations.</Description>
+    <Description>Runs the public conformance suites from the Bsync package (package Bsync.Testing) against the in-memory reference implementations.</Description>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="Bsync" Version="$(BsyncPackageVersion)" />
+    <PackageReference Include="Bsync.Testing" Version="$(BsyncPackageVersion)" />
     <PackageReference Include="Bsync.Offline" Version="$(BsyncPackageVersion)" />
-    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
-    <PackageReference Include="xunit" Version="2.9.2" />
-    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+    <PackageReference Include="MSTest" Version="4.5.3" />
   </ItemGroup>
 
   <ItemGroup>
@@ -45,4 +45,8 @@
     <Compile Include="../../Bsync.Tests/MultipartUploadTests.cs" Link="MultipartUploadTests.cs" />
     <Compile Include="../../Bsync.Tests/OfflinePackageTests.cs" Link="OfflinePackageTests.cs" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../../Shared/TestSupport.cs" Link="TestSupport.cs" />
+  </ItemGroup>
+
 </Project>

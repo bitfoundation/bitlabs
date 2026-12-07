@@ -1,16 +1,14 @@
-using Bsync.Server;
-using Bsync.Server.SqlServer;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 
-namespace Bsync.Samples.Tasks.Server;
+namespace Bit.Bsync.Samples.Tasks.Server;
 
 /// <summary>
 /// Optional coalesced current-state publication recipe. The domain transaction requests a refresh; dispatch rebuilds
 /// the latest projection instead of replaying stale event payloads. This is eventual publication, not atomic domain/feed
 /// publication. Every domain writer uses task-feed-before-domain lock ordering. No external calls occur in transactions.
 /// </summary>
-public sealed class TaskProjectionOutbox(string connectionString, SqlServerSyncAuthority<TaskDocument> authority)
+public sealed class TaskProjectionOutbox(string connectionString, BsyncSqlServerSyncAuthority<TaskDocument> authority)
 {
     private static readonly System.Diagnostics.Metrics.Meter Meter = new("Bsync.Samples.Tasks");
     private static readonly System.Diagnostics.Metrics.Histogram<double> Lag = Meter.CreateHistogram<double>(
@@ -72,7 +70,7 @@ public sealed class TaskProjectionOutbox(string connectionString, SqlServerSyncA
                 await transaction.CommitAsync(cancellationToken);
                 completed++;
                 Lag.Record(Math.Max(0, (DateTimeOffset.UtcNow - candidate.RequestedAt).TotalSeconds));
-                authority.NotifyCommitted(new AuthorityCommit(candidate.Tenant, [candidate.Id]));
+                authority.NotifyCommitted(new BsyncAuthorityCommit(candidate.Tenant, [candidate.Id]));
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception)

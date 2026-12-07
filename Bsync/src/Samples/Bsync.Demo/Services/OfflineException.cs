@@ -1,8 +1,6 @@
-using Bsync.Protocol;
-using Bsync.Transport;
-using Bsync.Demo.Models;
+using Bit.Bsync.Demo.Models;
 
-namespace Bsync.Demo.Services;
+namespace Bit.Bsync.Demo.Services;
 
 /// <summary>Thrown by <see cref="SimulatedConnection"/> when a device is toggled offline.</summary>
 public sealed class OfflineException : Exception

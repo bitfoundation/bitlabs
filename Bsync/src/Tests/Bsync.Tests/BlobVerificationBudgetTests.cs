@@ -1,60 +1,60 @@
 using System.Security.Cryptography;
-using Bsync.Blobs;
 using Microsoft.Extensions.Time.Testing;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests;
+namespace Bit.Bsync.Tests;
 
+[TestClass]
 public sealed class BlobVerificationBudgetTests
 {
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(1);
     private static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
-    [Theory]
-    [InlineData(0)]
-    [InlineData(1)]
-    [InlineData(131079)]
+    [TestMethod]
+    [DataRow(0)]
+    [DataRow(1)]
+    [DataRow(131079)]
     public async Task ExactHashSupportsShortReadsAndBoundsEveryRead(int size)
     {
         var bytes = Enumerable.Range(0, size).Select(i => (byte)i).ToArray();
         var stream = new ContentStream(bytes, size);
         var cache = new Cache(() => stream);
-        Assert.Equal(BlobVerificationResult.Verified, await BlobVerification.VerifyAsync(cache, Hash(bytes), size, TimeSpan.FromSeconds(10), size));
-        Assert.True(stream.Disposed);
-        Assert.Equal(size, stream.BytesRead);
-        Assert.InRange(stream.LargestRead, 1, 65536);
-        Assert.Equal(1, stream.EofReads);
+        Assert.AreEqual(BsyncBlobVerificationResult.Verified, await BsyncBlobVerification.VerifyAsync(cache, Hash(bytes), size, TimeSpan.FromSeconds(10), size));
+        Assert.IsTrue(stream.Disposed);
+        Assert.AreEqual(size, stream.BytesRead);
+        Assert.IsInRange(1, 65536, stream.LargestRead);
+        Assert.AreEqual(1, stream.EofReads);
     }
 
-    [Theory]
-    [InlineData(0, 10)]
-    [InlineData(4, 10)]
-    [InlineData(4, 2)]
+    [TestMethod]
+    [DataRow(0, 10)]
+    [DataRow(4, 10)]
+    [DataRow(4, 2)]
     public async Task InconsistentStreamLengthCannotHideExtraBytesOrUnboundedReads(int declared, int actual)
     {
         var stream = new ContentStream(new byte[actual], declared);
         var cache = new Cache(() => stream);
-        Assert.Equal(BlobVerificationResult.InvalidContent, await BlobVerification.VerifyAsync(cache, Hash(new byte[declared]), declared));
-        Assert.True(stream.Disposed);
-        Assert.InRange(stream.BytesRead, 0, declared + 1);
+        Assert.AreEqual(BsyncBlobVerificationResult.InvalidContent, await BsyncBlobVerification.VerifyAsync(cache, Hash(new byte[declared]), declared));
+        Assert.IsTrue(stream.Disposed);
+        Assert.IsInRange(0, declared + 1, stream.BytesRead);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task OverLimitContentIsDeferredBeforeOpeningWithoutBeingCalledCorrupt()
     {
         var cache = new Cache(() => throw new InvalidOperationException("Must not open storage."));
-        Assert.Equal(BlobVerificationResult.ContentLimitExceeded, await BlobVerification.VerifyAsync(cache, Hash([]), 100, Budget, 99));
-        Assert.Equal(0, cache.Opens);
-        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => BlobVerification.VerifyAsync(cache, Hash([]), 0, Budget, -1));
+        Assert.AreEqual(BsyncBlobVerificationResult.ContentLimitExceeded, await BsyncBlobVerification.VerifyAsync(cache, Hash([]), 100, Budget, 99));
+        Assert.AreEqual(0, cache.Opens);
+        await Assert.ThrowsExactlyAsync<ArgumentOutOfRangeException>(() => BsyncBlobVerification.VerifyAsync(cache, Hash([]), 0, Budget, -1));
         using var stop = new CancellationTokenSource(); stop.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => BlobVerification.VerifyAsync(cache, Hash([]), 100, Budget, 99, cancellationToken: stop.Token));
-        Assert.Equal(0, cache.Opens);
+        await Assert.ThrowsAsync<OperationCanceledException>(() => BsyncBlobVerification.VerifyAsync(cache, Hash([]), 100, Budget, 99, cancellationToken: stop.Token));
+        Assert.AreEqual(0, cache.Opens);
     }
 
-    [Theory]
-    [InlineData("open")]
-    [InlineData("read")]
-    [InlineData("dispose")]
+    [TestMethod]
+    [DataRow("open")]
+    [DataRow("read")]
+    [DataRow("dispose")]
     public async Task DeadlineCoversNoncooperativeOpenReadAndJoinedDisposal(string stage)
     {
         var time = new FakeTimeProvider();
@@ -65,9 +65,9 @@ public sealed class BlobVerificationBudgetTests
             OnDispose = stage == "dispose" ? Expire : null,
         };
         var cache = new Cache(() => { if (stage == "open") Expire(); return stream; });
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => BlobVerification.VerifyAsync(cache, Hash([1, 2, 3]), 3, Budget, 3, time));
-        Assert.True(stream.Disposed);
-        if (stage == "open") Assert.Equal(0, stream.BytesRead);
+        await Assert.ThrowsAsync<OperationCanceledException>(() => BsyncBlobVerification.VerifyAsync(cache, Hash([1, 2, 3]), 3, Budget, 3, time));
+        Assert.IsTrue(stream.Disposed);
+        if (stage == "open") Assert.AreEqual(0, stream.BytesRead);
     }
 
     private sealed class ContentStream(byte[] content, long declared) : Stream
@@ -98,7 +98,7 @@ public sealed class BlobVerificationBudgetTests
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
-    private sealed class Cache(Func<Stream> open) : IBlobCache
+    private sealed class Cache(Func<Stream> open) : IBsyncBlobCache
     {
         public int Opens;
         public Task<Stream?> OpenReadAsync(string sha256, CancellationToken cancellationToken = default) { Opens++; return Task.FromResult<Stream?>(open()); }

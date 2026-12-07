@@ -25,7 +25,7 @@ try
     File.Delete(Path.Combine(directory, "symbols-verification.json"));
     var results = new List<object>();
     var packages = Directory.GetFiles(directory, "*.nupkg").Order(StringComparer.Ordinal).ToArray();
-    Require(packages.Length == 9, "Expected exactly nine library packages in the isolated directory.");
+    Require(packages.Length == 10, "Expected exactly ten library packages in the isolated directory.");
     foreach (var package in packages)
     {
         using var archive = ZipFile.OpenRead(package);

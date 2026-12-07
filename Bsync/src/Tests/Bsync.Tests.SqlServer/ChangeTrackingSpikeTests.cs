@@ -1,13 +1,14 @@
 using System.Data;
 using Microsoft.Data.SqlClient;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.SqlServer;
+namespace Bit.Bsync.Tests.SqlServer;
 
 /// <summary>Bounded design experiment, not a shipped capture adapter or CDC qualification.</summary>
+[TestClass]
 public sealed class ChangeTrackingSpikeTests
 {
-    [Fact]
+    [TestMethod]
     public async Task SnapshotBoundaryIncludesConcurrentCommitOnlyInCatchupAndRetainsDeletes()
     {
         await using var database = await SqlServerDatabase.CreateAsync();
@@ -26,20 +27,20 @@ public sealed class ChangeTrackingSpikeTests
             boundary = Convert.ToInt64(await version.ExecuteScalarAsync());
             // Establish the source snapshot before another connection commits.
             await using var initial = new SqlCommand("SELECT Title FROM dbo.CaptureItems WHERE Id=1", source, snapshot);
-            Assert.Equal("original", await initial.ExecuteScalarAsync());
+            Assert.AreEqual("original", await initial.ExecuteScalarAsync());
             await database.ExecuteAsync("UPDATE dbo.CaptureItems SET Title=N'concurrent' WHERE Id=1; DELETE dbo.CaptureItems WHERE Id=2; INSERT dbo.CaptureItems VALUES(3,N'new');");
-            Assert.Equal("original", await initial.ExecuteScalarAsync());
+            Assert.AreEqual("original", await initial.ExecuteScalarAsync());
             await using var count = new SqlCommand("SELECT COUNT(*) FROM dbo.CaptureItems", source, snapshot);
-            Assert.Equal(2, Convert.ToInt32(await count.ExecuteScalarAsync()));
+            Assert.AreEqual(2, Convert.ToInt32(await count.ExecuteScalarAsync()));
             await snapshot.CommitAsync();
         }
         await using (var source = await database.OpenAsync())
         await using (var snapshot = source.BeginTransaction(IsolationLevel.Snapshot))
         {
             await using var valid = new SqlCommand("SELECT CHANGE_TRACKING_MIN_VALID_VERSION(OBJECT_ID('dbo.CaptureItems'))", source, snapshot);
-            Assert.True(boundary >= Convert.ToInt64(await valid.ExecuteScalarAsync()));
+            Assert.IsTrue(boundary >= Convert.ToInt64(await valid.ExecuteScalarAsync()));
             await using var high = new SqlCommand("SELECT CHANGE_TRACKING_CURRENT_VERSION()", source, snapshot);
-            Assert.True(Convert.ToInt64(await high.ExecuteScalarAsync()) > boundary);
+            Assert.IsTrue(Convert.ToInt64(await high.ExecuteScalarAsync()) > boundary);
             await using var changes = new SqlCommand("""
                 SELECT c.Id,c.SYS_CHANGE_OPERATION,i.Title FROM CHANGETABLE(CHANGES dbo.CaptureItems,@version) c
                 LEFT JOIN dbo.CaptureItems i ON i.Id=c.Id ORDER BY c.Id
@@ -47,15 +48,15 @@ public sealed class ChangeTrackingSpikeTests
             changes.Parameters.AddWithValue("@version", boundary);
             await using (var rows = await changes.ExecuteReaderAsync())
             {
-                Assert.True(await rows.ReadAsync()); Assert.Equal(1, rows.GetInt32(0)); Assert.Equal("U", rows.GetString(1)); Assert.Equal("concurrent", rows.GetString(2));
-                Assert.True(await rows.ReadAsync()); Assert.Equal(2, rows.GetInt32(0)); Assert.Equal("D", rows.GetString(1)); Assert.True(rows.IsDBNull(2));
-                Assert.True(await rows.ReadAsync()); Assert.Equal(3, rows.GetInt32(0)); Assert.Equal("I", rows.GetString(1));
-                Assert.False(await rows.ReadAsync());
+                Assert.IsTrue(await rows.ReadAsync()); Assert.AreEqual(1, rows.GetInt32(0)); Assert.AreEqual("U", rows.GetString(1)); Assert.AreEqual("concurrent", rows.GetString(2));
+                Assert.IsTrue(await rows.ReadAsync()); Assert.AreEqual(2, rows.GetInt32(0)); Assert.AreEqual("D", rows.GetString(1)); Assert.IsTrue(rows.IsDBNull(2));
+                Assert.IsTrue(await rows.ReadAsync()); Assert.AreEqual(3, rows.GetInt32(0)); Assert.AreEqual("I", rows.GetString(1));
+                Assert.IsFalse(await rows.ReadAsync());
             }
             await snapshot.CommitAsync();
         }
         // Truncate invalidates the old synchronization boundary; an adapter must resnapshot, never skip to current.
         await database.ExecuteAsync("TRUNCATE TABLE dbo.CaptureItems");
-        Assert.True(await database.ScalarAsync("SELECT CHANGE_TRACKING_MIN_VALID_VERSION(OBJECT_ID('dbo.CaptureItems'))") > boundary);
+        Assert.IsTrue(await database.ScalarAsync("SELECT CHANGE_TRACKING_MIN_VALID_VERSION(OBJECT_ID('dbo.CaptureItems'))") > boundary);
     }
 }

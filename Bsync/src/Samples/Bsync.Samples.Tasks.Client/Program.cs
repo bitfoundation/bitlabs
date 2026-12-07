@@ -1,12 +1,8 @@
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
-using Bsync;
-using Bsync.Client;
-using Bsync.Blazor.IndexedDb;
-using Bsync.Protocol;
-using Bsync.Samples.Tasks;
-using Bsync.Samples.Tasks.Client;
-using Bsync.Transport;
+using Bit.Bsync;
+using Bit.Bsync.Samples.Tasks;
+using Bit.Bsync.Samples.Tasks.Client;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.AspNetCore.Components.WebAssembly.Hosting;
 
@@ -25,10 +21,10 @@ builder.Services.AddSingleton(attachments);
 builder.Services.AddBrowserSyncCollection<TaskDocument>(
     TasksJson.Collection,
     TasksJson.Default.TaskDocument,
-    (_, _) => new HttpSyncTransport<TaskDocument>(
+    (_, _) => new BsyncHttpSyncTransport<TaskDocument>(
         new HttpClient(new BearerHandler(session) { InnerHandler = new HttpClientHandler() }) { BaseAddress = baseAddress },
-        new HttpSyncTransportOptions { Collection = TasksJson.Collection, SchemaId = TasksJson.SchemaId },
-        SyncJsonTypes<TaskDocument>.From(TasksJson.Default)),
+        new BsyncHttpSyncTransportOptions { Collection = TasksJson.Collection, SchemaId = TasksJson.SchemaId },
+        BsyncJsonTypes<TaskDocument>.From(TasksJson.Default)),
     resolveAccount: (_, _) => Task.FromResult(session.Account.StorageKey),
     configure: options => options with
     {
@@ -36,21 +32,21 @@ builder.Services.AddBrowserSyncCollection<TaskDocument>(
         MaxBackoff = TimeSpan.FromSeconds(30),
 
         // A task waits until the server holds its attachments (task F1).
-        EngineOptions = new SyncOptions<TaskDocument> { ReadyToPush = attachments.EnsureUploadedAsync },
+        EngineOptions = new BsyncOptions<TaskDocument> { ReadyToPush = attachments.EnsureUploadedAsync },
     });
 
 builder.Services.AddBrowserSyncCollection<TaskIntent>(
     TasksJson.IntentCollection, TasksJson.Default.TaskIntent,
-    (_, _) => new HttpSyncTransport<TaskIntent>(
+    (_, _) => new BsyncHttpSyncTransport<TaskIntent>(
         new HttpClient(new BearerHandler(session) { InnerHandler = new HttpClientHandler() }) { BaseAddress = baseAddress },
-        new HttpSyncTransportOptions { Collection = TasksJson.IntentCollection, SchemaId = TasksJson.SchemaId },
-        SyncJsonTypes<TaskIntent>.From(TasksJson.Default)),
+        new BsyncHttpSyncTransportOptions { Collection = TasksJson.IntentCollection, SchemaId = TasksJson.SchemaId },
+        BsyncJsonTypes<TaskIntent>.From(TasksJson.Default)),
     resolveAccount: (_, _) => Task.FromResult(session.Account.StorageKey),
     configure: options => options with { Interval = TimeSpan.FromSeconds(5), MaxBackoff = TimeSpan.FromSeconds(10) });
 
 await builder.Build().RunAsync();
 
-namespace Bsync.Samples.Tasks.Client
+namespace Bit.Bsync.Samples.Tasks.Client
 {
     /// <summary>Development sign-in against the sample server's token endpoint.</summary>
     public sealed class SignIn(Uri server)
@@ -61,7 +57,7 @@ namespace Bsync.Samples.Tasks.Client
 
         public string? Tenant { get; private set; }
 
-        public AccountScope Account => new("tasks", server.AbsoluteUri, User ?? throw new InvalidOperationException("Sign in first."), Tenant);
+        public BsyncAccountScope Account => new("tasks", server.AbsoluteUri, User ?? throw new InvalidOperationException("Sign in first."), Tenant);
 
         public async Task SignInAsync(string user, string tenant)
         {

@@ -1,9 +1,8 @@
-using Bsync.Blobs;
 using System.Data.Common;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 
-namespace Bsync.Samples.Tasks.Server;
+namespace Bit.Bsync.Samples.Tasks.Server;
 
 /// <summary>The application's system of record: an ordinary EF Core model. Bsync never reads or writes it itself.</summary>
 public sealed class TasksDb(DbContextOptions<TasksDb> options) : DbContext(options)
@@ -155,7 +154,7 @@ public sealed class TaskEntity
     public TaskDocument ToDocument(IEnumerable<TaskAttachment> attachments) => new()
     {
         Id = Id, Title = Title, Slug = Slug, Done = Done, Deleted = Deleted, Revision = Revision,
-        Attachments = [.. attachments.Select(a => new BlobReference(a.AttachmentId, a.Sha256, a.Size, a.ContentType, a.FileName))],
+        Attachments = [.. attachments.Select(a => new BsyncBlobReference(a.AttachmentId, a.Sha256, a.Size, a.ContentType, a.FileName))],
     };
 
     /// <summary>Who changed the task last, from the authenticated caller, never from the document.</summary>

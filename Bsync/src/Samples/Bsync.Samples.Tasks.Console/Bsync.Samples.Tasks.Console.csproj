@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <IsPackable>false</IsPackable>
-    <RootNamespace>Bsync.Samples.Tasks.Console</RootNamespace>
+    <RootNamespace>Bit.Bsync.Samples.Tasks.Console</RootNamespace>
     <Description>Sample: a console client of the tasks server on a SQLite replica; works offline and uploads later.</Description>
   </PropertyGroup>
 

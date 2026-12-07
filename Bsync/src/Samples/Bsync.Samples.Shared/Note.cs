@@ -1,17 +1,16 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Bsync.Clocks;
 
-namespace Bsync.Samples.Shared;
+namespace Bit.Bsync.Samples.Shared;
 
 /// <summary>A synchronized note.</summary>
-public sealed class Note : ISyncEntity
+public sealed class Note : IBsyncEntity
 {
     /// <inheritdoc />
     public string Id { get; set; } = Guid.CreateVersion7().ToString("N");
 
     /// <inheritdoc />
-    public HlcTimestamp UpdatedAt { get; set; }
+    public BsyncHlcTimestamp UpdatedAt { get; set; }
 
     /// <inheritdoc />
     public bool Deleted { get; set; }

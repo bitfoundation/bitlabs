@@ -1,18 +1,15 @@
 using System.Collections;
 using System.Reflection;
-using Bsync.Clocks;
-using Bsync.Storage;
-using Bsync.Storage.Sqlite;
-using Bsync.Testing;
 using Microsoft.Data.Sqlite;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.SqliteEncrypted;
+namespace Bit.Bsync.Tests.SqliteEncrypted;
 
 /// <summary>
 /// Plan item A10: once a replica is released or deleted (for example at sign-out), no process-wide structure of Bsync or
 /// of Microsoft.Data.Sqlite still holds its SQLCipher key.
 /// </summary>
+[TestClass]
 public sealed class KeyRetentionTests : IDisposable
 {
     private readonly string _directory = Directory.CreateTempSubdirectory("bsync-keys-").FullName;
@@ -90,61 +87,61 @@ public sealed class KeyRetentionTests : IDisposable
     }
 
     private static List<string> ProcessWideStrings() =>
-        ReachableStrings(typeof(SqliteStorePool).Assembly.GetTypes().Concat(typeof(SqliteConnection).Assembly.GetTypes()));
+        ReachableStrings(typeof(BsyncSqliteStorePool).Assembly.GetTypes().Concat(typeof(SqliteConnection).Assembly.GetTypes()));
 
-    [Fact(DisplayName = "A10: deleting an encrypted replica leaves its key in no process-wide pool or cache")]
+    [TestMethod(DisplayName = "A10: deleting an encrypted replica leaves its key in no process-wide pool or cache")]
     public async Task DeleteForgetsKey()
     {
-        var key = SqliteEncryption.NewKey();
+        var key = BsyncSqliteEncryption.NewKey();
         var hex = Convert.ToHexString(key);
         var path = Path.Combine(_directory, "replica.db");
-        var store = await SqliteLocalStore<ConformanceDocument>.OpenAsync(
-            new SqliteLocalStoreOptions { DataSource = path, Collection = "conformance", EncryptionKey = key },
-            ConformanceJsonContext.Default.ConformanceDocument, []);
-        await store.UpdateAsync([new("d", _ => new SyncRecord<ConformanceDocument>(new ConformanceDocument { Id = "d", UpdatedAt = new HlcTimestamp(5, 0, "n") }, null, IsDirty: true) { LocalRevision = 1 })]);
-        Assert.Contains(ProcessWideStrings(), s => s.Contains(path, StringComparison.OrdinalIgnoreCase)); // the probe reaches the pool registry
-        Assert.DoesNotContain(ProcessWideStrings(), s => s.Contains(hex, StringComparison.OrdinalIgnoreCase)); // not even while open
+        var store = await BsyncSqliteLocalStore<BsyncConformanceDocument>.OpenAsync(
+            new BsyncSqliteLocalStoreOptions { DataSource = path, Collection = "conformance", EncryptionKey = key },
+            BsyncConformanceJsonContext.Default.BsyncConformanceDocument, []);
+        await store.UpdateAsync([new("d", _ => new BsyncRecord<BsyncConformanceDocument>(new BsyncConformanceDocument { Id = "d", UpdatedAt = new BsyncHlcTimestamp(5, 0, "n") }, null, IsDirty: true) { LocalRevision = 1 })]);
+        Assert.Contains(s => s.Contains(path, StringComparison.OrdinalIgnoreCase), ProcessWideStrings()); // the probe reaches the pool registry
+        Assert.DoesNotContain(s => s.Contains(hex, StringComparison.OrdinalIgnoreCase), ProcessWideStrings()); // not even while open
 
-        await SqliteStorePool.DeleteDatabaseAsync(path);
+        await BsyncSqliteStorePool.DeleteDatabaseAsync(path);
 
         var strings = ProcessWideStrings();
         var holders = strings.Select((s, i) => (s, i)).Where(x => x.s.Contains(hex, StringComparison.OrdinalIgnoreCase)).Select(x => Roots[x.i]).Distinct();
-        Assert.True(!holders.Any(), string.Join(", ", holders));
+        Assert.IsTrue(!holders.Any(), string.Join(", ", holders));
     }
 
-    [Fact(DisplayName = "A10: releasing an encrypted replica's pool leaves its key in no process-wide pool or cache")]
+    [TestMethod(DisplayName = "A10: releasing an encrypted replica's pool leaves its key in no process-wide pool or cache")]
     public async Task ReleaseForgetsKey()
     {
-        var key = SqliteEncryption.NewKey();
+        var key = BsyncSqliteEncryption.NewKey();
         var hex = Convert.ToHexString(key);
         var path = Path.Combine(_directory, "released.db");
-        var store = await SqliteLocalStore<ConformanceDocument>.OpenAsync(
-            new SqliteLocalStoreOptions { DataSource = path, Collection = "conformance", EncryptionKey = key },
-            ConformanceJsonContext.Default.ConformanceDocument, []);
-        Assert.Equal(0, await store.CountDirtyAsync());
+        var store = await BsyncSqliteLocalStore<BsyncConformanceDocument>.OpenAsync(
+            new BsyncSqliteLocalStoreOptions { DataSource = path, Collection = "conformance", EncryptionKey = key },
+            BsyncConformanceJsonContext.Default.BsyncConformanceDocument, []);
+        Assert.AreEqual(0, await store.CountDirtyAsync());
 
-        SqliteStorePool.Release(path);
+        BsyncSqliteStorePool.Release(path);
 
         var strings = ProcessWideStrings();
-        Assert.DoesNotContain(strings, s => s.Contains(hex, StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(s => s.Contains(hex, StringComparison.OrdinalIgnoreCase), strings);
     }
 
-    [Fact(DisplayName = "A10: a pooled connection keyed for one key is never reused for another key or for a plain open")]
+    [TestMethod(DisplayName = "A10: a pooled connection keyed for one key is never reused for another key or for a plain open")]
     public async Task PooledConnectionsAreNotSharedAcrossKeys()
     {
-        var key = SqliteEncryption.NewKey();
+        var key = BsyncSqliteEncryption.NewKey();
         var path = Path.Combine(_directory, "shared.db");
-        var right = await SqliteLocalStore<ConformanceDocument>.OpenAsync(
-            new SqliteLocalStoreOptions { DataSource = path, Collection = "conformance", EncryptionKey = key },
-            ConformanceJsonContext.Default.ConformanceDocument, []);
-        Assert.Equal(0, await right.CountDirtyAsync()); // leaves a keyed connection in the pool
+        var right = await BsyncSqliteLocalStore<BsyncConformanceDocument>.OpenAsync(
+            new BsyncSqliteLocalStoreOptions { DataSource = path, Collection = "conformance", EncryptionKey = key },
+            BsyncConformanceJsonContext.Default.BsyncConformanceDocument, []);
+        Assert.AreEqual(0, await right.CountDirtyAsync()); // leaves a keyed connection in the pool
 
-        await Assert.ThrowsAsync<SqliteStoreUnreadableException>(() => SqliteLocalStore<ConformanceDocument>.OpenAsync(
-            new SqliteLocalStoreOptions { DataSource = path, Collection = "conformance", EncryptionKey = SqliteEncryption.NewKey() },
-            ConformanceJsonContext.Default.ConformanceDocument, []));
-        await Assert.ThrowsAsync<SqliteStoreUnreadableException>(() => SqliteLocalStore<ConformanceDocument>.OpenAsync(
-            new SqliteLocalStoreOptions { DataSource = path, Collection = "conformance" },
-            ConformanceJsonContext.Default.ConformanceDocument, []));
-        Assert.Equal(0, await right.CountDirtyAsync()); // and the right key still works afterwards
+        await Assert.ThrowsExactlyAsync<BsyncSqliteStoreUnreadableException>(() => BsyncSqliteLocalStore<BsyncConformanceDocument>.OpenAsync(
+            new BsyncSqliteLocalStoreOptions { DataSource = path, Collection = "conformance", EncryptionKey = BsyncSqliteEncryption.NewKey() },
+            BsyncConformanceJsonContext.Default.BsyncConformanceDocument, []));
+        await Assert.ThrowsExactlyAsync<BsyncSqliteStoreUnreadableException>(() => BsyncSqliteLocalStore<BsyncConformanceDocument>.OpenAsync(
+            new BsyncSqliteLocalStoreOptions { DataSource = path, Collection = "conformance" },
+            BsyncConformanceJsonContext.Default.BsyncConformanceDocument, []));
+        Assert.AreEqual(0, await right.CountDirtyAsync()); // and the right key still works afterwards
     }
 }

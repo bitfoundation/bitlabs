@@ -1,29 +1,28 @@
 using System.Net;
 using System.Security.Cryptography;
-using Bsync.Blobs;
-using Bsync.Storage;
 using Microsoft.Extensions.Time.Testing;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests;
+namespace Bit.Bsync.Tests;
 
+[TestClass]
 public sealed class BlobRepairTests : IDisposable
 {
     private readonly string _root = Directory.CreateTempSubdirectory("bsync-recovery-").FullName;
-    private readonly InMemoryOrchestrationStore _store = new();
+    private readonly BsyncInMemoryOrchestrationStore _store = new();
     private static readonly byte[] Content = [1, 2, 3, 4];
     private static readonly string Hash = Convert.ToHexStringLower(SHA256.HashData(Content));
     private string ObjectPath => Path.Combine(_root, "objects", Hash[..2], Hash);
     public void Dispose() => Directory.Delete(_root, true);
-    private ManagedBlobCache Cache(long capacity = 1024, IOrchestrationStore? store = null) =>
-        new(new FileBlobCache(_root), store ?? _store, new FileBlobCacheLock(_root + "/locks"), capacity, capacity);
-    private static OfflinePackageManifest Manifest(string revision, string hash) => new(1, "manual", revision, null, [new("page", hash, 4, true, [])]);
-    private (BlobTransferManager Transfers, OfflinePackageManager Packages) Managers(ManagedBlobCache cache, HttpClient http, IOrchestrationStore? store = null)
+    private BsyncManagedBlobCache Cache(long capacity = 1024, IBsyncOrchestrationStore? store = null) =>
+        new(new BsyncFileBlobCache(_root), store ?? _store, new BsyncFileBlobCacheLock(_root + "/locks"), capacity, capacity);
+    private static BsyncOfflinePackageManifest Manifest(string revision, string hash) => new(1, "manual", revision, null, [new("page", hash, 4, true, [])]);
+    private (BsyncBlobTransferManager Transfers, BsyncOfflinePackageManager Packages) Managers(BsyncManagedBlobCache cache, HttpClient http, IBsyncOrchestrationStore? store = null)
     {
-        var transfers = new BlobTransferManager(store ?? _store, cache, new(http));
-        return (transfers, new(store ?? _store, cache, transfers, new FileBlobCacheLock(_root + "/locks"), (_, _) => Task.FromResult(true)));
+        var transfers = new BsyncBlobTransferManager(store ?? _store, cache, new(http));
+        return (transfers, new(store ?? _store, cache, transfers, new BsyncFileBlobCacheLock(_root + "/locks"), (_, _) => Task.FromResult(true)));
     }
-    private async Task Damage(ManagedBlobCache cache, OfflinePackageManager packages)
+    private async Task Damage(BsyncManagedBlobCache cache, BsyncOfflinePackageManager packages)
     {
         await cache.ImportAsync(new MemoryStream(Content));
         await packages.StageAsync(Manifest("one", Hash));
@@ -31,44 +30,44 @@ public sealed class BlobRepairTests : IDisposable
         await File.WriteAllBytesAsync(ObjectPath, [9, 9, 9, 9]);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task AuthorizationRecheckRetainsReplacementStagingAndOldGeneration()
     {
         var cache = Cache(); var allowed = false;
         var handler = new Handler(_ => new(HttpStatusCode.OK) { Content = new ByteArrayContent(Content) });
         using var http = new HttpClient(handler) { BaseAddress = new("https://repair.test/") };
-        var transfers = new BlobTransferManager(_store, cache, new(http), new() { AuthorizePromotionAsync = (_, _, _) => ValueTask.FromResult(allowed) });
-        var packages = new OfflinePackageManager(_store, cache, transfers, new FileBlobCacheLock(_root + "/locks"), (_, _) => Task.FromResult(true));
+        var transfers = new BsyncBlobTransferManager(_store, cache, new(http), new() { AuthorizePromotionAsync = (_, _, _) => ValueTask.FromResult(allowed) });
+        var packages = new BsyncOfflinePackageManager(_store, cache, transfers, new BsyncFileBlobCacheLock(_root + "/locks"), (_, _) => Task.FromResult(true));
         await Damage(cache, packages);
         await packages.PrepareAsync("manual", TimeSpan.FromSeconds(10));
-        Assert.Equal(new byte[] { 9, 9, 9, 9 }, await File.ReadAllBytesAsync(ObjectPath));
-        Assert.Equal(4, await cache.PartialLengthAsync(Hash));
-        Assert.Equal("authorization-required", (await transfers.GetRepairAsync(Hash))!.ErrorCode);
+        Assert.AreSequenceEqual(new byte[] { 9, 9, 9, 9 }, await File.ReadAllBytesAsync(ObjectPath));
+        Assert.AreEqual(4, await cache.PartialLengthAsync(Hash));
+        Assert.AreEqual("authorization-required", (await transfers.GetRepairAsync(Hash))!.ErrorCode);
         allowed = true;
-        await transfers.SetStateAsync(Hash, BlobTransferDirection.Download, BlobTransferState.Queued);
+        await transfers.SetStateAsync(Hash, BsyncBlobTransferDirection.Download, BsyncBlobTransferState.Queued);
         await packages.PrepareAsync("manual", TimeSpan.FromSeconds(10));
-        Assert.Equal(1, handler.Requests);
-        Assert.Equal(Content, await File.ReadAllBytesAsync(ObjectPath));
+        Assert.AreEqual(1, handler.Requests);
+        Assert.AreSequenceEqual(Content, await File.ReadAllBytesAsync(ObjectPath));
     }
 
-    [Fact]
+    [TestMethod]
     public async Task PhysicalInventoryCountsRetiredReaderBytesUntilExclusiveReclamation()
     {
-        var backing = new FileBlobCache(_root);
+        var backing = new BsyncFileBlobCache(_root);
         await backing.ImportAsync(new MemoryStream(Content));
         var reader = (await backing.OpenReadAsync(Hash))!;
         await backing.ImportAsync(new MemoryStream(Content));
-        Assert.Equal(8, await backing.GetStoredBytesAsync());
-        Assert.Equal(0, await backing.CollectRetiredAsync());
+        Assert.AreEqual(8, await backing.GetStoredBytesAsync());
+        Assert.AreEqual(0, await backing.CollectRetiredAsync());
         await reader.DisposeAsync();
-        Assert.Equal(4, await backing.CollectRetiredAsync());
-        Assert.Equal(4, await backing.GetStoredBytesAsync());
+        Assert.AreEqual(4, await backing.CollectRetiredAsync());
+        Assert.AreEqual(4, await backing.GetStoredBytesAsync());
     }
 
-    [Fact]
+    [TestMethod]
     public async Task RetiredCollectionAdvancesPastUnknownAndLiveFilesAcrossRestarts()
     {
-        var cache = new FileBlobCache(_root);
+        var cache = new BsyncFileBlobCache(_root);
         var retired = Path.Combine(_root, "retired");
         var first = new string('0', 64) + "-" + new string('0', 32) + ".old";
         var last = new string('1', 64) + "-" + new string('1', 32) + ".old";
@@ -78,22 +77,22 @@ public sealed class BlobRepairTests : IDisposable
         await using (var reader = new FileStream(Path.Combine(retired, first), FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
         {
             var page = await cache.CollectRetiredPageAsync(limit: 2);
-            Assert.Equal(2, page.ExaminedFiles); Assert.Equal(0, page.RemovedBytes); Assert.Equal(first, page.Continuation);
-            var next = await new FileBlobCache(_root).CollectRetiredPageAsync(page.Continuation, 2);
-            Assert.Equal(1, next.ExaminedFiles); Assert.Equal(3, next.RemovedBytes); Assert.Null(next.Continuation);
+            Assert.AreEqual(2, page.ExaminedFiles); Assert.AreEqual(0, page.RemovedBytes); Assert.AreEqual(first, page.Continuation);
+            var next = await new BsyncFileBlobCache(_root).CollectRetiredPageAsync(page.Continuation, 2);
+            Assert.AreEqual(1, next.ExaminedFiles); Assert.AreEqual(3, next.RemovedBytes); Assert.IsNull(next.Continuation);
             await File.WriteAllBytesAsync(Path.Combine(retired, last), [4, 5, 6]);
-            Assert.Equal(0, await cache.CollectRetiredAsync(2));
-            Assert.Equal(3, await cache.CollectRetiredAsync(2));
-            Assert.Equal(3, await cache.GetStoredBytesAsync());
+            Assert.AreEqual(0, await cache.CollectRetiredAsync(2));
+            Assert.AreEqual(3, await cache.CollectRetiredAsync(2));
+            Assert.AreEqual(3, await cache.GetStoredBytesAsync());
         }
-        Assert.Equal(2, await cache.CollectRetiredAsync(2));
-        Assert.Equal(1, await cache.GetStoredBytesAsync());
+        Assert.AreEqual(2, await cache.CollectRetiredAsync(2));
+        Assert.AreEqual(1, await cache.GetStoredBytesAsync());
         using var canceled = new CancellationTokenSource(); canceled.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cache.CollectRetiredPageAsync(cancellationToken: canceled.Token));
-        await Assert.ThrowsAsync<ArgumentException>(() => cache.CollectRetiredPageAsync("../outside"));
+        await Assert.ThrowsAsync<OperationCanceledException>(() => cache.CollectRetiredPageAsync(cancellationToken: canceled.Token));
+        await Assert.ThrowsExactlyAsync<ArgumentException>(() => cache.CollectRetiredPageAsync("../outside"));
     }
 
-    [Fact]
+    [TestMethod]
     public async Task ActiveRevisionRepairsEvenWhenCandidateIsUnavailable()
     {
         var cache = Cache();
@@ -103,15 +102,15 @@ public sealed class BlobRepairTests : IDisposable
         await Damage(cache, packages);
         await packages.StageAsync(Manifest("two", new string('a', 64)));
         var status = await packages.PrepareAsync("manual", TimeSpan.FromSeconds(10));
-        Assert.Equal("one", status.ActiveRevision);
-        Assert.Equal(OfflinePackageReadiness.ReadyKnownOutdated, status.Readiness);
-        Assert.Equal(BlobRepairState.Completed, (await transfers.GetRepairAsync(Hash))!.State);
-        Assert.False((await packages.GetPreparationAsync("manual"))!.RequiredContentComplete);
+        Assert.AreEqual("one", status.ActiveRevision);
+        Assert.AreEqual(BsyncOfflinePackageReadiness.ReadyKnownOutdated, status.Readiness);
+        Assert.AreEqual(BsyncBlobRepairState.Completed, (await transfers.GetRepairAsync(Hash))!.State);
+        Assert.IsFalse((await packages.GetPreparationAsync("manual"))!.RequiredContentComplete);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task CapacityAndBadSourcePreserveOldBytesAndDoNotRetryForever(bool capacity)
     {
         var cache = Cache(capacity ? 7 : 1024);
@@ -119,16 +118,16 @@ public sealed class BlobRepairTests : IDisposable
         using var http = new HttpClient(handler) { BaseAddress = new("https://repair.test/") };
         var (transfers, packages) = Managers(cache, http);
         await Damage(cache, packages);
-        Assert.Equal(OfflinePackageReadiness.Incomplete, (await packages.PrepareAsync("manual", TimeSpan.FromSeconds(10))).Readiness);
-        Assert.Equal(new byte[] { 9, 9, 9, 9 }, await File.ReadAllBytesAsync(ObjectPath));
-        var job = (await transfers.GetAsync(Hash, BlobTransferDirection.Download))!;
-        Assert.Equal(capacity ? "capacity-required" : "hash-or-length-mismatch", job.ErrorCode);
-        Assert.Equal(capacity ? BlobRepairState.Deferred : BlobRepairState.RecoveryRequired, (await transfers.GetRepairAsync(Hash))!.State);
+        Assert.AreEqual(BsyncOfflinePackageReadiness.Incomplete, (await packages.PrepareAsync("manual", TimeSpan.FromSeconds(10))).Readiness);
+        Assert.AreSequenceEqual(new byte[] { 9, 9, 9, 9 }, await File.ReadAllBytesAsync(ObjectPath));
+        var job = (await transfers.GetAsync(Hash, BsyncBlobTransferDirection.Download))!;
+        Assert.AreEqual(capacity ? "capacity-required" : "hash-or-length-mismatch", job.ErrorCode);
+        Assert.AreEqual(capacity ? BsyncBlobRepairState.Deferred : BsyncBlobRepairState.RecoveryRequired, (await transfers.GetRepairAsync(Hash))!.State);
         await packages.PrepareAsync("manual", TimeSpan.FromSeconds(10));
-        Assert.Equal(1, handler.Requests);
+        Assert.AreEqual(1, handler.Requests);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task OldReaderSurvivesReplacementAndConcurrentImportWaitsForRepair()
     {
         var cache = Cache();
@@ -145,24 +144,24 @@ public sealed class BlobRepairTests : IDisposable
         var repair = packages.PrepareAsync("manual", TimeSpan.FromSeconds(10));
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var import = cache.ImportAsync(new MemoryStream(Content));
-        Assert.False(import.IsCompleted);
+        Assert.IsFalse(import.IsCompleted);
         release.SetResult();
         await Task.WhenAll(repair, import).WaitAsync(TimeSpan.FromSeconds(10));
         byte[] old = new byte[4]; await reader!.ReadExactlyAsync(old);
-        Assert.Equal(new byte[] { 9, 9, 9, 9 }, old);
-        Assert.Equal(Content, await File.ReadAllBytesAsync(ObjectPath));
+        Assert.AreSequenceEqual(new byte[] { 9, 9, 9, 9 }, old);
+        Assert.AreSequenceEqual(Content, await File.ReadAllBytesAsync(ObjectPath));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task PreparationDeadlineCoversAuthorizationAndRetainsActiveRevision(bool cooperative)
     {
         var time = new FakeTimeProvider(); var expire = false;
         var cache = Cache();
         using var http = new HttpClient(new Handler(_ => throw new Exception("Unexpected network"))) { BaseAddress = new("https://repair.test/") };
-        var transfers = new BlobTransferManager(_store, cache, new(http));
-        var packages = new OfflinePackageManager(_store, cache, transfers, new FileBlobCacheLock(_root + "/locks"), (_, ct) =>
+        var transfers = new BsyncBlobTransferManager(_store, cache, new(http));
+        var packages = new BsyncOfflinePackageManager(_store, cache, transfers, new BsyncFileBlobCacheLock(_root + "/locks"), (_, ct) =>
         {
             if (expire) time.Advance(TimeSpan.FromSeconds(2));
             if (cooperative) ct.ThrowIfCancellationRequested();
@@ -170,37 +169,37 @@ public sealed class BlobRepairTests : IDisposable
         }, time);
         await cache.ImportAsync(new MemoryStream(Content));
         await packages.StageAsync(Manifest("one", Hash));
-        Assert.True(await packages.TryActivateAsync("manual", "one"));
+        Assert.IsTrue(await packages.TryActivateAsync("manual", "one"));
         await packages.StageAsync(Manifest("two", new string('a', 64)));
         expire = true;
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => packages.PrepareAsync("manual", TimeSpan.FromSeconds(1)));
+        await Assert.ThrowsAsync<OperationCanceledException>(() => packages.PrepareAsync("manual", TimeSpan.FromSeconds(1)));
         expire = false;
-        Assert.Equal("one", (await packages.GetStatusAsync("manual")).ActiveRevision);
+        Assert.AreEqual("one", (await packages.GetStatusAsync("manual")).ActiveRevision);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task CancellationKeepsReplacementStagingAndRestartFinishesWithoutRedownload()
     {
         var cache = Cache();
         var handler = new Handler(_ => new(HttpStatusCode.OK) { Content = new ByteArrayContent(Content) });
         using var http = new HttpClient(handler) { BaseAddress = new("https://repair.test/") };
         using var stop = new CancellationTokenSource();
-        var transport = new HttpBlobTransfer(http);
-        var transfers = new BlobTransferManager(_store, cache, transport);
-        var packages = new OfflinePackageManager(_store, cache, transfers, new FileBlobCacheLock(_root + "/locks"), (_, _) => Task.FromResult(true));
+        var transport = new BsyncHttpBlobTransfer(http);
+        var transfers = new BsyncBlobTransferManager(_store, cache, transport);
+        var packages = new BsyncOfflinePackageManager(_store, cache, transfers, new BsyncFileBlobCacheLock(_root + "/locks"), (_, _) => Task.FromResult(true));
         await Damage(cache, packages);
         transport.Progress += progress => { if (!progress.Verified && progress.AvailableBytes == 4) stop.Cancel(); };
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => packages.PrepareAsync("manual", TimeSpan.FromSeconds(10), stop.Token));
-        Assert.Equal(new byte[] { 9, 9, 9, 9 }, await File.ReadAllBytesAsync(ObjectPath));
-        Assert.Equal(4, await cache.PartialLengthAsync(Hash));
-        Assert.Null(await packages.GetLastVerificationAsync("manual"));
+        await Assert.ThrowsAsync<OperationCanceledException>(() => packages.PrepareAsync("manual", TimeSpan.FromSeconds(10), stop.Token));
+        Assert.AreSequenceEqual(new byte[] { 9, 9, 9, 9 }, await File.ReadAllBytesAsync(ObjectPath));
+        Assert.AreEqual(4, await cache.PartialLengthAsync(Hash));
+        Assert.IsNull(await packages.GetLastVerificationAsync("manual"));
         var restarted = Managers(cache, http);
-        Assert.Equal(OfflinePackageReadiness.ReadyFreshnessUnknown, (await restarted.Packages.PrepareAsync("manual", TimeSpan.FromSeconds(10))).Readiness);
-        Assert.Equal(1, handler.Requests);
-        Assert.Equal(BlobRepairState.Completed, (await restarted.Transfers.GetRepairAsync(Hash))!.State);
+        Assert.AreEqual(BsyncOfflinePackageReadiness.ReadyFreshnessUnknown, (await restarted.Packages.PrepareAsync("manual", TimeSpan.FromSeconds(10))).Readiness);
+        Assert.AreEqual(1, handler.Requests);
+        Assert.AreEqual(BsyncBlobRepairState.Completed, (await restarted.Transfers.GetRepairAsync(Hash))!.State);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task TerminalCleanupRecoversAfterDeleteBeforeUnpinAndPreservesOtherOwners()
     {
         var store = new FaultStore(_store);
@@ -209,18 +208,18 @@ public sealed class BlobRepairTests : IDisposable
         var (transfers, _) = Managers(cache, http, store);
         await cache.ImportPinnedAsync(new MemoryStream(Content), "pending/draft");
         // Kept offline, so the finished job still owns a pin for the cleanup journal to release (B4).
-        await transfers.EnqueueAsync(Hash, 4, BlobTransferDirection.Download, keepOffline: true);
+        await transfers.EnqueueAsync(Hash, 4, BsyncBlobTransferDirection.Download, keepOffline: true);
         await transfers.DrainAsync(TimeSpan.FromSeconds(10));
         store.FailAfterCleanupCommit = true;
-        await Assert.ThrowsAsync<IOException>(() => transfers.ReleaseTerminalAsync(Hash, BlobTransferDirection.Download));
-        Assert.Null(await transfers.GetAsync(Hash, BlobTransferDirection.Download));
-        Assert.Equal(2, (await cache.GetEntryAsync(Hash)).Owners.Length);
+        await Assert.ThrowsExactlyAsync<IOException>(() => transfers.ReleaseTerminalAsync(Hash, BsyncBlobTransferDirection.Download));
+        Assert.IsNull(await transfers.GetAsync(Hash, BsyncBlobTransferDirection.Download));
+        Assert.AreEqual(2, (await cache.GetEntryAsync(Hash)).Owners.Length);
         var restarted = Managers(cache, http, store).Transfers;
-        Assert.Equal(1, await restarted.ReconcileReleasedAsync(1));
-        Assert.Equal(["pending/draft"], (await cache.GetEntryAsync(Hash)).Owners);
-        Assert.Equal(0, await restarted.ReconcileReleasedAsync());
-        await restarted.EnqueueAsync(Hash, 4, BlobTransferDirection.Download);
-        Assert.Equal(2, (await cache.GetEntryAsync(Hash)).Owners.Length);
+        Assert.AreEqual(1, await restarted.ReconcileReleasedAsync(1));
+        Assert.AreSequenceEqual(["pending/draft"], (await cache.GetEntryAsync(Hash)).Owners);
+        Assert.AreEqual(0, await restarted.ReconcileReleasedAsync());
+        await restarted.EnqueueAsync(Hash, 4, BsyncBlobTransferDirection.Download);
+        Assert.AreEqual(2, (await cache.GetEntryAsync(Hash)).Owners.Length);
     }
 
     private sealed class Handler(Func<HttpRequestMessage, HttpResponseMessage> action) : HttpMessageHandler
@@ -231,12 +230,12 @@ public sealed class BlobRepairTests : IDisposable
     }
     private sealed class AsyncHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> action) : HttpMessageHandler
     { protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => action(request, cancellationToken); }
-    private sealed class FaultStore(IOrchestrationStore inner) : IOrchestrationStore
+    private sealed class FaultStore(IBsyncOrchestrationStore inner) : IBsyncOrchestrationStore
     {
         public bool FailAfterCleanupCommit;
-        public Task<OrchestrationRecord?> ReadAsync(string key, CancellationToken cancellationToken = default) => inner.ReadAsync(key, cancellationToken);
-        public Task<IReadOnlyList<OrchestrationRecord>> ReadPageAsync(string prefix, string? afterKey, int limit, CancellationToken cancellationToken = default) => inner.ReadPageAsync(prefix, afterKey, limit, cancellationToken);
-        public async Task<bool> TryWriteAsync(IReadOnlyList<OrchestrationMutation> mutations, OrchestrationFence? fence = null, CancellationToken cancellationToken = default)
+        public Task<BsyncOrchestrationRecord?> ReadAsync(string key, CancellationToken cancellationToken = default) => inner.ReadAsync(key, cancellationToken);
+        public Task<IReadOnlyList<BsyncOrchestrationRecord>> ReadPageAsync(string prefix, string? afterKey, int limit, CancellationToken cancellationToken = default) => inner.ReadPageAsync(prefix, afterKey, limit, cancellationToken);
+        public async Task<bool> TryWriteAsync(IReadOnlyList<BsyncOrchestrationMutation> mutations, BsyncOrchestrationFence? fence = null, CancellationToken cancellationToken = default)
         {
             var result = await inner.TryWriteAsync(mutations, fence, cancellationToken);
             if (result && FailAfterCleanupCommit && mutations.Any(m => m.Key.StartsWith("transfer-cleanup/", StringComparison.Ordinal) && m.Payload is not null))

@@ -1,22 +1,20 @@
-using Bsync.Server;
-using Bsync.Server.AspNetCore.Blobs;
 using Microsoft.EntityFrameworkCore;
 
-namespace Bsync.Samples.Tasks.Server;
+namespace Bit.Bsync.Samples.Tasks.Server;
 
 /// <summary>
 /// The sample's blob rules (task F1), in its own tables: a tenant holds content it uploaded (<c>dbo.TenantBlobs</c>),
 /// and a caller may read content that a live task of its tenant or its tenant's current bundle references.
 /// </summary>
-public sealed class TasksBlobAccess(string connectionString) : IBlobAccess
+public sealed class TasksBlobAccess(string connectionString) : IBsyncBlobAccess
 {
-    public async Task<bool> HoldsAsync(SyncCallContext caller, string sha256, CancellationToken cancellationToken = default)
+    public async Task<bool> HoldsAsync(BsyncCallContext caller, string sha256, CancellationToken cancellationToken = default)
     {
         await using var db = TasksDb.Open(connectionString);
         return await db.TenantBlobs.AnyAsync(b => b.Tenant == caller.Scope && b.Sha256 == sha256, cancellationToken);
     }
 
-    public async Task RecordAsync(SyncCallContext caller, string sha256, long size, CancellationToken cancellationToken = default)
+    public async Task RecordAsync(BsyncCallContext caller, string sha256, long size, CancellationToken cancellationToken = default)
     {
         await using var db = TasksDb.Open(connectionString);
         db.TenantBlobs.Add(new TenantBlob { Tenant = caller.Scope, Sha256 = sha256, Size = size, UploadedAt = DateTimeOffset.UtcNow });
@@ -30,7 +28,7 @@ public sealed class TasksBlobAccess(string connectionString) : IBlobAccess
         }
     }
 
-    public async Task<bool> CanReadAsync(SyncCallContext caller, string sha256, CancellationToken cancellationToken = default)
+    public async Task<bool> CanReadAsync(BsyncCallContext caller, string sha256, CancellationToken cancellationToken = default)
     {
         await using var db = TasksDb.Open(connectionString);
         var tenant = caller.Scope;
@@ -45,11 +43,11 @@ public sealed class TasksBlobAccess(string connectionString) : IBlobAccess
 /// Removes attachment content nothing references any more (task F1): objects no task or bundle names, older than a grace
 /// period, with the tenants' upload records of that content and abandoned partial uploads. Run it on a schedule.
 /// </summary>
-public sealed class BlobJanitor(string connectionString, IBlobStore store, TimeProvider time)
+public sealed class BlobJanitor(string connectionString, IBsyncBlobStore store, TimeProvider time)
 {
     public async Task<(int Objects, int Partials, int Records)> CollectAsync(TimeSpan minimumAge, CancellationToken cancellationToken = default)
     {
-        var (objects, partials) = await SyncBlobCollector.CollectAsync(store, ReferencedAsync, minimumAge, time, cancellationToken);
+        var (objects, partials) = await BsyncBlobCollector.CollectAsync(store, ReferencedAsync, minimumAge, time, cancellationToken);
         var cutoff = time.GetUtcNow() - minimumAge;
         var referenced = await ReferencedAsync(cancellationToken);
         await using var db = TasksDb.Open(connectionString);

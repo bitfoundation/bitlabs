@@ -1,36 +1,30 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Bsync.Client;
-using Bsync.Conflicts;
-using Bsync.Generators;
-using Bsync.Protocol;
-using Bsync.Server;
-using Bsync.Server.AspNetCore;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests;
+namespace Bit.Bsync.Tests;
 
 /// <summary>A document whose plumbing the Bsync generator writes (D4).</summary>
-[SyncDocument("tickets")]
-public partial class Ticket : SyncEntity
+[BsyncDocument("tickets")]
+public partial class Ticket : BsyncEntity
 {
-    [SyncIndexed]
+    [BsyncIndexed]
     public string Title { get; set; } = string.Empty;
 
-    [SyncIndexed("by-priority", Version = 2)]
+    [BsyncIndexed("by-priority", Version = 2)]
     public int Priority { get; set; }
 
-    [SyncMergeAsSet]
+    [BsyncMergeAsSet]
     public List<string> Labels { get; set; } = [];
 
-    [SyncMergeAsCounter]
+    [BsyncMergeAsCounter]
     [JsonPropertyName("votes")]
     public int Upvotes { get; set; }
 
@@ -44,16 +38,17 @@ public partial class Ticket : SyncEntity
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(Ticket))]
-[JsonSerializable(typeof(PullRequest))]
-[JsonSerializable(typeof(PullResult<Ticket>))]
-[JsonSerializable(typeof(PushRequest<Ticket>))]
-[JsonSerializable(typeof(PushResult<Ticket>))]
+[JsonSerializable(typeof(BsyncPullRequest))]
+[JsonSerializable(typeof(BsyncPullResult<Ticket>))]
+[JsonSerializable(typeof(BsyncPushRequest<Ticket>))]
+[JsonSerializable(typeof(BsyncPushResult<Ticket>))]
 public sealed partial class TicketJson : JsonSerializerContext;
 
 /// <summary>D4: the source generator.</summary>
+[TestClass]
 public sealed class GeneratorTests
 {
-    [Fact(DisplayName = "D4: the generated cloner copies deeply, without reflection or JSON")]
+    [TestMethod(DisplayName = "D4: the generated cloner copies deeply, without reflection or JSON")]
     public void CloneIsDeep()
     {
         var ticket = new Ticket { Id = "t1", Title = "a", Priority = 3, Labels = ["x"], Upvotes = 2, Estimates = new() { ["dev"] = 1 }, Watchers = ["w"], Unknown = new() { ["later"] = JsonDocument.Parse("1").RootElement } };
@@ -63,63 +58,65 @@ public sealed class GeneratorTests
         copy.Estimates!["dev"] = 5;
         copy.Watchers[0] = "z";
 
-        Assert.Equal(("t1", "a", 3, 2), (copy.Id, copy.Title, copy.Priority, copy.Upvotes));
-        Assert.Equal(["x"], ticket.Labels);
-        Assert.Equal(1, ticket.Estimates!["dev"]);
-        Assert.Equal("w", ticket.Watchers[0]);
-        Assert.True(copy.Unknown!.ContainsKey("later"));
-        Assert.NotSame(ticket.Unknown, copy.Unknown);
+        Assert.AreEqual(("t1", "a", 3, 2), (copy.Id, copy.Title, copy.Priority, copy.Upvotes));
+        Assert.AreSequenceEqual(["x"], ticket.Labels);
+        Assert.AreEqual(1, ticket.Estimates!["dev"]);
+        Assert.AreEqual("w", ticket.Watchers[0]);
+        Assert.IsTrue(copy.Unknown!.ContainsKey("later"));
+        Assert.AreNotSame(ticket.Unknown, copy.Unknown);
     }
 
-    [Fact(DisplayName = "D4: indexes and merge options come from the attributes, with the context's JSON names")]
+    [TestMethod(DisplayName = "D4: indexes and merge options come from the attributes, with the context's JSON names")]
     public void IndexesAndMergeOptions()
     {
-        Assert.Equal(["title", "by-priority"], Ticket.SyncIndexes.All.Select(i => i.Name));
-        Assert.Equal(2, Ticket.SyncIndexes.Priority.Version);
-        Assert.Equal(["/labels"], Ticket.SyncMergeOptions.Sets);
-        Assert.Equal(["/votes"], Ticket.SyncMergeOptions.Counters);
-        Assert.Equal("tickets", Ticket.SyncCollection);
+        Assert.AreSequenceEqual(["title", "by-priority"], Ticket.SyncIndexes.All.Select(i => i.Name));
+        Assert.AreEqual(2, Ticket.SyncIndexes.Priority.Version);
+        Assert.AreSequenceEqual(["/labels"], Ticket.SyncMergeOptions.Sets);
+        Assert.AreSequenceEqual(["/votes"], Ticket.SyncMergeOptions.Counters);
+#pragma warning disable MSTEST0032 // The generator emits a constant; this checks the value it emits.
+        Assert.AreEqual("tickets", Ticket.SyncCollection);
+#pragma warning restore MSTEST0032
 
-        var merged = ThreeWayMerge.Merge(
+        var merged = BsyncThreeWayMerge.Merge(
             new Ticket { Id = "t", Labels = ["a"], Upvotes = 1 },
             new Ticket { Id = "t", Labels = ["a", "b"], Upvotes = 2 },
             new Ticket { Id = "t", Labels = ["a", "c"], Upvotes = 3 },
             TicketJson.Default.Ticket,
             Ticket.SyncMergeOptions);
-        Assert.Empty(merged.Conflicts);
-        Assert.Equal(["a", "b", "c"], merged.Merged.Labels.Order());
-        Assert.Equal(4, merged.Merged.Upvotes);
+        Assert.IsEmpty(merged.Conflicts);
+        Assert.AreSequenceEqual(["a", "b", "c"], merged.Merged.Labels.Order());
+        Assert.AreEqual(4, merged.Merged.Upvotes);
     }
 
-    [Fact(DisplayName = "D4: the typed registrations wire client and server with the context, indexes and cloner")]
+    [TestMethod(DisplayName = "D4: the typed registrations wire client and server with the context, indexes and cloner")]
     public async Task TypedRegistrations()
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
-        builder.Services.AddBsyncServer(bsync => bsync.UseInMemory().AddTicket());
+        builder.Services.AddBitBsyncServerServices(bsync => bsync.UseInMemory().AddTicket());
         await using var app = builder.Build();
-        app.MapBsync(_ => "tenant", allowAnonymous: true);
+        app.MapBitBsync(_ => "tenant", allowAnonymous: true);
         await app.StartAsync();
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddBsync(bsync => bsync
+        services.AddBitBsyncServices(bsync => bsync
             .UseHttp(app.GetTestServer().BaseAddress, _ => app.GetTestServer().CreateClient())
             .UseInMemory()
             .AddTicket(configure: options => options with { Interval = TimeSpan.FromHours(1) }));
         await using var provider = services.BuildServiceProvider();
 
 
-        await provider.GetRequiredService<ISyncCollection<Ticket>>().SaveAsync(new Ticket { Id = "t1", Title = "hello" });
-        var reader = (ISyncDocumentReader<Ticket>)app.Services.GetRequiredService<ISyncAuthority<Ticket>>();
-        StoredDocument<Ticket>? stored = null;
+        await provider.GetRequiredService<IBsyncCollection<Ticket>>().SaveAsync(new Ticket { Id = "t1", Title = "hello" });
+        var reader = (IBsyncDocumentReader<Ticket>)app.Services.GetRequiredService<IBsyncAuthority<Ticket>>();
+        BsyncStoredDocument<Ticket>? stored = null;
         for (var attempt = 0; attempt < 250 && stored is null; attempt++)
         {
             await Task.Delay(20);
-            stored = await reader.GetAsync(new SyncCallContext(new(), "tenant"), "t1");
+            stored = await reader.GetAsync(new BsyncCallContext(new(), "tenant"), "t1");
         }
 
-        Assert.Equal("hello", stored!.Document.Title);
+        Assert.AreEqual("hello", stored!.Document.Title);
     }
 
     private static (ImmutableArray<Diagnostic> Diagnostics, string[] Sources) Run(string source)
@@ -127,48 +124,48 @@ public sealed class GeneratorTests
         var references = AppDomain.CurrentDomain.GetAssemblies()
             .Where(a => !a.IsDynamic && a.Location.Length > 0)
             .Select(a => MetadataReference.CreateFromFile(a.Location))
-            .Append(MetadataReference.CreateFromFile(typeof(SyncDocumentAttribute).Assembly.Location));
+            .Append(MetadataReference.CreateFromFile(typeof(BsyncDocumentAttribute).Assembly.Location));
         var compilation = CSharpCompilation.Create("Generated", [CSharpSyntaxTree.ParseText(source)], references, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-        var driver = CSharpGeneratorDriver.Create(new SyncDocumentGenerator()).RunGenerators(compilation);
+        var driver = CSharpGeneratorDriver.Create(new BsyncDocumentGenerator()).RunGenerators(compilation);
         var result = driver.GetRunResult();
         return (result.Diagnostics, result.GeneratedTrees.Select(t => t.ToString()).ToArray());
     }
 
-    [Theory(DisplayName = "D4: the generator explains what it cannot do")]
-    [InlineData("[Bsync.SyncDocument] public class Plain : Bsync.SyncEntity { }", "BSYNC002")]
-    [InlineData("[Bsync.SyncDocument] public partial class Bare { public string Text { get; set; } = \"\"; }", "BSYNC005")]
-    [InlineData("[Bsync.SyncDocument] public partial class Lonely : Bsync.SyncEntity { }", "BSYNC001")]
-    [InlineData("[Bsync.SyncDocument] public partial class Odd : Bsync.SyncEntity { public System.Collections.Generic.List<Odd> Children { get; set; } = []; }", "BSYNC003")]
+    [TestMethod(DisplayName = "D4: the generator explains what it cannot do")]
+    [DataRow("[Bit.Bsync.BsyncDocument] public class Plain : Bit.Bsync.BsyncEntity { }", "BSYNC002")]
+    [DataRow("[Bit.Bsync.BsyncDocument] public partial class Bare { public string Text { get; set; } = \"\"; }", "BSYNC005")]
+    [DataRow("[Bit.Bsync.BsyncDocument] public partial class Lonely : Bit.Bsync.BsyncEntity { }", "BSYNC001")]
+    [DataRow("[Bit.Bsync.BsyncDocument] public partial class Odd : Bit.Bsync.BsyncEntity { public System.Collections.Generic.List<Odd> Children { get; set; } = []; }", "BSYNC003")]
     public void Diagnostics(string source, string id)
     {
         var (diagnostics, _) = Run(source);
 
-        Assert.Contains(diagnostics, d => d.Id == id);
+        Assert.Contains(d => d.Id == id, diagnostics);
     }
 
-    [Fact(DisplayName = "D4: declared ISyncEntity members get the interface, and the generated code compiles")]
+    [TestMethod(DisplayName = "D4: declared IBsyncEntity members get the interface, and the generated code compiles")]
     public void DeclaredMembersCompile()
     {
         const string source = """
             using System.Text.Json.Serialization;
             namespace App;
-            [Bsync.SyncDocument]
+            [Bit.Bsync.BsyncDocument]
             public partial class Card
             {
                 public string Id { get; set; } = "";
-                public Bsync.Clocks.HlcTimestamp UpdatedAt { get; set; }
+                public Bit.Bsync.BsyncHlcTimestamp UpdatedAt { get; set; }
                 public bool Deleted { get; set; }
-                [Bsync.SyncIndexed] public string? Tag { get; set; }
+                [Bit.Bsync.BsyncIndexed] public string? Tag { get; set; }
             }
             [JsonSerializable(typeof(Card))]
             public partial class CardJson : JsonSerializerContext;
             """;
         var (diagnostics, sources) = Run(source);
 
-        Assert.DoesNotContain(diagnostics, d => d.Severity >= DiagnosticSeverity.Warning);
-        var generated = Assert.Single(sources);
-        Assert.Contains("partial class Card : global::Bsync.ISyncEntity", generated, StringComparison.Ordinal);
+        Assert.DoesNotContain(d => d.Severity >= DiagnosticSeverity.Warning, diagnostics, string.Join("; ", diagnostics));
+        var generated = Assert.ContainsSingle(sources);
+        Assert.Contains("partial class Card : global::Bit.Bsync.IBsyncEntity", generated, StringComparison.Ordinal);
         Assert.Contains("const string SyncCollection = \"card\"", generated, StringComparison.Ordinal);
-        Assert.Contains("AddCard(this global::Bsync.Client.BsyncClientBuilder", generated, StringComparison.Ordinal);
+        Assert.Contains("AddCard(this global::Bit.Bsync.BsyncClientBuilder", generated, StringComparison.Ordinal);
     }
 }

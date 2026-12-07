@@ -1,27 +1,25 @@
-using Bsync.Client;
-using Bsync.Clocks;
-using Bsync.Storage;
-using Bsync.Tests.TestSupport;
-using Xunit;
+using Bit.Bsync.Tests.TestSupport;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests;
+namespace Bit.Bsync.Tests;
 
 /// <summary>ADR-018 through the collection API: index ranges, residual filters, skip, count, and in-memory evaluation.</summary>
+[TestClass]
 public sealed class IndexedQueryTests
 {
-    private static readonly SyncIndex<Note, string> ByTitle = SyncIndex<Note>.Create("title", n => n.Title);
+    private static readonly BsyncIndex<Note, string> ByTitle = BsyncIndex<Note>.Create("title", n => n.Title);
 
-    private static async Task<(SyncSession<Note> Session, LocalSyncCollection<Note> Notes)> CollectionAsync()
+    private static async Task<(BsyncSession<Note> Session, BsyncLocalSyncCollection<Note> Notes)> CollectionAsync()
     {
-        var server = InMemorySyncServerRef.Create(SystemPhysicalClock.Instance);
-        var session = new SyncSession<Note>(new SyncSessionOptions<Note>
+        var server = InMemorySyncServerRef.Create(BsyncSystemPhysicalClock.Instance);
+        var session = new BsyncSession<Note>(new BsyncSessionOptions<Note>
         {
             Cloner = NoteJson.Clone,
-            OpenReplica = (_, _) => Task.FromResult(new LocalReplica<Note>(new InMemoryLocalStore<Note>(NoteJson.Clone, [ByTitle]), "n")),
+            OpenReplica = (_, _) => Task.FromResult(new BsyncLocalReplica<Note>(new BsyncInMemoryLocalStore<Note>(NoteJson.Clone, [ByTitle]), "n")),
             CreateTransport = _ => new ServerRefTransport(server),
             Interval = TimeSpan.FromMinutes(10),
         });
-        var notes = new LocalSyncCollection<Note>(session, _ => Task.FromResult("alice"));
+        var notes = new BsyncLocalSyncCollection<Note>(session, _ => Task.FromResult("alice"));
         for (var i = 0; i < 450; i++)
         {
             await notes.SaveAsync(new Note { Id = $"n{i:D3}", Title = $"t{i % 30:D2}", Body = i % 2 == 0 ? "even" : "odd" });
@@ -31,13 +29,13 @@ public sealed class IndexedQueryTests
         return (session, notes);
     }
 
-    [Fact(DisplayName = "ADR-018: an index range with a residual filter, skip and limit pages through the store; counts match")]
+    [TestMethod(DisplayName = "ADR-018: an index range with a residual filter, skip and limit pages through the store; counts match")]
     public async Task RangeFilterSkipCount()
     {
         var (session, notes) = await CollectionAsync();
         await using var _ = session;
 
-        var query = new SyncQuery<Note> { Index = ByTitle.Between("t05", "t09").Descending(), Where = n => n.Body == "even", Skip = 10, Limit = 20 };
+        var query = new BsyncQuery<Note> { Index = ByTitle.Between("t05", "t09").Descending(), Where = n => n.Body == "even", Skip = 10, Limit = 20 };
         var page = await notes.QueryAsync(query);
         var expected = Enumerable.Range(0, 450)
             .Where(i => i != 1 && i % 30 is >= 5 and <= 9 && i % 2 == 0)
@@ -45,25 +43,25 @@ public sealed class IndexedQueryTests
             .OrderByDescending(e => e.Title, StringComparer.Ordinal).ThenByDescending(e => e.Id, StringComparer.Ordinal)
             .ToList();
 
-        Assert.Equal(expected.Skip(10).Take(20).Select(e => e.Id), page.Select(n => n.Id));
-        Assert.Equal(expected.Count, await notes.CountAsync(query));
-        Assert.Equal(449, await notes.CountAsync(new SyncQuery<Note> { Index = ByTitle.All() })); // one deleted
-        Assert.Equal(15, await notes.CountAsync(new SyncQuery<Note> { Index = ByTitle.Equal("t05") }));
-        Assert.Equal(225, await notes.CountAsync(new SyncQuery<Note> { Where = n => n.Body == "even" }));
-        Assert.Equal(["n447", "n448", "n449"], (await notes.QueryAsync(new SyncQuery<Note> { Skip = 446, Limit = 10 })).Select(n => n.Id)); // id order, deleted skipped
-        await Assert.ThrowsAsync<ArgumentException>(() => notes.QueryAsync(new SyncQuery<Note> { Index = ByTitle.All(), Order = (a, b) => 0 }));
+        Assert.AreSequenceEqual(expected.Skip(10).Take(20).Select(e => e.Id), page.Select(n => n.Id));
+        Assert.AreEqual(expected.Count, await notes.CountAsync(query));
+        Assert.AreEqual(449, await notes.CountAsync(new BsyncQuery<Note> { Index = ByTitle.All() })); // one deleted
+        Assert.AreEqual(15, await notes.CountAsync(new BsyncQuery<Note> { Index = ByTitle.Equal("t05") }));
+        Assert.AreEqual(225, await notes.CountAsync(new BsyncQuery<Note> { Where = n => n.Body == "even" }));
+        Assert.AreSequenceEqual(["n447", "n448", "n449"], (await notes.QueryAsync(new BsyncQuery<Note> { Skip = 446, Limit = 10 })).Select(n => n.Id)); // id order, deleted skipped
+        await Assert.ThrowsExactlyAsync<ArgumentException>(() => notes.QueryAsync(new BsyncQuery<Note> { Index = ByTitle.All(), Order = (a, b) => 0 }));
     }
 
-    [Fact(DisplayName = "ADR-018: in-memory evaluation (server-connected collections) gives the same order, range and skip")]
+    [TestMethod(DisplayName = "ADR-018: in-memory evaluation (server-connected collections) gives the same order, range and skip")]
     public void ApplyMatchesStoreOrder()
     {
         var documents = new[] { "b", "a", "c", "b" }.Select((t, i) => new Note { Id = $"x{i}", Title = t }).Append(new Note { Id = "gone", Title = "b", Deleted = true });
-        var query = new SyncQuery<Note> { Index = ByTitle.From("b").Descending(), Skip = 1, Limit = 2 };
+        var query = new BsyncQuery<Note> { Index = ByTitle.From("b").Descending(), Skip = 1, Limit = 2 };
 
-        Assert.Equal(["x3", "x0"], query.Apply(documents).Select(n => n.Id));
+        Assert.AreSequenceEqual(["x3", "x0"], query.Apply(documents).Select(n => n.Id));
     }
 
-    [Fact]
+    [TestMethod]
     public async Task QueryMetricsDistinguishMaterializedPagesFromFullSortWithoutContentTags()
     {
         var (session, notes) = await CollectionAsync();
@@ -78,8 +76,8 @@ public sealed class IndexedQueryTests
         listener.SetMeasurementEventCallback<long>((instrument, count, tags, _) =>
         {
             if (!capture.Value) return;
-            Assert.Equal(1, tags.Length);
-            Assert.Equal("bsync.query.mode", tags[0].Key);
+            Assert.AreEqual(1, tags.Length);
+            Assert.AreEqual("bsync.query.mode", tags[0].Key);
             measurements.Add((instrument.Name, count, (string)tags[0].Value!));
         });
         listener.Start();

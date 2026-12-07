@@ -1,18 +1,17 @@
-using Bsync.Protocol;
-using Bsync.Server;
-using Bsync.Tests.TestSupport;
-using Xunit;
+using Bit.Bsync.Tests.TestSupport;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.Http;
+namespace Bit.Bsync.Tests.Http;
 
 /// <summary>Task H: the server can record which content each replica reached.</summary>
+[TestClass]
 public sealed class ReplicaAuditTests
 {
-    [Fact(DisplayName = "H: a completed pull records the replica's checkpoint once per new checkpoint; replicas that do not identify themselves are not recorded")]
+    [TestMethod(DisplayName = "H: a completed pull records the replica's checkpoint once per new checkpoint; replicas that do not identify themselves are not recorded")]
     public async Task AcknowledgementsAreRecorded()
     {
         var server = InMemorySyncServerRef.Create();
-        var audit = new InMemorySyncReplicaAudit();
+        var audit = new BsyncInMemorySyncReplicaAudit();
         await using var host = await SyncTestHost.StartAsync(new RefAuthority(server), replicaAudit: audit);
         var writer = new TestReplica(server, "writer", transport: _ => host.Transport());
         var reader = new TestReplica(server, "reader", transport: _ => host.Transport());
@@ -26,13 +25,13 @@ public sealed class ReplicaAuditTests
         await writer.Engine.SyncAsync();
         await reader.Engine.SyncAsync();
         var second = (await reader.Store.GetCursorAsync()).Checkpoint.Value;
-        await host.Transport().PullAsync(new PullRequest(Checkpoint.Start, 10)); // an older client: no replica id
+        await host.Transport().PullAsync(new BsyncPullRequest(BsyncCheckpoint.Start, 10)); // an older client: no replica id
 
         var acknowledgements = await audit.GetAsync("reader"); // the clock node id of the reader
 
-        Assert.Equal([first, second], acknowledgements.Select(a => a.Checkpoint));
-        Assert.All(acknowledgements, a => Assert.Equal(("notes", "default"), (a.Collection, a.Scope)));
-        Assert.NotEqual(first, second);
-        Assert.Empty(await audit.GetAsync(string.Empty));
+        Assert.AreSequenceEqual([first, second], acknowledgements.Select(a => a.Checkpoint));
+        AssertEx.All(acknowledgements, a => Assert.AreEqual(("notes", "default"), (a.Collection, a.Scope)));
+        Assert.AreNotEqual(first, second);
+        Assert.IsEmpty(await audit.GetAsync(string.Empty));
     }
 }

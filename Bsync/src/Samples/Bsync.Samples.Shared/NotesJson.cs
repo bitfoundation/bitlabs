@@ -1,15 +1,14 @@
 using System.Text.Json.Serialization;
-using Bsync.Protocol;
 
-namespace Bsync.Samples.Shared;
+namespace Bit.Bsync.Samples.Shared;
 
 /// <summary>Source-generated JSON for notes and the protocol messages (trim/AOT safe).</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(Note))]
-[JsonSerializable(typeof(PullRequest))]
-[JsonSerializable(typeof(PullResult<Note>))]
-[JsonSerializable(typeof(PushRequest<Note>))]
-[JsonSerializable(typeof(PushResult<Note>))]
+[JsonSerializable(typeof(BsyncPullRequest))]
+[JsonSerializable(typeof(BsyncPullResult<Note>))]
+[JsonSerializable(typeof(BsyncPushRequest<Note>))]
+[JsonSerializable(typeof(BsyncPushResult<Note>))]
 public sealed partial class NotesJson : JsonSerializerContext
 {
     /// <summary>The application schema id sent with every sync request.</summary>

@@ -1,12 +1,12 @@
-using Bsync.Server.SqlServer.Workflows;
 using Microsoft.Data.SqlClient;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.SqlServer;
+namespace Bit.Bsync.Tests.SqlServer;
 
+[TestClass]
 public sealed class CaptureGenerationTests
 {
-    [Fact]
+    [TestMethod]
     public async Task PagedGenerationResumesRollbacksCatchesDeletesAndHandsOffConcurrentWriters()
     {
         await using var db = await SqlServerDatabase.CreateAsync();
@@ -20,14 +20,14 @@ public sealed class CaptureGenerationTests
             CREATE TABLE dbo.Active(Id int NOT NULL PRIMARY KEY, Value int NOT NULL);
             INSERT dbo.Active VALUES(99,999);
             """);
-        await db.ExecuteAsync(SqlServerChangeTrackingCapture.MigrationSql);
-        SqlServerChangeTrackingCapture Capture() => new(db.ConnectionString, "notes", "epoch", "schema", [new("dbo", "Source", "Id")], maximumKeys: 2);
+        await db.ExecuteAsync(BsyncSqlServerChangeTrackingCapture.MigrationSql);
+        BsyncSqlServerChangeTrackingCapture Capture() => new(db.ConnectionString, "notes", "epoch", "schema", [new("dbo", "Source", "Id")], maximumKeys: 2);
         var capture = Capture();
         var generation = await capture.BeginGenerationAsync(maximumKeys: 20);
-        Assert.Equal(5, generation.TotalKeys);
-        Assert.Equal(generation.Id, (await Capture().BeginGenerationAsync()).Id);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => capture.StageAsync());
-        async Task Build(SqlConnection c, SqlTransaction t, Guid id, IReadOnlyList<ChangeTrackingSourceKey> keys, CancellationToken ct)
+        Assert.AreEqual(5, generation.TotalKeys);
+        Assert.AreEqual(generation.Id, (await Capture().BeginGenerationAsync()).Id);
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => capture.StageAsync());
+        async Task Build(SqlConnection c, SqlTransaction t, Guid id, IReadOnlyList<BsyncChangeTrackingSourceKey> keys, CancellationToken ct)
         {
             foreach (var key in keys)
             {
@@ -45,18 +45,18 @@ public sealed class CaptureGenerationTests
             await using var command = new SqlCommand("DELETE dbo.Active; INSERT dbo.Active SELECT Id,Value FROM dbo.Candidate WHERE Generation=@id", c, t);
             command.Parameters.AddWithValue("@id", id); await command.ExecuteNonQueryAsync(ct);
         }
-        await Assert.ThrowsAsync<IOException>(() => capture.BuildGenerationPageAsync(generation.Id, async (c, t, id, keys, ct) =>
+        await Assert.ThrowsExactlyAsync<IOException>(() => capture.BuildGenerationPageAsync(generation.Id, async (c, t, id, keys, ct) =>
         { await Build(c, t, id, keys, ct); throw new IOException("private diagnostic must not be stored"); }, 2));
-        Assert.Equal(0, await db.ScalarAsync("SELECT COUNT(*) FROM dbo.Candidate"));
-        Assert.Equal("IOException", (await capture.GetGenerationAsync())!.Failure);
+        Assert.AreEqual(0, await db.ScalarAsync("SELECT COUNT(*) FROM dbo.Candidate"));
+        Assert.AreEqual("IOException", (await capture.GetGenerationAsync())!.Failure);
         generation = await Capture().BuildGenerationPageAsync(generation.Id, Build, 2);
-        Assert.Null(generation.Failure); Assert.Equal(2, generation.CompletedKeys);
+        Assert.IsNull(generation.Failure); Assert.AreEqual(2, generation.CompletedKeys);
         await db.ExecuteAsync("DELETE dbo.Source WHERE Id=1; UPDATE dbo.Source SET Visible=0 WHERE Id=2; UPDATE dbo.Source SET Value=35 WHERE Id=3; INSERT dbo.Source VALUES(6,1,60)");
         while (generation.CompletedKeys < generation.TotalKeys) generation = await Capture().BuildGenerationPageAsync(generation.Id, Build, 2);
-        Assert.Equal(999, await db.ScalarAsync("SELECT SUM(Value) FROM dbo.Active"));
+        Assert.AreEqual(999, await db.ScalarAsync("SELECT SUM(Value) FROM dbo.Active"));
         // Four changes exceed the two-key final handoff budget; failed activation cannot change the old scope.
-        await Assert.ThrowsAsync<InvalidOperationException>(() => capture.ActivateGenerationAsync(generation.Id, Locks, Build, Activate));
-        Assert.Equal(999, await db.ScalarAsync("SELECT SUM(Value) FROM dbo.Active"));
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => capture.ActivateGenerationAsync(generation.Id, Locks, Build, Activate));
+        Assert.AreEqual(999, await db.ScalarAsync("SELECT SUM(Value) FROM dbo.Active"));
         generation = await capture.CatchUpGenerationAsync(generation.Id);
         while (generation.CompletedKeys < generation.TotalKeys) generation = await Capture().BuildGenerationPageAsync(generation.Id, Build, 2);
         await db.ExecuteAsync("UPDATE dbo.Source SET Value=61 WHERE Id=6");
@@ -69,18 +69,18 @@ public sealed class CaptureGenerationTests
         {
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
             writer = db.ExecuteAsync("INSERT dbo.Source VALUES(7,1,70)");
-            Assert.False(writer.IsCompleted);
+            Assert.IsFalse(writer.IsCompleted);
         }
-        finally { release.TrySetResult(); Assert.True(await activation); }
+        finally { release.TrySetResult(); Assert.IsTrue(await activation); }
         await writer!;
-        Assert.Equal(186, await db.ScalarAsync("SELECT SUM(Value) FROM dbo.Active"));
-        Assert.False(await capture.ActivateGenerationAsync(generation.Id, Locks, Build, (_, _, _, _) => throw new Exception("Activated twice")));
-        Assert.Null(await capture.GetGenerationAsync());
-        Assert.Equal("7", Assert.Single((await capture.StageAsync()).Keys).Key);
+        Assert.AreEqual(186, await db.ScalarAsync("SELECT SUM(Value) FROM dbo.Active"));
+        Assert.IsFalse(await capture.ActivateGenerationAsync(generation.Id, Locks, Build, (_, _, _, _) => throw new Exception("Activated twice")));
+        Assert.IsNull(await capture.GetGenerationAsync());
+        Assert.AreEqual("7", Assert.ContainsSingle((await capture.StageAsync()).Keys).Key);
         await capture.PublishAsync((_, _, _, _) => Task.CompletedTask);
         var replacement = await capture.BeginGenerationAsync("epoch");
         await capture.AbandonGenerationAsync(replacement.Id);
-        Assert.Null(await capture.GetGenerationAsync());
-        Assert.Equal(186, await db.ScalarAsync("SELECT SUM(Value) FROM dbo.Active"));
+        Assert.IsNull(await capture.GetGenerationAsync());
+        Assert.AreEqual(186, await db.ScalarAsync("SELECT SUM(Value) FROM dbo.Active"));
     }
 }

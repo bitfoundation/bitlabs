@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <RootNamespace>Bit.Bsync.PackageConsumer.Migration</RootNamespace>
     <OutputType>Exe</OutputType>
     <DefineConstants Condition="'$(BsyncNewFeatures)' == 'true'">$(DefineConstants);NEW_FEATURES</DefineConstants>
   </PropertyGroup>
@@ -8,5 +9,13 @@
     <!-- 0.6.0 moved packages and blobs into Bsync.Offline and Bsync.Attachments (D1); 0.5.0 had them in Bsync. -->
     <PackageReference Include="Bsync.Offline" Version="$(BsyncPackageVersion)" Condition="'$(BsyncNewFeatures)' == 'true'" />
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.12" />
+  </ItemGroup>
+  <!-- The same scenario against two package generations: Published050/Program.cs uses the names of published 0.5.0
+       (built with BsyncNewFeatures=false), Program.cs the current ones (built with BsyncNewFeatures=true). -->
+  <ItemGroup Condition="'$(BsyncNewFeatures)' != 'true'">
+    <Compile Remove="Program.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(BsyncNewFeatures)' == 'true'">
+    <Compile Remove="Published050/**" />
   </ItemGroup>
 </Project>

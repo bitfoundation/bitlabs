@@ -1,10 +1,10 @@
-using Bsync.Tests.TestSupport;
+using Bit.Bsync.Tests.TestSupport;
 using Npgsql;
 
-namespace Bsync.Tests.PostgreSql;
+namespace Bit.Bsync.Tests.PostgreSql;
 
-/// <summary>One database per test class.</summary>
-public sealed class PostgresFixture : Xunit.IAsyncLifetime
+/// <summary>One database per test class, created in [ClassInitialize] and dropped in [ClassCleanup].</summary>
+public sealed class PostgresFixture
 {
     public PostgresDatabase Database { get; private set; } = null!;
 

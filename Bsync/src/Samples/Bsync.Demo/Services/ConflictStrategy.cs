@@ -1,6 +1,6 @@
-using Bsync.Demo.Models;
+using Bit.Bsync.Demo.Models;
 
-namespace Bsync.Demo.Services;
+namespace Bit.Bsync.Demo.Services;
 
 /// <summary>The conflict strategies a device can use in the demo.</summary>
 public enum ConflictStrategy

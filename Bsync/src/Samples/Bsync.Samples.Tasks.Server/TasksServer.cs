@@ -1,16 +1,11 @@
 using System.Security.Claims;
 using System.Text;
-using Bsync.Protocol;
-using Bsync.Server;
-using Bsync.Server.AspNetCore;
-using Bsync.Server.AspNetCore.Blobs;
-using Bsync.Server.SqlServer;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 
-namespace Bsync.Samples.Tasks.Server;
+namespace Bit.Bsync.Samples.Tasks.Server;
 
 /// <summary>Builds the sample server (also used by its automated test).</summary>
 public static class TasksServer
@@ -42,24 +37,24 @@ public static class TasksServer
 
         // Attachments (task F1): verified content in a directory, or in an S3-compatible bucket when configured.
         var blobDirectory = builder.Configuration["Tasks:BlobDirectory"] ?? Path.Combine(builder.Environment.ContentRootPath, "App_Data", "blobs");
-        IBlobStore blobStore = builder.Configuration["Tasks:S3:ServiceUrl"] is { Length: > 0 } serviceUrl
+        IBsyncBlobStore blobStore = builder.Configuration["Tasks:S3:ServiceUrl"] is { Length: > 0 } serviceUrl
             ? new S3BlobStore(
                 new Amazon.S3.AmazonS3Client(
                     new Amazon.Runtime.BasicAWSCredentials(builder.Configuration["Tasks:S3:AccessKey"], builder.Configuration["Tasks:S3:SecretKey"]),
                     new Amazon.S3.AmazonS3Config { ServiceURL = serviceUrl, ForcePathStyle = true, AuthenticationRegion = builder.Configuration["Tasks:S3:Region"] ?? "us-east-1" }),
                 builder.Configuration["Tasks:S3:Bucket"] ?? throw new InvalidOperationException("Set Tasks:S3:Bucket."),
-                new FileSystemBlobStore(blobDirectory))
+                new BsyncFileSystemBlobStore(blobDirectory))
             {
                 PresignHttp = serviceUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase),
                 PresignUploads = true,
             }
-            : new FileSystemBlobStore(blobDirectory);
+            : new BsyncFileSystemBlobStore(blobDirectory);
         builder.Services.AddSingleton(blobStore);
         builder.Services.AddSingleton(new BlobJanitor(connectionString, blobStore, TimeProvider.System));
 
         var app = builder.Build();
         await TasksDb.EnsureTablesAsync(connectionString);
-        var authority = await SqlServerSyncAuthority<TaskDocument>.CreateAsync(new SqlServerSyncAuthorityOptions<TaskDocument>
+        var authority = await BsyncSqlServerSyncAuthority<TaskDocument>.CreateAsync(new BsyncSqlServerSyncAuthorityOptions<TaskDocument>
         {
             ConnectionString = connectionString,
             DocumentType = TasksJson.Default.TaskDocument,
@@ -68,7 +63,7 @@ public static class TasksServer
         });
 
         // Intents (task F3) live in their own collection; their handler changes tasks in the same transaction.
-        var intents = await SqlServerSyncAuthority<TaskIntent>.CreateAsync(new SqlServerSyncAuthorityOptions<TaskIntent>
+        var intents = await BsyncSqlServerSyncAuthority<TaskIntent>.CreateAsync(new BsyncSqlServerSyncAuthorityOptions<TaskIntent>
         {
             ConnectionString = connectionString,
             DocumentType = TasksJson.Default.TaskIntent,
@@ -86,7 +81,7 @@ public static class TasksServer
         {
             var tokens = new JsonWebTokenHandler();
             app.MapPost("/api/token", (TokenRequest request) =>
-                !SyncIds.IsValid(request.User) || !SyncIds.IsValid(request.Tenant)
+                !BsyncIds.IsValid(request.User) || !BsyncIds.IsValid(request.Tenant)
                     ? Results.BadRequest()
                     : Results.Ok(new TokenResponse(tokens.CreateToken(new SecurityTokenDescriptor
                     {
@@ -101,7 +96,7 @@ public static class TasksServer
         app.MapPost("/api/tasks", async (NewTask request, ClaimsPrincipal user, CancellationToken cancellationToken) =>
         {
             var tenant = user.FindFirst("tenant")?.Value;
-            if (tenant is null || !SyncIds.IsValid(request.Id))
+            if (tenant is null || !BsyncIds.IsValid(request.Id))
             {
                 return Results.BadRequest();
             }
@@ -121,7 +116,7 @@ public static class TasksServer
         }).RequireAuthorization();
 
         // Bundles (task F2): published by the server through an API endpoint, read by replicas.
-        var bundles = await SqlServerSyncAuthority<BundleManifest>.CreateAsync(new SqlServerSyncAuthorityOptions<BundleManifest>
+        var bundles = await BsyncSqlServerSyncAuthority<BundleManifest>.CreateAsync(new BsyncSqlServerSyncAuthorityOptions<BundleManifest>
         {
             ConnectionString = connectionString,
             DocumentType = TasksJson.Default.BundleManifest,
@@ -131,19 +126,19 @@ public static class TasksServer
         BundleEndpoints.Map(app, connectionString, bundles);
 
         // Attachments (task F1): resumable uploads and range downloads next to the sync routes.
-        var syncOptions = new SyncEndpointOptions
+        var syncOptions = new BsyncEndpointOptions
         {
             SupportedSchemas = new HashSet<string>([TasksJson.SchemaId], StringComparer.Ordinal),
             ResolveScope = http => http.User.FindFirst("tenant")?.Value,
         };
-        app.MapSyncBlobs(blobStore, new TasksBlobAccess(connectionString), syncOptions).RequireAuthorization();
+        app.MapBitBsyncBlobs(blobStore, new TasksBlobAccess(connectionString), syncOptions).RequireAuthorization();
 
-        app.MapSyncCollections(
+        app.MapBitBsyncCollections(
             syncOptions,
             collections => collections
-                .Add(TasksJson.Collection, authority, SyncJsonTypes<TaskDocument>.From(TasksJson.Default))
-                .Add(TasksJson.IntentCollection, intents, SyncJsonTypes<TaskIntent>.From(TasksJson.Default))
-                .Add(TasksJson.BundleCollection, bundles, SyncJsonTypes<BundleManifest>.From(TasksJson.Default)))
+                .Add(TasksJson.Collection, authority, BsyncJsonTypes<TaskDocument>.From(TasksJson.Default))
+                .Add(TasksJson.IntentCollection, intents, BsyncJsonTypes<TaskIntent>.From(TasksJson.Default))
+                .Add(TasksJson.BundleCollection, bundles, BsyncJsonTypes<BundleManifest>.From(TasksJson.Default)))
             .RequireAuthorization();
 
         app.MapFallbackToFile("index.html");

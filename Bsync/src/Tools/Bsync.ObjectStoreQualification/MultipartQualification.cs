@@ -1,10 +1,8 @@
 using System.Net;
 using System.Security.Cryptography;
 using Amazon.S3;
-using Bsync.Blobs;
-using Bsync.Client;
-using Bsync.Samples.Tasks.Server;
-using Bsync.Storage.Sqlite;
+using Bit.Bsync;
+using Bit.Bsync.Samples.Tasks.Server;
 using Microsoft.Playwright;
 
 internal static class MultipartQualification
@@ -12,8 +10,8 @@ internal static class MultipartQualification
     public static async Task RunAsync(IAmazonS3 s3, string bucket, string prefix, Uri endpoint, string origin,
         string local, Func<string, Func<Task>, Task> check, CancellationToken ct)
     {
-        var account = new AccountScope("qualification", "multipart", "alice");
-        var locks = new FileBlobCacheLock(Path.Combine(local, "multipart-locks"));
+        var account = new BsyncAccountScope("qualification", "multipart", "alice");
+        var locks = new BsyncFileBlobCacheLock(Path.Combine(local, "multipart-locks"));
         var serverPath = Path.Combine(local, "multipart-server.db");
         var clientPath = Path.Combine(local, "multipart-client.db");
         var bytes = new byte[10 * 1024 * 1024 + 17];
@@ -22,31 +20,31 @@ internal static class MultipartQualification
         var grants = new HashSet<string>(StringComparer.Ordinal);
         using var loss = new LoseAcceptedPart();
         using var direct = new HttpClient(loss);
-        S3MultipartProtocol Provider(SqliteOrchestrationStore metadata, string scope = "generation-alice") => new(
+        S3MultipartProtocol Provider(BsyncSqliteOrchestrationStore metadata, string scope = "generation-alice") => new(
             s3, bucket, prefix, scope, metadata, locks, endpoint, (h, _, _) => { grants.Add(h); return Task.CompletedTask; })
             { AllowHttp = endpoint.Scheme == "http" };
         await check("multipart-lost-part-durable-reopen-and-lost-completion", async () =>
         {
-            await using (var server = await SqliteOrchestrationStore.OpenAsync(serverPath, account, cancellationToken: ct))
-            await using (var client = await SqliteOrchestrationStore.OpenAsync(clientPath, account, cancellationToken: ct))
+            await using (var server = await BsyncSqliteOrchestrationStore.OpenAsync(serverPath, account, cancellationToken: ct))
+            await using (var client = await BsyncSqliteOrchestrationStore.OpenAsync(clientPath, account, cancellationToken: ct))
             {
-                var transfer = new ResumableMultipartUpload(client, locks, Provider(server), direct);
+                var transfer = new BsyncResumableMultipartUpload(client, locks, Provider(server), direct);
                 try { await transfer.UploadAsync(hash, new Source(bytes), cancellationToken: ct); throw new InvalidOperationException("Expected lost accepted part."); }
                 catch (LostReply) { }
                 Qualification.Require(loss.AcceptedPuts == 1 && !grants.Contains(hash), "part-loss-state-mismatch");
             }
-            await using (var server = await SqliteOrchestrationStore.OpenAsync(serverPath, account, cancellationToken: ct))
-            await using (var client = await SqliteOrchestrationStore.OpenAsync(clientPath, account, cancellationToken: ct))
+            await using (var server = await BsyncSqliteOrchestrationStore.OpenAsync(serverPath, account, cancellationToken: ct))
+            await using (var client = await BsyncSqliteOrchestrationStore.OpenAsync(clientPath, account, cancellationToken: ct))
             {
-                var transfer = new ResumableMultipartUpload(client, locks, new LoseCompletion(Provider(server)), direct);
+                var transfer = new BsyncResumableMultipartUpload(client, locks, new LoseCompletion(Provider(server)), direct);
                 try { await transfer.UploadAsync(hash, new Source(bytes), cancellationToken: ct); throw new InvalidOperationException("Expected lost completion."); }
                 catch (LostReply) { }
                 Qualification.Require(loss.AcceptedPuts == 2 && grants.Contains(hash), "reconciled-part-was-resent-or-not-verified");
             }
-            await using (var server = await SqliteOrchestrationStore.OpenAsync(serverPath, account, cancellationToken: ct))
-            await using (var client = await SqliteOrchestrationStore.OpenAsync(clientPath, account, cancellationToken: ct))
+            await using (var server = await BsyncSqliteOrchestrationStore.OpenAsync(serverPath, account, cancellationToken: ct))
+            await using (var client = await BsyncSqliteOrchestrationStore.OpenAsync(clientPath, account, cancellationToken: ct))
             {
-                var transfer = new ResumableMultipartUpload(client, locks, Provider(server), direct);
+                var transfer = new BsyncResumableMultipartUpload(client, locks, Provider(server), direct);
                 Qualification.Require(await transfer.UploadAsync(hash, new Source(bytes), cancellationToken: ct) == 0 && loss.AcceptedPuts == 2,
                     "completed-replay-resent-parts");
                 using var content = await s3.GetObjectAsync(bucket, prefix + "objects/" + hash[..2] + "/" + hash, ct);
@@ -54,7 +52,7 @@ internal static class MultipartQualification
                     "multipart-final-digest-mismatch");
             }
         });
-        await using var metadata = await SqliteOrchestrationStore.OpenAsync(serverPath, account, cancellationToken: ct);
+        await using var metadata = await BsyncSqliteOrchestrationStore.OpenAsync(serverPath, account, cancellationToken: ct);
         var provider = Provider(metadata);
         await check("multipart-scope-corruption-and-abort", async () =>
         {
@@ -95,7 +93,7 @@ internal static class MultipartQualification
                 finally { await provider.AbortAsync(id, smallHash, CancellationToken.None); }
             });
     }
-    private sealed class Source(byte[] bytes) : IBlobSource
+    private sealed class Source(byte[] bytes) : IBsyncBlobSource
     {
         public long Length => bytes.Length;
         public ValueTask<Stream> OpenAsync(long offset, CancellationToken cancellationToken = default) =>
@@ -115,12 +113,12 @@ internal static class MultipartQualification
             return response;
         }
     }
-    private sealed class LoseCompletion(IMultipartUploadProtocol inner) : IMultipartUploadProtocol
+    private sealed class LoseCompletion(IBsyncMultipartUploadProtocol inner) : IBsyncMultipartUploadProtocol
     {
         public Uri Endpoint => inner.Endpoint;
-        public Task<MultipartUploadSession?> StartAsync(string operationId, string sha256, long size, CancellationToken cancellationToken) => inner.StartAsync(operationId, sha256, size, cancellationToken);
-        public Task<MultipartPartTicket> AuthorizePartAsync(string sessionId, string sha256, int number, CancellationToken cancellationToken) => inner.AuthorizePartAsync(sessionId, sha256, number, cancellationToken);
-        public async Task<MultipartUploadSession> CompleteAsync(string sessionId, string sha256, CancellationToken cancellationToken)
+        public Task<BsyncMultipartUploadSession?> StartAsync(string operationId, string sha256, long size, CancellationToken cancellationToken) => inner.StartAsync(operationId, sha256, size, cancellationToken);
+        public Task<BsyncMultipartPartTicket> AuthorizePartAsync(string sessionId, string sha256, int number, CancellationToken cancellationToken) => inner.AuthorizePartAsync(sessionId, sha256, number, cancellationToken);
+        public async Task<BsyncMultipartUploadSession> CompleteAsync(string sessionId, string sha256, CancellationToken cancellationToken)
         { await inner.CompleteAsync(sessionId, sha256, cancellationToken); throw new LostReply(); }
         public Task AbortAsync(string sessionId, string sha256, CancellationToken cancellationToken) => inner.AbortAsync(sessionId, sha256, cancellationToken);
     }

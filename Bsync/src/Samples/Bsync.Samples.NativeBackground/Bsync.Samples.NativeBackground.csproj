@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <RootNamespace>Bit.Bsync.Samples.NativeBackground</RootNamespace>
     <TargetFramework Condition="'$(NativeBackgroundTarget)' == ''">net10.0</TargetFramework>
     <TargetFramework Condition="'$(NativeBackgroundTarget)' != ''">$(NativeBackgroundTarget)</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>

@@ -1,5 +1,6 @@
 // A Web Lock's callback completion and physical release are separate asynchronous steps.
 // The provider's release promise must join the request, including duplicate release callers.
+import { stripTypeScriptTypes } from 'node:module';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { setImmediate } from 'node:timers/promises';
@@ -18,8 +19,9 @@ Object.defineProperty(globalThis, 'navigator', { value: { locks: {
   }
 }}, configurable: true });
 
-const file = new URL('../src/Bsync/Bsync.Blazor/wwwroot/bsync-cache-locks.js', import.meta.url);
-const source = await readFile(file, 'utf8');
+const file = new URL('../src/Bsync/Bsync.Blazor/Scripts/bit-bsync-cache-locks.ts', import.meta.url);
+// The module is TypeScript (K6); Node strips its erasable type annotations, so the test needs no build.
+const source = stripTypeScriptTypes(await readFile(file, 'utf8'));
 const locks = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
 for (const acquire of [() => locks.tryAcquireAccount('account', true), () => locks.tryAcquire('cache')]) {
   const token = await acquire();

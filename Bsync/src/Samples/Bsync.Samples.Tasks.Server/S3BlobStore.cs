@@ -2,12 +2,11 @@ using System.Net;
 using System.Runtime.CompilerServices;
 using Amazon.S3;
 using Amazon.S3.Model;
-using Bsync.Server.AspNetCore.Blobs;
 
-namespace Bsync.Samples.Tasks.Server;
+namespace Bit.Bsync.Samples.Tasks.Server;
 
 /// <summary>
-/// An <see cref="IBlobStore"/> in an S3-compatible bucket (task F1; a recipe, see docs/guide.md#attachments-and-managed-content: copy it
+/// An <see cref="IBsyncBlobStore"/> in an S3-compatible bucket (task F1; a recipe, see docs/guide.md#attachments-and-managed-content: copy it
 /// into the application, which then owns the AWS SDK dependency). Chunked uploads in progress stay on the server's
 /// disk (<paramref name="partials"/>), because S3 multipart parts must be at least 5 MB and clients send smaller chunks; a
 /// verified upload is written to the bucket once (deduplicated by hash) and its partial file removed. With
@@ -20,14 +19,14 @@ namespace Bsync.Samples.Tasks.Server;
 /// <param name="bucket">The bucket.</param>
 /// <param name="partials">Where partial uploads are kept.</param>
 /// <param name="prefix">A key prefix, for sharing a bucket. Default none.</param>
-public sealed class S3BlobStore(IAmazonS3 s3, string bucket, FileSystemBlobStore partials, string prefix = "") : IBlobStore
+public sealed class S3BlobStore(IAmazonS3 s3, string bucket, BsyncFileSystemBlobStore partials, string prefix = "") : IBsyncBlobStore
 {
     private string Key(string sha256) => $"{prefix}objects/{sha256[..2]}/{sha256}";
 
     private string UploadKey(string upload) => $"{prefix}uploads/{upload}";
 
     /// <summary>
-    /// Whether clients upload straight to the bucket by presigned URLs (<see cref="IBlobStore.PresignWriteAsync"/>).
+    /// Whether clients upload straight to the bucket by presigned URLs (<see cref="IBsyncBlobStore.PresignWriteAsync"/>).
     /// Browser clients need a CORS rule on the bucket allowing <c>PUT</c> from the app's origin. Default
     /// <see langword="false"/>.
     /// </summary>
@@ -87,7 +86,7 @@ public sealed class S3BlobStore(IAmazonS3 s3, string bucket, FileSystemBlobStore
             return await CompleteStagedAsync(upload, sha256, cancellationToken).ConfigureAwait(false);
         }
 
-        if (!await FileSystemBlobStore.VerifyAsync(path, sha256, cancellationToken).ConfigureAwait(false))
+        if (!await BsyncFileSystemBlobStore.VerifyAsync(path, sha256, cancellationToken).ConfigureAwait(false))
         {
             File.Delete(path);
             return false;

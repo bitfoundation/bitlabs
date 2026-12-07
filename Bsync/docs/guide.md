@@ -34,8 +34,8 @@ work in the [implementation plan](implementation-plan.md) (ids such as `B4` refe
 
 These rules apply to every API in Part 1 that takes an account, a budget or a cursor.
 
-- **One account scope per account.** Use one `AccountScope`, orchestration store (`SqliteOrchestrationStore` or
-  `IndexedDbOrchestrationStore`), blob store and physical lock namespace per application, environment, account and
+- **One account scope per account.** Use one `BsyncAccountScope`, orchestration store (`BsyncSqliteOrchestrationStore` or
+  `BsyncIndexedDbOrchestrationStore`), blob store and physical lock namespace per application, environment, account and
   organization. Never derive server authorization from this local identity.
 - **Keep the account catalog outside deletable storage**, so deletion and background relaunch can always read it.
 - **Budgets are cooperative.** A budget expiry returns a resumable result (`false`, `RemainingWork`, a cursor); caller
@@ -46,7 +46,7 @@ These rules apply to every API in Part 1 that takes an account, a budget or a cu
 
 ### Local reads and read models
 
-Use collection queries for editable data, and a `LocalReadModel` for derived data (summaries, search projections,
+Use collection queries for editable data, and a `BsyncLocalReadModel` for derived data (summaries, search projections,
 dashboards) that can always be regenerated from the authoritative local documents.
 
 #### Collection queries
@@ -58,15 +58,15 @@ dashboards) that can always be regenerated from the authoritative local document
 
 #### Rebuildable read models
 
-`LocalReadModel` provides durable staging, all-or-nothing activation of a complete generation, and immutable readers.
+`BsyncLocalReadModel` provides durable staging, all-or-nothing activation of a complete generation, and immutable readers.
 First capture a **stable input**: either copy values and the source epoch/version under a gate that every source
 writer and replication applier also takes, or keep a real source snapshot transaction open while enumerating. Live
 `Skip`/`Take` pages are not a substitute; without a boundary, present the projection as provisional instead.
 
 ```csharp
-// metadata belongs to exactly one AccountScope; captured was copied under the host's source write gate.
-var model = new LocalReadModel(metadata, "work-summary");
-async IAsyncEnumerable<ReadModelRow> Project()
+// metadata belongs to exactly one BsyncAccountScope; captured was copied under the host's source write gate.
+var model = new BsyncLocalReadModel(metadata, "work-summary");
+async IAsyncEnumerable<BsyncReadModelRow> Project()
 {
     foreach (var item in captured.Items)
         yield return new(item.Id, JsonSerializer.Serialize(item, AppJson.Default.Summary));
@@ -88,11 +88,11 @@ if (snapshot is not null)
 - Rebuild on startup and resume even if no observer fired; full replacement handles removals, epoch resets and schema
   changes. Decide explicitly how conflicted documents contribute; a read model never resolves a conflict.
 - **Retention:** the legacy constructor keeps retired generations until account deletion. For bounded retention use
-  `new LocalReadModel(metadata, name, account, generationLocks, retention: options)` with a lock provider shared by
+  `new BsyncLocalReadModel(metadata, name, account, generationLocks, retention: options)` with a lock provider shared by
   every process and tab, and call `CollectRetiredAsync` with its cursor. Default ceilings (64 generations, 1 million
   rows, 128 MiB of payload) refuse a rebuild rather than evict readers; `GetStorageStatusAsync` reports usage.
 - **Erasure and protection:** old snapshots may hold data the user lost access to; stop readers and delete derived
-  storage when policy requires. In the browser, protecting orchestration payloads needs `ProtectedOrchestrationStore`;
+  storage when policy requires. In the browser, protecting orchestration payloads needs `BsyncProtectedOrchestrationStore`;
   encrypted blobs do not encrypt read models.
 
 Design: ADR-023 and ADR-027 in [architecture](architecture.md).
@@ -105,14 +105,14 @@ at once and stay usable offline.
 #### How attachments work
 
 Documents replicate as JSON; files travel beside them as **content-addressed blobs**. A document carries one
-`BlobReference` per file (`{ id, sha256, size, contentType, fileName }`); stores are keyed by SHA-256, so identical
+`BsyncBlobReference` per file (`{ id, sha256, size, contentType, fileName }`); stores are keyed by SHA-256, so identical
 content is stored once and a hash check proves bytes are complete.
 
 | Piece | Package |
 |---|---|
-| `BlobReference`, `IBlobCache`, `FileBlobCache`, resumable `HttpBlobTransfer`, `ManagedBlobCache`, `BlobTransferManager`, `OfflinePackageManager`, `EncryptedBlobCache` | `Bsync` |
-| `BrowserBlobStore` (IndexedDB `IBlobCache`) | `Bsync.Blazor` |
-| `MapSyncBlobs`, `IBlobStore`, `FileSystemBlobStore`, `IBlobAccess`, `SyncBlobCollector` | `Bsync.Server.AspNetCore` |
+| `BsyncBlobReference`, `IBsyncBlobCache`, `BsyncFileBlobCache`, resumable `BsyncHttpBlobTransfer`, `BsyncManagedBlobCache`, `BsyncBlobTransferManager`, `BsyncOfflinePackageManager`, `BsyncEncryptedBlobCache` | `Bsync` |
+| `BsyncBrowserBlobStore` (IndexedDB `IBsyncBlobCache`) | `Bsync.Blazor` |
+| `MapBitBsyncBlobs`, `IBsyncBlobStore`, `BsyncFileSystemBlobStore`, `IBsyncBlobAccess`, `BsyncBlobCollector` | `Bsync.Server.AspNetCore` |
 
 The Tasks sample is the worked example: access rules and the GC job in
 [`TasksBlobs.cs`](../src/Samples/Bsync.Samples.Tasks.Server/TasksBlobs.cs), reference checks in
@@ -123,29 +123,29 @@ The Tasks sample is the worked example: access rules and the GC job in
 
 **Ordering rules**
 
-1. **Bytes before the save.** Import into the device store first (`IBlobCache.ImportAsync` hashes and writes durably),
+1. **Bytes before the save.** Import into the device store first (`IBsyncBlobCache.ImportAsync` hashes and writes durably),
    then save the document with the reference.
-2. **Upload before the document.** `SyncOptions<T>.ReadyToPush` holds back a pending document (and its dependency
+2. **Upload before the document.** `BsyncOptions<T>.ReadyToPush` holds back a pending document (and its dependency
    group) while content it names is not on the server; held documents count as `Deferred`. The server write handler
    checks again and answers `retry-later` (`dependency-missing`) for content the tenant has not uploaded.
 3. **Finishing is idempotent.** The "finish" request verifies the hash and records that the caller's scope holds the
-   content (`IBlobAccess.RecordAsync`); repeating it changes nothing.
+   content (`IBsyncBlobAccess.RecordAsync`); repeating it changes nothing.
 
 A document whose content is not yet on the device stays readable; show the attachment as unavailable.
 
 #### Device setup (D7)
 
-`Attachments` is the whole device side in one object; open it per signed-in account and dispose it at sign-out:
+`BsyncAttachments` is the whole device side in one object; open it per signed-in account and dispose it at sign-out:
 
 ```csharp
-var files = await BrowserAttachments.OpenAsync(js, account, authenticatedHttpClient);        // browser
-// var files = await SqliteAttachments.OpenAsync(folder, account, authenticatedHttpClient); // native
+var files = await BsyncBrowserAttachments.OpenAsync(js, account, authenticatedHttpClient);        // browser
+// var files = await BsyncSqliteAttachments.OpenAsync(folder, account, authenticatedHttpClient); // native
 
 var photo = await files.ImportAsync(stream, "photo.jpg", "image/jpeg");   // verified, pinned
-await notes.SaveAsync(note with { Attachments = [photo] });
+await notes.SaveAsync(note with { BsyncAttachments = [photo] });
 
 // In the collection's options: a note is pushed only once the server holds its files.
-options with { EngineOptions = new SyncOptions<Note> { ReadyToPush = files.ReadyToPush<Note>(n => n.Attachments) } }
+options with { EngineOptions = new BsyncOptions<Note> { ReadyToPush = files.ReadyToPush<Note>(n => n.Attachments) } }
 
 await files.EnsureLocalAsync(photo);                // on another device: download (resumes)
 await using var bytes = await files.OpenAsync(photo);
@@ -153,36 +153,36 @@ await files.ReleaseAcceptedAsync(note.Attachments, await notes.GetItemStatusAsyn
 await files.RunMaintenanceAsync(TimeSpan.FromSeconds(10));                                      // now and then
 ```
 
-The pieces below (`ManagedBlobCache`, `BlobTransferManager`, `HttpBlobTransfer`) stay available for custom hosts.
+The pieces below (`BsyncManagedBlobCache`, `BsyncBlobTransferManager`, `BsyncHttpBlobTransfer`) stay available for custom hosts.
 
 #### Server setup
 
 ```csharp
-IBlobStore store = new FileSystemBlobStore(Path.Combine(contentRoot, "blobs"));
-app.MapSyncBlobs(store, new MyBlobAccess(connectionString), syncOptions).RequireAuthorization();
+IBsyncBlobStore store = new BsyncFileSystemBlobStore(Path.Combine(contentRoot, "blobs"));
+app.MapBitBsyncBlobs(store, new MyBlobAccess(connectionString), syncOptions).RequireAuthorization();
 ```
 
-- `syncOptions` is your sync routes' `SyncEndpointOptions`; the scope comes from its required `ResolveScope`. Anonymous
+- `syncOptions` is your sync routes' `BsyncEndpointOptions`; the scope comes from its required `ResolveScope`. Anonymous
   callers get 401 unless `AllowAnonymous` is set; add your own policy with `.RequireAuthorization(...)`.
-- Your `IBlobAccess` tracks which scope uploaded what (`HoldsAsync`, `RecordAsync`) and decides reads (`CanReadAsync`).
+- Your `IBsyncBlobAccess` tracks which scope uploaded what (`HoldsAsync`, `RecordAsync`) and decides reads (`CanReadAsync`).
   Unauthorized reads get 404, so a hash does not reveal existence. Storage is deduplicated, uploads are not: each scope
   uploads content itself before it counts as holding it.
-- `SyncBlobEndpointOptions.MaxSize` defaults to 200 MiB. Routes are in [protocol](protocol.md), section 8.
-- Per-tenant quotas: `SyncBlobEndpointOptions.AuthorizeUploadAsync` returns whether the caller's scope may store `size`
-  more bytes (`413 blob-quota-exceeded` otherwise). Several server processes may share one `FileSystemBlobStore`
+- `BsyncBlobEndpointOptions.MaxSize` defaults to 200 MiB. Routes are in [protocol](protocol.md), section 8.
+- Per-tenant quotas: `BsyncBlobEndpointOptions.AuthorizeUploadAsync` returns whether the caller's scope may store `size`
+  more bytes (`413 blob-quota-exceeded` otherwise). Several server processes may share one `BsyncFileSystemBlobStore`
   directory.
-- With cookie authentication, set `SyncBlobEndpointOptions.RequireProtocolHeader = true` once every client is 0.6.0 or
-  later, and use `HttpBlobTransferOptions.DownloadTickets`: every blob request then carries `Bsync-Protocol`, so browsers
+- With cookie authentication, set `BsyncBlobEndpointOptions.RequireProtocolHeader = true` once every client is 0.6.0 or
+  later, and use `BsyncHttpBlobTransferOptions.DownloadTickets`: every blob request then carries `Bsync-Protocol`, so browsers
   preflight it and other sites cannot use the user's cookies on these routes.
-- A custom `IBlobStore` should implement `GetCompletedSizeAsync` and `ForgetCompletedAsync` (as `FileSystemBlobStore`
+- A custom `IBsyncBlobStore` should implement `GetCompletedSizeAsync` and `ForgetCompletedAsync` (as `BsyncFileSystemBlobStore`
   does) so a finish repeated after a fault needs no new upload; without them such a finish restarts the upload.
 
 #### Transfers and object storage
 
 - Uploads go in 4 MiB chunks; the server keeps every byte that arrived and tells a restarted client where to continue.
   Downloads resume with range requests and are hashed before they become readable (a mismatch throws
-  `BlobCorruptedException` and the next attempt starts over).
-- `HttpBlobTransfer.Progress` reports offset, length and a separate `Verified` flag; the offset can go backwards after
+  `BsyncBlobCorruptedException` and the next attempt starts over).
+- `BsyncHttpBlobTransfer.Progress` reports offset, length and a separate `Verified` flag; the offset can go backwards after
   a repair. Never put hashes from these events into metric tags.
 - The [`S3BlobStore`](../src/Samples/Bsync.Samples.Tasks.Server/S3BlobStore.cs) recipe (copy it; reference `AWSSDK.S3`)
   stores verified content under `objects/ab/<sha256>` and redirects downloads to presigned URLs. Uploads go through
@@ -191,7 +191,7 @@ app.MapSyncBlobs(store, new MyBlobAccess(connectionString), syncOptions).Require
   uploads restart from zero (B3).
 - Browsers need bucket CORS for the app's origin (`GET`, plus `PUT` for presigned uploads). Use a `DirectClient`
   without sync credentials for bucket requests.
-- **Download tickets** (`HttpBlobTransferOptions.DownloadTickets = true`, off by default): the client asks
+- **Download tickets** (`BsyncHttpBlobTransferOptions.DownloadTickets = true`, off by default): the client asks
   `GET {prefix}/{sha256}/download` for a short-lived presigned URL, never caches it, and refreshes once on 401/403.
   An opted-in client fails against a server without tickets instead of falling back to credentialed redirects. After
   sign-in, call `ResumeCredentialWaitAsync(hash, direction)` once for jobs waiting on credentials.
@@ -200,49 +200,49 @@ app.MapSyncBlobs(store, new MyBlobAccess(connectionString), syncOptions).Require
 
 #### Garbage collection and the browser store
 
-- `SyncBlobCollector.CollectAsync(store, referenced, minimumAge)` deletes unreferenced objects and abandoned partial
+- `BsyncBlobCollector.CollectAsync(store, referenced, minimumAge)` deletes unreferenced objects and abandoned partial
   uploads older than `minimumAge` (the grace period covers content uploaded for a document not yet written). Run it on
   a schedule with every hash any document or package names, and remove the scopes' upload records for collected
   content, as the sample's `BlobJanitor` does.
-- `BrowserBlobStore` keeps verified content in IndexedDB (`bsync-blobs-<name>`); quota errors surface as
-  `LocalStoreUnavailableException`. Open one per account and call `DeleteAllAsync` on sign-out. A service worker must
+- `BsyncBrowserBlobStore` keeps verified content in IndexedDB (`bsync-blobs-<name>`); quota errors surface as
+  `BsyncLocalStoreUnavailableException`. Open one per account and call `DeleteAllAsync` on sign-out. A service worker must
   not proxy blob routes. Private WebKit sessions limit objects to 16 MiB (ADR-036).
 
 #### Managed cache and transfer jobs
 
-For many files, budgets and eviction, wrap the raw store in `ManagedBlobCache` and drive transfers through
-`BlobTransferManager`:
+For many files, budgets and eviction, wrap the raw store in `BsyncManagedBlobCache` and drive transfers through
+`BsyncBlobTransferManager`:
 
 ```csharp
-var account = new AccountScope("catalog", "production", authenticatedAccountId);
-await using var metadata = await SqliteOrchestrationStore.OpenAsync(metadataPath, account);
-var locks = new FileBlobCacheLock(accountLockDirectory);
-var cache = new ManagedBlobCache(new FileBlobCache(accountBlobDirectory), metadata, locks,
+var account = new BsyncAccountScope("catalog", "production", authenticatedAccountId);
+await using var metadata = await BsyncSqliteOrchestrationStore.OpenAsync(metadataPath, account);
+var locks = new BsyncFileBlobCacheLock(accountLockDirectory);
+var cache = new BsyncManagedBlobCache(new BsyncFileBlobCache(accountBlobDirectory), metadata, locks,
     softBudgetBytes: 256L * 1024 * 1024, hardBudgetBytes: 512L * 1024 * 1024);
 await cache.ReconcileAsync();
-var jobs = new BlobTransferManager(metadata, cache, new HttpBlobTransfer(accountHttpClient));
+var jobs = new BsyncBlobTransferManager(metadata, cache, new BsyncHttpBlobTransfer(accountHttpClient));
 var released = await jobs.ReconcileReleasedAsync(limit: 100);   // run again if released == 100
-var packages = new OfflinePackageManager(metadata, cache, jobs, locks, AuthorizeLocalPackageAsync);
+var packages = new BsyncOfflinePackageManager(metadata, cache, jobs, locks, AuthorizeLocalPackageAsync);
 ```
 
-In the browser use `IndexedDbOrchestrationStore.OpenAsync(js, account)`, `BrowserBlobStore.OpenAsync(js,
-account.StorageKey)` and `BrowserBlobCacheLock.OpenAsync(js, account)`. Browsers can still evict storage, so report
+In the browser use `BsyncIndexedDbOrchestrationStore.OpenAsync(js, account)`, `BsyncBrowserBlobStore.OpenAsync(js,
+account.StorageKey)` and `BsyncBrowserBlobCacheLock.OpenAsync(js, account)`. Browsers can still evict storage, so report
 missing prepared content.
 
 - **Pending attachment:** `ImportPinnedAsync(seekableStream, stableWorkOwner)` before saving the reference, then
   `EnqueueAsync(hash, size, Upload)`, and gate the document with `ReadyToPush`.
 - **Jobs:** `DrainAsync(budget, ct)` runs bounded attempts. Paused, credential-blocked and failed jobs need a host
-  decision; requeue with `SetStateAsync(..., BlobTransferState.Queued)` after fixing the cause.
-- **Capacity accounting:** over `FileBlobCache` or `BrowserBlobStore`, a write reads a running total and evicts the
+  decision; requeue with `SetStateAsync(..., BsyncBlobTransferState.Queued)` after fixing the cause.
+- **Capacity accounting:** over `BsyncFileBlobCache` or `BsyncBrowserBlobStore`, a write reads a running total and evicts the
   least recently used unpinned content through an index, so its cost does not grow with the cache. Bytes no entry
   records (legacy files, staging) are measured every `MeasurementInterval` (init property, default five minutes) and
   before any capacity refusal; between measurements, content dropped into the directory by other means is not seen.
   Over an encrypted or chunked cache, every reservation still measures every entry.
 - **Downloaded content:** a finished download releases its pin, so the content stays only until capacity needs the
   space. Pass `keepOffline: true` to `EnqueueAsync` for content the user asked to keep, or pin it under your own owner.
-  Drains remove complete and canceled jobs older than `BlobTransferManagerOptions.TerminalJobRetention` (default seven
+  Drains remove complete and canceled jobs older than `BsyncBlobTransferManagerOptions.TerminalJobRetention` (default seven
   days; removing a job never deletes content).
-- **Large uploads:** content above `HttpBlobTransferOptions.MaxDirectUploadBytes` (default 8 MiB) goes in resumable
+- **Large uploads:** content above `BsyncHttpBlobTransferOptions.MaxDirectUploadBytes` (default 8 MiB) goes in resumable
   chunks through the server even when the store offers a presigned URL, because a direct upload restarts from zero after
   any interruption.
 - **Pins:** `MaintainOwnersAsync` resolves only explicitly named `app/` pins; your resolver returns Live, Released,
@@ -258,7 +258,7 @@ attachments facade is planned (D7).
 
 #### Offline packages and package sets
 
-The publisher supplies an authorized `OfflinePackageManifest` of immutable documents and files. The device keeps
+The publisher supplies an authorized `BsyncOfflinePackageManifest` of immutable documents and files. The device keeps
 "latest known" separate from "in use": readers see the old or the new revision, never a mix, and the old one stays
 usable while the new one downloads.
 
@@ -287,16 +287,16 @@ and switch.
 
 #### Integrity, repair and encryption
 
-- **Repair:** re-import known-good bytes with `ManagedBlobCache.ImportAsync`; the replacement is verified and promoted
+- **Repair:** re-import known-good bytes with `BsyncManagedBlobCache.ImportAsync`; the replacement is verified and promoted
   atomically, keeping pins (capacity must hold both copies). Package preparation also schedules repairs for providers
-  implementing `IBlobCacheReplacement`; read the outcome with `jobs.GetRepairAsync(hash)`. Reopen after a repair.
-- **Verification:** `BlobVerification.VerifyAsync(cache, hash, size, budget:, maximumContentBytes:, ...)` needs both a
+  implementing `IBsyncBlobCacheReplacement`; read the outcome with `jobs.GetRepairAsync(hash)`. Reopen after a repair.
+- **Verification:** `BsyncBlobVerification.VerifyAsync(cache, hash, size, budget:, maximumContentBytes:, ...)` needs both a
   time and a byte allowance; only `Verified` proves the hash and length.
-- **Encrypted cache (v1):** `EncryptedBlobCache` wraps a dedicated `FileBlobCache` or `BrowserBlobStore` with an
-  `ILocalKeyProvider`, a versioned `LocalKeyReference` and `PlatformBlobEncryption` or
-  `BrowserBlobEncryption.OpenAsync(js)`; wrap it in `ManagedBlobCache`. Objects are limited to 16 MiB. Rotate with
+- **Encrypted cache (v1):** `BsyncEncryptedBlobCache` wraps a dedicated `BsyncFileBlobCache` or `BsyncBrowserBlobStore` with an
+  `IBsyncLocalKeyProvider`, a versioned `BsyncLocalKeyReference` and `BsyncPlatformBlobEncryption` or
+  `BsyncBrowserBlobEncryption.OpenAsync(js)`; wrap it in `BsyncManagedBlobCache`. Objects are limited to 16 MiB. Rotate with
   `RotateEncryptionAsync(hash)` and keep old key versions until every object has rotated (ADR-025).
-- **Chunked encryption (v2) is experimental.** `ChunkedEncryptedBlobCache` adds bounded chunks, authenticated ranges,
+- **Chunked encryption (v2) is experimental.** `BsyncChunkedEncryptedBlobCache` adds bounded chunks, authenticated ranges,
   resumable rotation, bounded scrubbing (`ScrubAsync`) and quarantine (`RecoverAsync`). Its manifest does not yet bind
   completeness and final length (A9) and it has had no independent cryptography review (R5). Read ADR-028 first.
 - **Retiring a key:** under exclusive account maintenance ownership, scan `GetKeyRetentionPageAsync` to the last page
@@ -305,7 +305,7 @@ and switch.
 #### External file services
 
 [`VersionedFileBlobStore`](../src/Samples/Bsync.Samples.Tasks.Server/VersionedFileBlobStore.cs) is a reference
-`IBlobStore` that bridges the blob routes to an external file service. Implement `IVersionedFileService` only if the
+`IBsyncBlobStore` that bridges the blob routes to an external file service. Implement `IVersionedFileService` only if the
 service offers immutable versions, a trustworthy SHA-256 and length, idempotent completion under a supplied operation
 id, and completion lookup. The adapter persists the operation id before `PutAsync` and calls `FindCompletionAsync` on
 retry, so a lost reply reuses the same version. Derive authority from domain ownership (a file id or hash is not a
@@ -315,7 +315,7 @@ token), acquire service credentials per call, and keep operation ids for your re
 ### Intents and recoverable work
 
 Use an intent when an offline edit is an **action** ("complete", "approve", "send invoice") that must run exactly once
-on the server. Use `RecoverableWorkflow` when local work spans several independently idempotent steps.
+on the server. Use `BsyncRecoverableWorkflow` when local work spans several independently idempotent steps.
 
 #### Modelling actions as intents
 
@@ -330,28 +330,28 @@ An intent is a document in its own collection; replaying state is harmless, repl
 
 1. **Create, never edit.** Later writes to an intent are rejected (`intent-immutable`).
 2. **Execute in the accepting transaction.** The intents write handler changes the application tables and publishes
-   the changed target (`ISyncPublisher.UpsertAsync(scope, document, transaction)`) in one transaction (ADR-014).
+   the changed target (`IBsyncPublisher.UpsertAsync(scope, document, transaction)`) in one transaction (ADR-014).
 3. **Record command identity with the domain change**, not only in transport receipts, so a new operation id cannot
    repeat a command; never purge those identities with receipts.
 4. **Acceptance is not execution.** An intent that cannot run is still accepted, with `State = rejected` and a code.
-5. **Take identity from `SyncWriteContext.Caller`**, never from the payload.
-6. **Wait for missing targets** with `SyncWriteDecision.RetryLater(PushErrorCodes.DependencyMissing)`.
-7. **Sync targets first**: with a `SyncCoordinator`, declare the intents collection `DependsOn` the targets.
+5. **Take identity from `BsyncWriteContext.Caller`**, never from the payload.
+6. **Wait for missing targets** with `BsyncWriteDecision.RetryLater(BsyncPushErrorCodes.DependencyMissing)`.
+7. **Sync targets first**: with a `BsyncCoordinator`, declare the intents collection `DependsOn` the targets.
 
 Show both the sync status (`GetItemStatusAsync`) and the execution state on the document. Reference:
 [`TaskIntent`](../src/Samples/Bsync.Samples.Tasks.Shared/TaskIntent.cs) and
 [`IntentWriteHandler`](../src/Samples/Bsync.Samples.Tasks.Server/IntentWriteHandler.cs).
 
-`IntentRequest` and `IntentDefinition<TPayload>` give you a reusable, versioned request shape (JSON object payloads up
+`BsyncIntentRequest` and `BsyncIntentDefinition<TPayload>` give you a reusable, versioned request shape (JSON object payloads up
 to 64 KiB, at most 64 prerequisite references):
 
 ```csharp
 public sealed record AcknowledgePayload(string Revision);
 [JsonSerializable(typeof(AcknowledgePayload))]
-[JsonSerializable(typeof(IntentRequest))]
+[JsonSerializable(typeof(BsyncIntentRequest))]
 public partial class ActionJson : JsonSerializerContext;
 
-var acknowledge = new IntentDefinition<AcknowledgePayload>(
+var acknowledge = new BsyncIntentDefinition<AcknowledgePayload>(
     "acknowledge-revision", 1, ActionJson.Default.AcknowledgePayload);
 var request = acknowledge.Create(Guid.CreateVersion7().ToString(), "document-7", "r5", new("r5"));
 // Embed request in your replicated action document (Id = request.CommandId) and save it once.
@@ -359,15 +359,15 @@ var request = acknowledge.Create(Guid.CreateVersion7().ToString(), "document-7",
 // and recheck permissions and the target revision inside the execution transaction.
 ```
 
-Delivery uses the ordinary pending-operation queue. `IntentExecutionResult` is server-owned (overwrite submitted
-results); `IntentStatus` keeps transport status and execution result separate, and a null result means unknown. To
+Delivery uses the ordinary pending-operation queue. `BsyncIntentExecutionResult` is server-owned (overwrite submitted
+results); `BsyncIntentStatus` keeps transport status and execution result separate, and a null result means unknown. To
 cancel, send another command referencing the original. The contracts do not deduplicate execution; that is your
 server's command ledger (a generic one is planned, C7).
 
 #### External effects: the outbox recipe
 
 When an accepted command must call an external service, use the optional SQL Server
-[`ExternalEffectOutbox`](../src/Bsync/Bsync.Server.SqlServer/Workflows/ExternalEffectOutbox.cs):
+[`BsyncExternalEffectOutbox`](../src/Bsync/Bsync.Server.SqlServer/Workflows/BsyncExternalEffectOutbox.cs):
 
 - `EnqueueAsync` in the same transaction as the domain change, command identity and queued result. Include your
   environment namespace in the scope so environments never share receiver idempotency keys.
@@ -377,7 +377,7 @@ When an accepted command must call an external service, use the optional SQL Ser
 - Claims last 30 seconds; five failures quarantine a row until you requeue it explicitly. Never delete completed
   identities. Install the table with `InitializeAsync` and register your own host worker.
 
-The `DrainAsync(IExternalEffectReceiver, ...)` overload (`ExternalEffectDelivery`) takes declared receiver
+The `DrainAsync(IBsyncExternalEffectReceiver, ...)` overload (`BsyncExternalEffectDelivery`) takes declared receiver
 capabilities and decides on replay:
 
 | Receiver observation | Next action |
@@ -392,10 +392,10 @@ capabilities and decides on replay:
 #### Recoverable multi-step work
 
 Prefer one aggregate document when an edit needs one atomic local commit. For work spanning collections and blobs,
-`RecoverableWorkflow` records a versioned step definition and progress before each step:
+`BsyncRecoverableWorkflow` records a versioned step definition and progress before each step:
 
 ```csharp
-var workflow = new RecoverableWorkflow(accountMetadata, account);
+var workflow = new BsyncRecoverableWorkflow(accountMetadata, account);
 await workflow.RunAsync(workId, "attachment-publication/1", steps,
     TimeSpan.FromSeconds(20), cancellationToken);
 ```
@@ -414,24 +414,24 @@ periodic cleanup of caches and pins.
 
 #### Account composition and local keys
 
-`AccountComposition` registers an account's resources and opens fresh foreground or headless scopes over the durable
+`BsyncAccountComposition` registers an account's resources and opens fresh foreground or headless scopes over the durable
 catalog and physical locks; register data resources before keys. Deletion takes exclusive ownership: register cache,
 orchestration, scheduler and key callbacks with the coordinator, remove keys last, and make every callback safe to
 replay. Lock and upgrade contracts: ADR-027.
 
-`ILocalKeyProvider.AcquireAsync` retrieves an existing `LocalKeyReference` (account, key id, version) and returns
+`IBsyncLocalKeyProvider.AcquireAsync` retrieves an existing `BsyncLocalKeyReference` (account, key id, version) and returns
 `Available`, `Locked` or `Unavailable`; it never provisions or replaces a key.
 
 - In an `OpenReplica` factory, acquire the exact reference stored with the resource, use `access.Key` only to open,
-  then dispose. A locked key throws `ReplicaKeyUnavailableException`, which the coordinator reports without deleting
+  then dispose. A locked key throws `BsyncReplicaKeyUnavailableException`, which the coordinator reports without deleting
   data.
-- Network credentials are separate (`CredentialRenewal`). The server enforces revocation on reconnect; it cannot erase
+- Network credentials are separate (`BsyncCredentialRenewal`). The server enforces revocation on reconnect; it cannot erase
   content already available offline.
 - **Provision** in the foreground under exclusive setup ownership: generate 32 random bytes, durably record the key
   reference, then store the key. Never overwrite an entry; a missing key is not permission to create a new database.
 
-**MAUI:** `Bsync.Maui`'s `SecureStorageLocalKeys(SecureStorage.Default.GetAsync, SecureStorage.Default.SetAsync)` reads an
-exact key from secure storage (stored under `SecureStorageLocalKeys.StorageName(reference)`, the name the 0.5 sample
+**MAUI:** `Bsync.Maui`'s `BsyncSecureStorageLocalKeys(SecureStorage.Default.GetAsync, SecureStorage.Default.SetAsync)` reads an
+exact key from secure storage (stored under `BsyncSecureStorageLocalKeys.StorageName(reference)`, the name the 0.5 sample
 used) and `ProvisionAsync(reference)` creates one in the foreground; a locked device reads as unavailable, which defers
 background work instead of failing it. Do not use the older
 `SecureReplicaKeys.GetOrCreateAsync` to reopen existing encrypted storage. Locked-device behavior is unverified.
@@ -440,7 +440,7 @@ background work instead of failing it. Do not use the older
 key; a wrong key keeps the existing database. Encryption covers persisted document payloads only (ids, timestamps,
 indexes, orchestration metadata and blobs stay readable), and code running in the origin can read whatever is
 unlocked. An encrypted IndexedDB store refuses plain values (A8); pass the key with the `encryptionKey` parameter of
-`AddBrowserSyncCollection`, and change it with `IndexedDbEncryption.RotateKeyAsync` (keep both keys until it returns;
+`AddBrowserSyncCollection`, and change it with `BsyncIndexedDbEncryption.RotateKeyAsync` (keep both keys until it returns;
 an interrupted rotation resumes when called again). Closed-tab sync
 is unsupported (E5).
 
@@ -448,17 +448,17 @@ is unsupported (E5).
 replica. Tabs announce committed changes to each other over a BroadcastChannel, so a follower's views refresh as soon
 as another tab changes data, and `NotifyLocalWriteAsync` in a follower makes the lease holder push at once. A lost
 message only delays the refresh to the follower's next lease attempt (`FollowerRefresh`) or the push to the holder's
-next interval. Other hosts can pass their own `ISyncPeerChannel` through `SyncSessionOptions.OpenPeerChannel`. The lease
+next interval. Other hosts can pass their own `IBsyncPeerChannel` through `BsyncSessionOptions.OpenPeerChannel`. The lease
 stays with the tab that took it, even while that tab is hidden and throttled.
 
 #### Account maintenance
 
-`AccountMaintenance` runs short, exclusive windows after foreground and background scopes are closed, yielding to
+`BsyncAccountMaintenance` runs short, exclusive windows after foreground and background scopes are closed, yielding to
 urgent work and checkpointing replay-safe pages:
 
 ```csharp
-var runner = new AccountMaintenance(accounts, externalCatalog, timeProvider);
-AccountMaintenanceStep[] steps =
+var runner = new BsyncAccountMaintenance(accounts, externalCatalog, timeProvider);
+BsyncAccountMaintenanceStep[] steps =
 [
     new("package-pins", "1", (scope, page, ct) => packages.ReconcilePinsAsync(scope, page, ct)),
     new("transfer-pins", "1", (scope, page, ct) => transfers.ReconcilePinsAsync(scope, page, ct)),
@@ -496,12 +496,12 @@ Bsync ships no MAUI package. Copy [`MauiSync.cs`](../src/Samples/Bsync.Samples.H
 | Piece | What it does |
 |---|---|
 | `UseMauiLifecycle()` / `MauiSync.AttachAsync(session)` | Sync when internet returns, pause when windows stop, resume and sync when they return. |
-| `MauiSync.RunInBackgroundAsync(session, account, budget)` | One budgeted sync for a WorkManager or BGTaskScheduler task; report `SyncResult.HasRemainingWork` to the scheduler. |
-| `SecureStorageLocalKeys.AcquireAsync(reference)` (`Bsync.Maui`) | Reads an existing versioned key (see above). |
+| `MauiSync.RunInBackgroundAsync(session, account, budget)` | One budgeted sync for a WorkManager or BGTaskScheduler task; report `BsyncResult.HasRemainingWork` to the scheduler. |
+| `BsyncSecureStorageLocalKeys.AcquireAsync(reference)` (`Bsync.Maui`) | Reads an existing versioned key (see above). |
 
 ```csharp
-builder.Services.AddLocalSyncCollection<Note>(_ => new SyncSessionOptions<Note> { /* ... */ }.UseMauiLifecycle());
-using var key = await new SecureStorageLocalKeys(SecureStorage.Default.GetAsync).AcquireAsync(keyReference);
+builder.Services.AddLocalSyncCollection<Note>(_ => new BsyncSessionOptions<Note> { /* ... */ }.UseMauiLifecycle());
+using var key = await new BsyncSecureStorageLocalKeys(SecureStorage.Default.GetAsync).AcquireAsync(keyReference);
 var result = await MauiSync.RunInBackgroundAsync(session, account, TimeSpan.FromSeconds(25));
 ```
 
@@ -509,7 +509,7 @@ Connectivity is a hint; the session still reconciles on its interval. Only the W
 
 #### Background dispatch
 
-`BackgroundWorkDispatcher.RequestAsync` persists a request before calling an `IBackgroundWorkScheduler`; `Scheduled`
+`BsyncBackgroundWorkDispatcher.RequestAsync` persists a request before calling an `IBsyncBackgroundWorkScheduler`; `Scheduled`
 means a host accepted it, not that it ran. OS workers and the foreground fallback both call
 `RunAsync(account, budget, execute)`, whose callback opens a fresh account scope, gets keys and credentials and does
 bounded work. An execution lease and generation fence stop competing or stale runners.
@@ -521,7 +521,7 @@ with `-p:BsyncMauiPlatforms=true` on a host with those workloads (only `net10.0`
 [`Bsync.Samples.Background.Apple`](../src/Samples/Bsync.Samples.Background.Apple) use it and build with
 `-p:NativeBackgroundTarget=net10.0-android` or `net10.0-ios` on an equipped host, or via the manually dispatched
 [`bsync-native-background.yml`](../../.github/workflows/bsync-native-background.yml) workflow. At bootstrap, including headless relaunch, configure
-`BackgroundSyncRuntime.Current` with:
+`BsyncBackgroundSyncRuntime.Current` with:
 
 - an account resolver that reads the durable catalog, refuses deleted or signed-out accounts, takes the account
   lifetime lock and opens a **fresh** scope with existing keys (never create a key headlessly);
@@ -547,7 +547,7 @@ KeyUnavailable and keep work, never prompt headlessly.
 
 #### iOS background downloads (opt-in)
 
-`UrlSessionBackgroundDownloads` with a per-account `BackgroundDownloadInbox` downloads large files through a background
+`UrlSessionBackgroundDownloads` with a per-account `BsyncBackgroundDownloadInbox` downloads large files through a background
 URLSession. Background uploads are not supported.
 
 1. On **every** launch, construct one inbox and one `UrlSessionBackgroundDownloads` per active account from the durable catalog.
@@ -582,11 +582,11 @@ carries document contents, document or account ids, hashes or endpoints.
 
 ```csharp
 builder.Services.AddOpenTelemetry()
-    .WithTracing(t => t.AddSource(SyncDiagnostics.SourceName))                         // "Bsync"
-    .WithMetrics(m => m.AddMeter(SyncDiagnostics.SourceName, SyncEndpoints.MeterName)); // + "Bsync.Server"
+    .WithTracing(t => t.AddSource(BsyncDiagnostics.SourceName))                         // "Bsync"
+    .WithMetrics(m => m.AddMeter(BsyncDiagnostics.SourceName, BsyncEndpoints.MeterName)); // + "Bsync.Server"
 ```
 
-Name each engine with `SyncOptions<T>.DiagnosticsName` (low cardinality). In-process OpenTelemetry export is tested;
+Name each engine with `BsyncOptions<T>.DiagnosticsName` (low cardinality). In-process OpenTelemetry export is tested;
 export to a networked OTLP collector and browser-side export are not verified.
 
 #### Client (`Bsync` meter)
@@ -606,7 +606,7 @@ export to a networked OTLP collector and browser-side export are not verified.
 Spans `bsync.sync`, `bsync.pull` and `bsync.push` carry counts and `result`; failures set error status and
 `error.type`, and resets add a `bsync.reset` event. Session logs (category `Bsync.SyncSession`): `SyncStateChanged`
 (1), `SyncProtocolError` (2) and `SyncUnexpectedError` (3; the session reports `AttentionRequired`, keeps work and
-retries). Override the logger with `SyncSessionOptions.Logger`.
+retries). Override the logger with `BsyncSessionOptions.Logger`.
 
 #### Server (`Bsync.Server` meter and log category)
 
@@ -625,14 +625,14 @@ retries). Override the logger with `SyncSessionOptions.Logger`.
 Logs: `SyncRequestRefused` (1; Information for 4xx, Warning for 5xx) and `SyncAuthorityFailed` (2, Error; the client
 gets a retryable `503 unavailable`).
 
-Tracing: the `Bsync.Server` activity source (`SyncEndpoints.ActivitySourceName`) starts one activity per pull, push,
+Tracing: the `Bsync.Server` activity source (`BsyncEndpoints.ActivitySourceName`) starts one activity per pull, push,
 pull batch and batch part (`bsync pull`, `bsync push`, `bsync pull-batch`), tagged like the metrics, with an error status
 for any result other than `ok`. Add the source to your OpenTelemetry tracer (`AddSource("Bsync.Server")`) and the meter
 (`AddMeter("Bsync.Server")`). Feed-lock wait and replication lag per scope are not measured yet (O1).
 
 #### Offline metrics
 
-Create one `OfflineMetrics` per account metadata store per process, call `RefreshAsync` periodically with a record
+Create one `BsyncOfflineMetrics` per account metadata store per process, call `RefreshAsync` periodically with a record
 limit, and dispose on account close. Callbacks read cached aggregates only.
 
 | Metric | Meaning |
@@ -653,10 +653,10 @@ so filter by operation and never sum them (ADR-030 to ADR-034).
 
 #### Replica audit and diagnostic export
 
-- With `SyncEndpointOptions.ReplicaAudit` (`InMemorySyncReplicaAudit` or `SqlServerReplicaAudit`, table
+- With `BsyncEndpointOptions.ReplicaAudit` (`BsyncInMemorySyncReplicaAudit` or `BsyncSqlServerReplicaAudit`, table
   `bsync.replica_acknowledgements`), the server records which checkpoint each replica reached; `GetAsync(replica)`
   proves what a device held and when. Purge by age.
-- `await OfflineDiagnosticExport.ExportJsonAsync(accountMetadata, recordLimit: 1000)` returns allowlisted aggregate
+- `await BsyncOfflineDiagnosticExport.ExportJsonAsync(accountMetadata, recordLimit: 1000)` returns allowlisted aggregate
   counts only (transfers, workflows, background, cache, read models), never identities, endpoints, payloads or error
   text. The scan is bounded (1–10,000 records, `Truncated` when partial) and live, not a snapshot. Aggregate volumes
   are still application data.
@@ -725,8 +725,8 @@ never removed. With read membership (ADR-015), removals arrive as ordinary chang
 Symptoms: `SqliteException` 11 (`SQLITE_CORRUPT`) or 26 (`SQLITE_NOTADB`).
 
 1. Stop the engine and dispose the store.
-2. `var problems = await SqliteStoreRecovery.CheckAsync(path);` (empty means sound).
-3. `var report = await SqliteStoreRecovery.RebuildAsync(path);` (`DamagedCopy`, `SalvagedRecords`,
+2. `var problems = await BsyncSqliteStoreRecovery.CheckAsync(path);` (empty means sound).
+3. `var report = await BsyncSqliteStoreRecovery.RebuildAsync(path);` (`DamagedCopy`, `SalvagedRecords`,
    `DiscardedRecords`, `ReadError`, `Complete`).
 4. Reopen (a new replica id, so derive the clock node from the new incarnation) and sync.
 
@@ -739,8 +739,8 @@ holds user data: protect it and delete it when support is done.
 If the browser evicts IndexedDB or the user clears site data, the replica repopulates from the server, but
 **unsynchronized work is lost**. The browser registration asks for persistent storage when it opens a replica and, after
 a refusal, again every `PersistenceRetryInterval` (one hour), because browsers grant it later (Chromium once the site is
-installed or used often; Firefox asks the user). `SyncStatus.PersistentStorage` reports the answer, `SyncStatus.Storage`
-the browser's estimate of use and quota, and `SyncStatus.StorageNearlyFull` turns on at `StorageWarningFraction` (80 %)
+installed or used often; Firefox asks the user). `BsyncStatus.PersistentStorage` reports the answer, `BsyncStatus.Storage`
+the browser's estimate of use and quota, and `BsyncStatus.StorageNearlyFull` turns on at `StorageWarningFraction` (80 %)
 of the quota (E3). Show them, and sync and free space before the quota runs out.
 
 - **Safari and other WebKit browsers** delete all script-writable storage of a site the user has not interacted with
@@ -756,10 +756,10 @@ of the quota (E3). Show them, and sync and free space before the quota runs out.
 
 | Situation | How to see it | What to do |
 |---|---|---|
-| Rejected change | `GetRejectedAsync`, `SyncItemState.Rejected` | Fix the cause, then `RetryRejectedAsync` / `RetryAsync`, or `RevertAsync`. |
-| Kept conflict | `GetConflictsAsync`, `SyncItemState.Conflicted` | `ResolveConflictAsync` (e.g. `ThreeWayMerge`) or `DiscardConflictAsync`. |
-| Transient failures | `SyncStatus.State` `Offline` | Nothing; the session backs off and honors `Retry-After`. |
-| `upgrade-required` | `SyncStatus.State` `AttentionRequired` | Ship the app update; local work is kept. |
+| Rejected change | `GetRejectedAsync`, `BsyncItemState.Rejected` | Fix the cause, then `RetryRejectedAsync` / `RetryAsync`, or `RevertAsync`. |
+| Kept conflict | `GetConflictsAsync`, `BsyncItemState.Conflicted` | `ResolveConflictAsync` (e.g. `BsyncThreeWayMerge`) or `DiscardConflictAsync`. |
+| Transient failures | `BsyncStatus.State` `Offline` | Nothing; the session backs off and honors `Retry-After`. |
+| `upgrade-required` | `BsyncStatus.State` `AttentionRequired` | Ship the app update; local work is kept. |
 | Held by `ReadyToPush` | Item stays `Pending` | Check transfer jobs and credentials. |
 | Moving work to a new store | `ExportLocalChangesAsync` | `ImportLocalChangesAsync`, then sync. |
 
@@ -769,25 +769,25 @@ repeated `SyncAuthorityFailed` logs (A3).
 #### 7. Schema roll-outs
 
 - **Store schema** upgrades in place on first open and keeps pending work; a database from a newer app is refused
-  untouched (`SqliteStoreSchemaException`, IndexedDB `outdated`). Never share one database between app versions.
+  untouched (`BsyncSqliteStoreSchemaException`, IndexedDB `outdated`). Never share one database between app versions.
 - **Domain schema:** deploy a server with `SupportedSchemas = { "notes-v1", "notes-v2" }`, ship the app with
   `SchemaId = "notes-v2"`, and drop `notes-v1` when old clients are gone (they stop with `upgrade-required`).
-- Keep documents JSON-compatible (`[JsonPropertyName]`, `[JsonExtensionData]`, `DocumentUpgrade.TryTake` in
+- Keep documents JSON-compatible (`[JsonPropertyName]`, `[JsonExtensionData]`, `BsyncDocumentUpgrade.TryTake` in
   `IJsonOnDeserialized`) and drain upload queues before changing a shape.
 - **Schema histories (C5):** describe each shape change once and let the server serve every client in its own shape:
 
   ```csharp
-  var notes = new SyncSchemaMigrations("notes-v2",
+  var notes = new BsyncSchemaMigrations("notes-v2",
   [
-      SyncSchemaMigration.KeepingUnknown("notes-v1", "notes-v2",
+      BsyncSchemaMigration.KeepingUnknown("notes-v1", "notes-v2",
           up: d => { d["Heading"] = d["Title"]?.DeepClone(); d.Remove("Title"); },
           down: d => { d["Title"] = d["Heading"]?.DeepClone(); d.Remove("Heading"); d.Remove("Done"); }),
   ]);
-  app.MapBsync(schemas => new SyncEndpointOptions { SupportedSchemas = schemas, Migrations = [notes], ResolveScope = … });
+  app.MapBitBsync(schemas => new BsyncEndpointOptions { SupportedSchemas = schemas, Migrations = [notes], ResolveScope = … });
   ```
 
   Stored documents stay in the current shape; a version 1 client's edit keeps `Done`, which it does not know. On the
-  device, `SyncOptions.Upgrade` converts what an older app stored on read and before push, and
+  device, `BsyncOptions.Upgrade` converts what an older app stored on read and before push, and
   `engine.UpgradeStoredAsync(after)` rewrites the replica in pages when convenient.
 
 #### 8. Capacity (SQL Server)
@@ -799,7 +799,7 @@ one `bsync.document_access` row per principal per document with read membership.
 
 #### Operator API (O2)
 
-`app.MapBsyncAdmin(replicaAudit).RequireAuthorization("operators")` maps, under `sync/admin`:
+`app.MapBitBsyncAdmin(replicaAudit).RequireAuthorization("operators")` maps, under `sync/admin`:
 
 | Route | Answer |
 |---|---|
@@ -812,7 +812,7 @@ It reaches every tenant: never map it without an operator policy.
 
 #### 9. Rate limits and quotas (O4)
 
-The route group that `MapSyncCollection` or `MapSyncCollections` returns takes ASP.NET Core's rate limiter. Partition by
+The route group that `MapBitBsyncCollection` or `MapBitBsyncCollections` returns takes ASP.NET Core's rate limiter. Partition by
 what you want to protect: the scope (a tenant's share of the database) and the principal (one device or user that
 misbehaves). Push and pull are cheap to retry, so answer limits with `429` and a `Retry-After`; the replica backs off
 and resends the same operation ids, so nothing is lost or applied twice.
@@ -839,7 +839,7 @@ builder.Services.AddRateLimiter(limits =>
 });
 
 app.UseRateLimiter();
-app.MapSyncCollections(options, group => group.Add("notes", authority, json))
+app.MapBitBsyncCollections(options, group => group.Add("notes", authority, json))
    .RequireRateLimiting("bsync-tenant")
    .RequireRateLimiting("bsync-user");
 ```
@@ -854,7 +854,7 @@ app.MapSyncCollections(options, group => group.Add("notes", authority, json))
 
 #### 10. Production checklist
 
-- A database authority (PostgreSQL or SQL Server). `InMemorySyncServer` and `ScopedAuthority` are for tests, samples
+- A database authority (PostgreSQL or SQL Server). `BsyncInMemorySyncServer` and `BsyncScopedAuthority` are for tests, samples
   and in-process hosting: they keep everything in memory forever and sort whole collections under one lock (P8).
 - Backups and a **tested** restore that starts a new epoch with a version floor.
 - Receipt retention longer than the longest offline period; a tombstone retention users understand.
@@ -875,8 +875,8 @@ publishing is always a separate, explicitly authorized step.
    Never reuse or move a tag.
 4. Run the [Bsync release candidate workflow](../../.github/workflows/bsync-release.yml) on the tag (pushing the tag
    starts it). It checks clean source and version metadata, tests core and
-   encrypted SQLite, packs the nine portable packages (`Bsync`, `Bsync.Attachments`, `Bsync.Offline`, `Bsync.Blazor`, `Bsync.Server.AspNetCore`, `Bsync.Server.EntityFrameworkCore`,
-   `Bsync.Server.PostgreSql`, `Bsync.Server.SqlServer`, `Bsync.Storage.Sqlite`), verifies provenance and runs
+   encrypted SQLite, packs the ten portable packages (`Bsync`, `Bsync.Attachments`, `Bsync.Offline`, `Bsync.Blazor`, `Bsync.Server.AspNetCore`, `Bsync.Server.EntityFrameworkCore`,
+   `Bsync.Server.PostgreSql`, `Bsync.Server.SqlServer`, `Bsync.Storage.Sqlite`, `Bsync.Testing`), verifies provenance and runs
    package-only conformance and web smoke tests.
 5. Review the `bsync-release-candidate` (packages, symbols, `provenance.json`) and `bsync-release-test-evidence` artifacts.
 6. Publish to NuGet manually (ADR-012); no workflow publishes. Nightly previews ([`bsync-nightly.yml`](../../.github/workflows/bsync-nightly.yml),
@@ -901,7 +901,7 @@ re-read).
 
 ```powershell
 python -m unittest discover -s scripts -p 'test_*.py' -v
-# Repeat for each of the nine packages listed in scripts/release.py:
+# Repeat for each of the ten packages listed in scripts/release.py:
 dotnet pack src/Bsync/Bsync -c Release -o artifacts/packages -p:VersionSuffix=local.1 -p:ContinuousIntegrationBuild=true
 python scripts/release.py manifest --version 0.6.0-local.1
 $packageCommit = git rev-parse HEAD
@@ -1051,35 +1051,35 @@ No document wire or schema change; new APIs are additive. Behaviour changes to c
 
 Apart from the fail-closed endpoints below, the public APIs add to 0.5.0. Everything new is experimental.
 
-- **Sync and blob routes fail closed (A1).** `SyncEndpointOptions.ResolveScope` is now required, so code that relied on
+- **Sync and blob routes fail closed (A1).** `BsyncEndpointOptions.ResolveScope` is now required, so code that relied on
   the old `"default"` scope stops compiling. Resolve the scope from a tenant or user claim, or, only when every caller may
-  share one data set, use `ResolveScope = SyncEndpointOptions.SharedScope()` (mapping then logs a warning). Anonymous
+  share one data set, use `ResolveScope = BsyncEndpointOptions.SharedScope()` (mapping then logs a warning). Anonymous
   callers now get `401 unauthorized` on every route even without `.RequireAuthorization()`; set `AllowAnonymous = true`
   for public data, demos and tests.
 
-- **Packages split (D1, breaking).** Blob caches, transfers, encryption, the `Attachments` facade and account maintenance
+- **Packages split (D1, breaking).** Blob caches, transfers, encryption, the `BsyncAttachments` facade and account maintenance
   moved to `Bsync.Attachments`; offline packages, workflows, read models, background dispatch and the diagnostics export
   moved to `Bsync.Offline`. Namespaces did not change. If a project uses those types and references only `Bsync`, add
   the package (`Bsync.Offline` brings `Bsync.Attachments`); `Bsync.Blazor`, `Bsync.Storage.Sqlite` and
   `Bsync.Server.AspNetCore` already depend on `Bsync.Attachments`. Replace `OfflineDiagnosticExport.ReadJson` with
-  `OfflineDiagnosticReport.ReadJson`.
+  `BsyncOfflineDiagnosticReport.ReadJson`.
 
 - **Sync rules (C1).** Instead of `Readers` and `PrincipalKey`, a collection can replicate by rules that replicas
   subscribe to on demand:
 
   ```csharp
-  var rules = new SyncRules<TaskItem>()
+  var rules = new BsyncRules<TaskItem>()
       .Add("project", t => t.ProjectId, (caller, projectId) => caller.Principal.HasClaim("project", projectId))
       .AddForCaller("mine", t => t.AssigneeId, caller => caller.Principal.FindFirst("sub")?.Value);
   bsync.AddCollection<TaskItem>("tasks", json, configure: c => c with { Rules = rules });
 
-  // Client: inject SyncSubscriptions<TaskItem>.
+  // Client: inject BsyncSubscriptions<TaskItem>.
   subscriptions.Subscribe("mine");
   subscriptions.Subscribe("project", projectId);   // downloads that project's tasks
   subscriptions.Unsubscribe("project", projectId); // evicts those no other subscription holds
   ```
 
-  Upload local changes before unsubscribing (`SyncSession.SyncAsync`), since an evicted document with pending changes is
+  Upload local changes before unsubscribing (`BsyncSession.SyncAsync`), since an evicted document with pending changes is
   parked as `forbidden`. Rule values longer than an id or with control characters are hashed: they replicate, but cannot
   authorize writes on their own.
 
@@ -1087,28 +1087,28 @@ Apart from the fail-closed endpoints below, the public APIs add to 0.5.0. Everyt
   the entity set instead of writing a handler and publisher by hand:
 
   ```csharp
-  var orders = new SyncEntitySet<OrderDocument, Order> { ScopeOf = o => o.TenantId, AssignScope = (o, scope) => o.TenantId = scope };
+  var orders = new BsyncEntitySet<OrderDocument, Order> { ScopeOf = o => o.TenantId, AssignScope = (o, scope) => o.TenantId = scope };
   bsync.UsePostgreSql(dataSource).AddCollection<OrderDocument>("orders", json,
       configure: c => c.WithEntityFramework(connection => new AppDb(new DbContextOptionsBuilder<AppDb>().UseNpgsql(connection).Options), orders));
   // Elsewhere in the application:
-  await db.SaveChangesAndPublishAsync(SyncProjection.For(orders, authority));   // authority: ISyncPublisher<OrderDocument>
+  await db.SaveChangesAndPublishAsync(BsyncProjection.For(orders, authority));   // authority: IBsyncPublisher<OrderDocument>
   ```
 
   Rows are keyed by their primary key alone, so the same id cannot live in two scopes; to move a row between scopes,
   delete and add it. With a retrying execution strategy, wrap the save in `CreateExecutionStrategy().ExecuteAsync`.
 
 - **Live pages on one connection (C2).** A group of collections now also offers `POST {prefix}/stream`. Clients
-  registered with `AddBsync` and more than one collection (or transports sharing one `HttpPullBatch`) open one stream per
+  registered with `AddBitBsyncServices` and more than one collection (or transports sharing one `BsyncHttpPullBatch`) open one stream per
   account instead of a hint stream per collection; it carries the changed pages themselves, so a change reaches a live
   client without a pull request. Count the connection in your load-balancer timeouts and limits like a hint stream
-  (`MaxHintStreamLifetime` applies). `HttpPullBatch.StreamRequests` and `StreamedPages` show it working.
+  (`MaxHintStreamLifetime` applies). `BsyncHttpPullBatch.StreamRequests` and `StreamedPages` show it working.
 
-- **`ServerSyncCollection` notifications are asynchronous** (P15): a subscriber is called once per burst of commits,
+- **`BsyncServerSyncCollection` notifications are asynchronous** (P15): a subscriber is called once per burst of commits,
   about 50 ms later (`ChangeNotificationDelay`), on a thread-pool thread, not inside the committing call. Components
   already dispatch with `InvokeAsync`; code that read a counter right after a write must wait for it.
 - **Encrypted blobs and protected metadata use per-context subkeys** (B12). Data written by 0.6.0 cannot be read by
   0.5.0 (it would fail authentication, never return wrong bytes); 0.6.0 reads everything older. Upgrade every process and
-  tab sharing encrypted caches together. Remove `BudgetedBlobEncryption` and its ledger when convenient; it still works
+  tab sharing encrypted caches together. Remove `BsyncBudgetedBlobEncryption` and its ledger when convenient; it still works
   but is obsolete, and its ledger records can be deleted once no older process uses the key.
 - **Authority schemas: PostgreSQL 2 → 3, SQL Server 3 → 4** (P1–P5). Both upgrade in place under a lock on first
   start. PostgreSQL 3 rebuilds `bs_documents`, `bs_receipts` and `bs_document_access` keyed by an integer feed id, so
@@ -1123,7 +1123,7 @@ Apart from the fail-closed endpoints below, the public APIs add to 0.5.0. Everyt
   documents.
 - **Lock timeout** (P1): a push that waits more than `LockTimeout` (10 s) for its feed is answered `unavailable` and
   retried by the replica. Set `TimeSpan.Zero` to wait as before.
-- **Retention runs on one instance** (P4): with PostgreSQL or SQL Server, `SyncRetention` keeps its samples in the
+- **Retention runs on one instance** (P4): with PostgreSQL or SQL Server, `BsyncRetention` keeps its samples in the
   database and purges receipts of every kind by age (`ReceiptHorizon`, default `MaxOfflineHorizon`), measured by the
   database's clock. After the upgrade, nothing is purged until one horizon has passed, as after any restart before.
 - **Write handlers see feed rows at the end** (D8): SQL Server and PostgreSQL now write their own feed rows after all
@@ -1135,8 +1135,8 @@ Apart from the fail-closed endpoints below, the public APIs add to 0.5.0. Everyt
   `CanChangeReaders`; without it, every current reader may change a document's readers.
 - **Throwing hooks reject one operation** (A3): a `Validator`, `CanWrite` or write handler that throws now rejects its
   operation with `server-error` instead of failing the request with 503. To make the replica retry, throw a database or
-  I/O exception or return `SyncWriteDecision.RetryLater`.
-- **Custom `ILocalStore` implementations** get three members with default implementations: `CountLiveAsync` (pages
+  I/O exception or return `BsyncWriteDecision.RetryLater`.
+- **Custom `IBsyncLocalStore` implementations** get three members with default implementations: `CountLiveAsync` (pages
   through the documents), `GetStaleAsync(generation, limit, afterId)` (reads every stale record) and
   `PrepareIndexAsync` (false: no stored index keys). Override them with a database count, a keyset continuation and,
   for a store with index keys, a check (and rebuild) of those keys; the shared conformance cases check the first two.
@@ -1248,7 +1248,7 @@ so no network was involved. SQLite used `synchronous=FULL` unless noted. Numbers
 | Allocated per pushed document | 14.5 KB | 47.2 KB (23.6 KB in 0.6.0, same benchmark, `push-alloc sqlite-full`) |
 | SQLite file size, 10,000 clean docs | – | 14.5 MB (1,445 B/doc) |
 | Peak working set, open SQLite replica and read one page, 10k / 50k docs | – | 63.6 MiB / 154.9 MiB |
-| `ThreeWayMerge.Merge`, ~1 KiB doc | 12.6 µs | – |
+| `BsyncThreeWayMerge.Merge`, ~1 KiB doc | 12.6 µs | – |
 
 | Authority throughput, 16 sessions × 500 docs | Push, shared feed | Push, feed per session | Pull, feed per session |
 |---|---:|---:|---:|

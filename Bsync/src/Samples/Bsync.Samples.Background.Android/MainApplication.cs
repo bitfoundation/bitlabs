@@ -1,9 +1,8 @@
 using Android.App;
 using Android.Runtime;
-using Bsync.Maui;
-using Bsync.Samples.NativeBackground;
+using Bit.Bsync.Samples.NativeBackground;
 
-namespace Bsync.Samples.Background.Android;
+namespace Bit.Bsync.Samples.Background.Android;
 
 [Application]
 public sealed class MainApplication(nint handle, JniHandleOwnership ownership) : Application(handle, ownership)

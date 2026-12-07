@@ -1,126 +1,124 @@
-using Bsync.Client;
-using Bsync.Maui;
-using Bsync.Samples.NativeBackground;
-using Bsync.Storage;
-using Xunit;
+using Bit.Bsync.Samples.NativeBackground;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests;
+namespace Bit.Bsync.Tests;
 
+[TestClass]
 public sealed class BackgroundSyncRuntimeTests
 {
-    private readonly AccountScope _account = new("app", "test", "alice");
-    private readonly InMemoryOrchestrationStore _catalog = new();
+    private readonly BsyncAccountScope _account = new("app", "test", "alice");
+    private readonly BsyncInMemoryOrchestrationStore _catalog = new();
 
-    [Fact]
+    [TestMethod]
     public async Task ReferenceDownloadHostResumesReceiptsAndDeletionFencesEveryReopen()
     {
         var directory = Directory.CreateTempSubdirectory("bsync-native-download-host-").FullName;
         try
         {
             var host = new HeadlessSampleHost(directory);
-            Assert.Null(await host.OpenDownloadsAsync());
+            Assert.IsNull(await host.OpenDownloadsAsync());
             await host.RequestDemoAsync(new Unsupported());
-            var registration = await host.OpenDownloadsAsync(); Assert.NotNull(registration);
+            var registration = await host.OpenDownloadsAsync(); Assert.IsNotNull(registration);
             var hash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(new byte[] { 1, 2, 3 }));
             var id = await registration.Inbox.PrepareAsync(hash, 3, "example");
             var downloaded = Path.Combine(directory, "os-temp"); await File.WriteAllBytesAsync(downloaded, [1, 2, 3]);
             await registration.Inbox.AcceptAsync(id, downloaded, 200);
             await registration.DisposeAsync();
             host = new HeadlessSampleHost(directory);
-            registration = await host.OpenDownloadsAsync(); Assert.NotNull(registration);
-            Assert.Equal(1, await registration.Inbox.DrainAsync(host.OpenDownloadScopeAsync));
-            Assert.True((await registration.Inbox.GetAsync(id))!.Imported);
+            registration = await host.OpenDownloadsAsync(); Assert.IsNotNull(registration);
+            Assert.AreEqual(1, await registration.Inbox.DrainAsync(host.OpenDownloadScopeAsync));
+            Assert.IsTrue((await registration.Inbox.GetAsync(id))!.Imported);
             var canceled = false;
             await host.DeleteDemoAsync(async () =>
             {
-                Assert.Null(await host.OpenDownloadScopeAsync(HeadlessSampleHost.DemoAccount.StorageKey, default));
+                Assert.IsNull(await host.OpenDownloadScopeAsync(HeadlessSampleHost.DemoAccount.StorageKey, default));
                 canceled = true; await registration.DisposeAsync();
             });
-            Assert.True(canceled); Assert.False(Directory.Exists(host.DownloadDirectory));
-            Assert.Null(await new HeadlessSampleHost(directory).OpenDownloadsAsync());
-            Assert.Equal(BackgroundWorkOutcome.DeferredByHost, await host.RequestDemoAsync(new Unsupported()));
+            Assert.IsTrue(canceled); Assert.IsFalse(Directory.Exists(host.DownloadDirectory));
+            Assert.IsNull(await new HeadlessSampleHost(directory).OpenDownloadsAsync());
+            Assert.AreEqual(BsyncBackgroundWorkOutcome.DeferredByHost, await host.RequestDemoAsync(new Unsupported()));
             await host.DeleteDemoAsync(() => Task.CompletedTask);
         }
         finally
         {
-            await Bsync.Storage.Sqlite.SqliteStorePool.DeleteDatabaseAsync(Path.Combine(directory, "catalog.db"));
+            await BsyncSqliteStorePool.DeleteDatabaseAsync(Path.Combine(directory, "catalog.db"));
             Directory.Delete(directory, true);
         }
     }
 
-    [Fact]
+    [TestMethod]
     public async Task ForegroundFallbackOpensFreshScopesAndCompletesDurableDeferredWorkOnce()
     {
-        var dispatcher = new BackgroundWorkDispatcher(_catalog);
-        Assert.Equal(BackgroundWorkOutcome.Unsupported, await dispatcher.RequestAsync(new(_account, 0, new()), new Unsupported()));
+        var dispatcher = new BsyncBackgroundWorkDispatcher(_catalog);
+        Assert.AreEqual(BsyncBackgroundWorkOutcome.Unsupported, await dispatcher.RequestAsync(new(_account, 0, new()), new Unsupported()));
         var opened = 0; var disposed = 0; var effects = 0;
-        var runtime = new BackgroundSyncRuntime((key, _) =>
+        var runtime = new BsyncBackgroundSyncRuntime((key, _) =>
         {
-            Assert.Equal(_account.StorageKey, key); opened++;
-            return Task.FromResult<IBackgroundAccountScope?>(new Scope(_account, dispatcher,
-                _ => { effects++; return Task.FromResult(BackgroundWorkOutcome.Completed); }, () => disposed++));
+            Assert.AreEqual(_account.StorageKey, key); opened++;
+            return Task.FromResult<IBsyncBackgroundAccountScope?>(new Scope(_account, dispatcher,
+                _ => { effects++; return Task.FromResult(BsyncBackgroundWorkOutcome.Completed); }, () => disposed++));
         }, _ => Task.FromResult<IReadOnlyList<string>>([_account.StorageKey]));
-        Assert.True(await runtime.ReconcileAsync(TimeSpan.FromSeconds(5), default));
-        Assert.False((await dispatcher.GetAsync(_account))!.Pending);
-        Assert.True(await runtime.ReconcileAsync(TimeSpan.FromSeconds(5), default));
-        Assert.Equal(2, opened); Assert.Equal(2, disposed); Assert.Equal(1, effects);
+        Assert.IsTrue(await runtime.ReconcileAsync(TimeSpan.FromSeconds(5), default));
+        Assert.IsFalse((await dispatcher.GetAsync(_account))!.Pending);
+        Assert.IsTrue(await runtime.ReconcileAsync(TimeSpan.FromSeconds(5), default));
+        Assert.AreEqual(2, opened); Assert.AreEqual(2, disposed); Assert.AreEqual(1, effects);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task ExpirationJoinsAccountScopeAndRetainsPendingWork()
     {
-        var dispatcher = new BackgroundWorkDispatcher(_catalog);
+        var dispatcher = new BsyncBackgroundWorkDispatcher(_catalog);
         await dispatcher.RequestAsync(new(_account, 0, new()), new Unsupported());
         var stopped = false; var disposed = false;
-        var runtime = new BackgroundSyncRuntime((_, _) => Task.FromResult<IBackgroundAccountScope?>(new Scope(_account, dispatcher, async ct =>
+        var runtime = new BsyncBackgroundSyncRuntime((_, _) => Task.FromResult<IBsyncBackgroundAccountScope?>(new Scope(_account, dispatcher, async ct =>
         {
-            try { await Task.Delay(Timeout.Infinite, ct); return BackgroundWorkOutcome.Completed; }
+            try { await Task.Delay(Timeout.Infinite, ct); return BsyncBackgroundWorkOutcome.Completed; }
             finally { stopped = true; }
-        }, () => { Assert.True(stopped); disposed = true; })), _ => Task.FromResult<IReadOnlyList<string>>([_account.StorageKey]));
-        Assert.False(await runtime.ReconcileAsync(TimeSpan.FromMilliseconds(100), default));
-        Assert.True(disposed);
-        Assert.True((await dispatcher.GetAsync(_account))!.Pending);
+        }, () => { Assert.IsTrue(stopped); disposed = true; })), _ => Task.FromResult<IReadOnlyList<string>>([_account.StorageKey]));
+        Assert.IsFalse(await runtime.ReconcileAsync(TimeSpan.FromMilliseconds(100), default));
+        Assert.IsTrue(disposed);
+        Assert.IsTrue((await dispatcher.GetAsync(_account))!.Pending);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task AccountOpeningSharesTheWorkerDeadline()
     {
         var stopped = false;
-        var runtime = new BackgroundSyncRuntime(async (_, ct) =>
+        var runtime = new BsyncBackgroundSyncRuntime(async (_, ct) =>
         {
             try { await Task.Delay(Timeout.Infinite, ct); return null; }
             finally { stopped = true; }
         }, _ => Task.FromResult<IReadOnlyList<string>>([]));
-        Assert.Equal(BackgroundWorkOutcome.Canceled, await runtime.RunAsync(_account.StorageKey, TimeSpan.FromMilliseconds(100), default));
-        Assert.True(stopped);
+        Assert.AreEqual(BsyncBackgroundWorkOutcome.Canceled, await runtime.RunAsync(_account.StorageKey, TimeSpan.FromMilliseconds(100), default));
+        Assert.IsTrue(stopped);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task WrongAccountAndLockedKeysCannotExecuteOrClearWork()
     {
-        var dispatcher = new BackgroundWorkDispatcher(_catalog);
+        var dispatcher = new BsyncBackgroundWorkDispatcher(_catalog);
         await dispatcher.RequestAsync(new(_account, 0, new()), new Unsupported());
         var calls = 0; var disposed = false;
-        var runtime = new BackgroundSyncRuntime((_, _) => Task.FromResult<IBackgroundAccountScope?>(new Scope(new("app", "test", "bob"), dispatcher,
-            _ => { calls++; return Task.FromResult(BackgroundWorkOutcome.Completed); }, () => disposed = true)), _ => Task.FromResult<IReadOnlyList<string>>([]));
-        Assert.Equal(BackgroundWorkOutcome.Failed, await runtime.RunAsync(_account.StorageKey, TimeSpan.FromSeconds(1), default));
-        Assert.True(disposed); Assert.Equal(0, calls);
-        runtime = new((_, _) => throw new ReplicaKeyUnavailableException(true), _ => Task.FromResult<IReadOnlyList<string>>([]));
-        Assert.Equal(BackgroundWorkOutcome.KeyUnavailable, await runtime.RunAsync(_account.StorageKey, TimeSpan.FromSeconds(1), default));
-        Assert.True((await dispatcher.GetAsync(_account))!.Pending);
+        var runtime = new BsyncBackgroundSyncRuntime((_, _) => Task.FromResult<IBsyncBackgroundAccountScope?>(new Scope(new("app", "test", "bob"), dispatcher,
+            _ => { calls++; return Task.FromResult(BsyncBackgroundWorkOutcome.Completed); }, () => disposed = true)), _ => Task.FromResult<IReadOnlyList<string>>([]));
+        Assert.AreEqual(BsyncBackgroundWorkOutcome.Failed, await runtime.RunAsync(_account.StorageKey, TimeSpan.FromSeconds(1), default));
+        Assert.IsTrue(disposed); Assert.AreEqual(0, calls);
+        runtime = new((_, _) => throw new BsyncReplicaKeyUnavailableException(true), _ => Task.FromResult<IReadOnlyList<string>>([]));
+        Assert.AreEqual(BsyncBackgroundWorkOutcome.KeyUnavailable, await runtime.RunAsync(_account.StorageKey, TimeSpan.FromSeconds(1), default));
+        Assert.IsTrue((await dispatcher.GetAsync(_account))!.Pending);
     }
 
-    private sealed class Unsupported : IBackgroundWorkScheduler
+    private sealed class Unsupported : IBsyncBackgroundWorkScheduler
     {
-        public BackgroundCapabilities Capabilities => new(false, false, false);
-        public Task<BackgroundWorkOutcome> ScheduleAsync(BackgroundWorkRequest request, CancellationToken cancellationToken = default) => Task.FromResult(BackgroundWorkOutcome.Unsupported);
+        public BsyncBackgroundCapabilities Capabilities => new(false, false, false);
+        public Task<BsyncBackgroundWorkOutcome> ScheduleAsync(BsyncBackgroundWorkRequest request, CancellationToken cancellationToken = default) => Task.FromResult(BsyncBackgroundWorkOutcome.Unsupported);
     }
-    private sealed class Scope(AccountScope account, BackgroundWorkDispatcher dispatcher,
-        Func<CancellationToken, Task<BackgroundWorkOutcome>> execute, Action dispose) : IBackgroundAccountScope
+    private sealed class Scope(BsyncAccountScope account, BsyncBackgroundWorkDispatcher dispatcher,
+        Func<CancellationToken, Task<BsyncBackgroundWorkOutcome>> execute, Action dispose) : IBsyncBackgroundAccountScope
     {
-        public AccountScope Account => account;
-        public BackgroundWorkDispatcher Dispatcher => dispatcher;
-        public Task<BackgroundWorkOutcome> ExecuteAsync(CancellationToken cancellationToken) => execute(cancellationToken);
+        public BsyncAccountScope Account => account;
+        public BsyncBackgroundWorkDispatcher Dispatcher => dispatcher;
+        public Task<BsyncBackgroundWorkOutcome> ExecuteAsync(CancellationToken cancellationToken) => execute(cancellationToken);
         public ValueTask DisposeAsync() { dispose(); return ValueTask.CompletedTask; }
     }
 }

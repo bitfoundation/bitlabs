@@ -3,9 +3,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using Bsync.Blobs;
-using Bsync.Client;
-using Bsync.Storage.Sqlite;
+using Bit.Bsync;
 
 // Separate from latency benchmarks: the GC cap deliberately changes collection frequency.
 internal static class MemoryQualification
@@ -40,18 +38,18 @@ internal static class MemoryQualification
         var appendedChunks = 0;
         try
         {
-            var account = new AccountScope("benchmark", "memory", "local");
-            await using var metadata = await SqliteOrchestrationStore.OpenAsync(database, account);
-            IBlobChunkStore storage = new BlobCacheChunkStore(new FileBlobCache(Path.Combine(directory, "chunks")));
+            var account = new BsyncAccountScope("benchmark", "memory", "local");
+            await using var metadata = await BsyncSqliteOrchestrationStore.OpenAsync(database, account);
+            IBsyncBlobChunkStore storage = new BsyncBlobCacheChunkStore(new BsyncFileBlobCache(Path.Combine(directory, "chunks")));
             if (int.TryParse(Environment.GetEnvironmentVariable("BSYNC_MEMORY_PAUSE_WRITE"), out var pauseWrite) && pauseWrite > 0)
                 storage = new DiagnosticChunks(storage);
             var chunks = new MeasuredChunks(storage);
-            var operations = new FileBlobCacheLock(Path.Combine(directory, "operations"));
-            var lifetimes = new FileAccountResourceLock(Path.Combine(directory, "lifetimes"));
+            var operations = new BsyncFileBlobCacheLock(Path.Combine(directory, "operations"));
+            var lifetimes = new BsyncFileAccountResourceLock(Path.Combine(directory, "lifetimes"));
             var keys = new MeasurementKeys();
-            var firstKey = new LocalKeyReference(account, "measurement-first", 1);
-            var secondKey = new LocalKeyReference(account, "measurement-second", 1);
-            ChunkedEncryptedBlobCache Create(LocalKeyReference key) => new(chunks, metadata, operations, lifetimes, keys, key, new PlatformBlobEncryption());
+            var firstKey = new BsyncLocalKeyReference(account, "measurement-first", 1);
+            var secondKey = new BsyncLocalKeyReference(account, "measurement-second", 1);
+            BsyncChunkedEncryptedBlobCache Create(BsyncLocalKeyReference key) => new(chunks, metadata, operations, lifetimes, keys, key, new BsyncPlatformBlobEncryption());
             var cache = Create(firstKey);
             var caller = new byte[Chunk];
             for (var i = 0; i < caller.Length; i++) caller[i] = (byte)(i % 251);
@@ -73,10 +71,10 @@ internal static class MemoryQualification
             await Measure("seeded-ranges", () => VerifyRanges(cache, hash, size * (long)Chunk));
             await Measure("bounded-scrub", async () =>
             {
-                ChunkScrubResult result;
+                BsyncChunkScrubResult result;
                 do { result = await cache.ScrubAsync(hash, TimeSpan.FromSeconds(30), 8L * Chunk, 8); }
-                while (result.Status == ChunkScrubStatus.Deferred);
-                Require(result.Status == ChunkScrubStatus.Complete && result.VerifiedBytes == size * (long)Chunk, "Scrub incomplete.");
+                while (result.Status == BsyncChunkScrubStatus.Deferred);
+                Require(result.Status == BsyncChunkScrubStatus.Complete && result.VerifiedBytes == size * (long)Chunk, "Scrub incomplete.");
             });
 
             // Keep an authenticated old buffer and generation alive through actual key rotation.
@@ -124,7 +122,7 @@ internal static class MemoryQualification
         }
         finally
         {
-            await SqliteStorePool.DeleteDatabaseAsync(database);
+            await BsyncSqliteStorePool.DeleteDatabaseAsync(database);
             var root = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
             var resolved = Path.GetFullPath(directory);
             if (!resolved.StartsWith(root, StringComparison.OrdinalIgnoreCase) || !Path.GetFileName(resolved).StartsWith("bsync-memory-", StringComparison.Ordinal))
@@ -191,12 +189,12 @@ internal static class MemoryQualification
     }
 
     private static void Require(bool condition, string message) { if (!condition) throw new InvalidDataException(message); }
-    private static async Task VerifyHash(ChunkedEncryptedBlobCache cache, string hash)
+    private static async Task VerifyHash(BsyncChunkedEncryptedBlobCache cache, string hash)
     {
         await using var reader = await cache.OpenReadAsync(hash) ?? throw new InvalidDataException("Missing published object.");
         Require(Convert.ToHexStringLower(await SHA256.HashDataAsync(reader)) == hash, "Reader content hash mismatch.");
     }
-    private static async Task VerifyRanges(ChunkedEncryptedBlobCache cache, string hash, long length)
+    private static async Task VerifyRanges(BsyncChunkedEncryptedBlobCache cache, string hash, long length)
     {
         await using var reader = await cache.OpenReadAsync(hash) ?? throw new InvalidDataException("Missing published object.");
         var buffer = new byte[2 * Chunk + 17];
@@ -215,7 +213,7 @@ internal static class MemoryQualification
         reader.Position = length;
         Require(await reader.ReadAsync(buffer.AsMemory(0, 1)) == 0, "Reader did not reach EOF.");
     }
-    private static async Task Collect(ChunkedEncryptedBlobCache cache)
+    private static async Task Collect(BsyncChunkedEncryptedBlobCache cache)
     {
         string? continuation = null;
         // Collect may return null after a full chunk page, so a complete inventory scan alone is not a completion signal.
@@ -223,7 +221,7 @@ internal static class MemoryQualification
         for (var pass = 0; pass < 10; pass++)
             do { continuation = await cache.CollectAsync(continuation); } while (continuation is not null);
     }
-    private sealed class DiagnosticChunks(IBlobChunkStore inner) : IBlobChunkStore
+    private sealed class DiagnosticChunks(IBsyncBlobChunkStore inner) : IBsyncBlobChunkStore
     {
         private readonly int _pauseWrite = int.TryParse(Environment.GetEnvironmentVariable("BSYNC_MEMORY_PAUSE_WRITE"), out var value) ? value : 0;
         private int _writes;
@@ -240,12 +238,12 @@ internal static class MemoryQualification
         public Task DeleteAsync(string id, CancellationToken cancellationToken = default) => inner.DeleteAsync(id, cancellationToken);
         public Task<long> GetStoredBytesAsync(CancellationToken cancellationToken = default) => inner.GetStoredBytesAsync(cancellationToken);
     }
-    private sealed class MeasurementKeys : ILocalKeyProvider
+    private sealed class MeasurementKeys : IBsyncLocalKeyProvider
     {
-        public ValueTask<LocalKeyAccess> AcquireAsync(LocalKeyReference reference, CancellationToken cancellationToken = default)
+        public ValueTask<BsyncLocalKeyAccess> AcquireAsync(BsyncLocalKeyReference reference, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            return ValueTask.FromResult(LocalKeyAccess.Available(reference, SHA256.HashData(Encoding.UTF8.GetBytes("measurement-only/" + reference.KeyId))));
+            return ValueTask.FromResult(BsyncLocalKeyAccess.Available(reference, SHA256.HashData(Encoding.UTF8.GetBytes("measurement-only/" + reference.KeyId))));
         }
     }
 }

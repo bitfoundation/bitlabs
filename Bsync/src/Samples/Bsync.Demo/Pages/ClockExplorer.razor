@@ -61,10 +61,10 @@
 </div>
 
 @code {
-    private HybridLogicalClock _a = new("node-a");
-    private HybridLogicalClock _b = new("node-b");
-    private HlcTimestamp _lastA = HlcTimestamp.MinValue;
-    private HlcTimestamp _lastB = HlcTimestamp.MinValue;
+    private BsyncHybridLogicalClock _a = new("node-a");
+    private BsyncHybridLogicalClock _b = new("node-b");
+    private BsyncHlcTimestamp _lastA = BsyncHlcTimestamp.MinValue;
+    private BsyncHlcTimestamp _lastB = BsyncHlcTimestamp.MinValue;
     private readonly List<TimelineEvent> _events = new();
     private int _seq;
 
@@ -113,15 +113,15 @@
 
     private void Reset()
     {
-        _a = new HybridLogicalClock("node-a");
-        _b = new HybridLogicalClock("node-b");
-        _lastA = _lastB = HlcTimestamp.MinValue;
+        _a = new BsyncHybridLogicalClock("node-a");
+        _b = new BsyncHybridLogicalClock("node-b");
+        _lastA = _lastB = BsyncHlcTimestamp.MinValue;
         _events.Clear();
         _seq = 0;
     }
 
-    private void Record(string action, HlcTimestamp stamp) =>
+    private void Record(string action, BsyncHlcTimestamp stamp) =>
         _events.Insert(0, new TimelineEvent(++_seq, action, stamp));
 
-    private sealed record TimelineEvent(int Seq, string Action, HlcTimestamp Stamp);
+    private sealed record TimelineEvent(int Seq, string Action, BsyncHlcTimestamp Stamp);
 }

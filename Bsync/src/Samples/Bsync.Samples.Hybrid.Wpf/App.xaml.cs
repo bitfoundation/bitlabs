@@ -1,15 +1,10 @@
 using System.IO;
 using System.Net.Http;
 using System.Windows;
-using Bsync.Client;
-using Bsync.Documents;
-using Bsync.Protocol;
-using Bsync.Samples.Shared;
-using Bsync.Storage.Sqlite;
-using Bsync.Transport;
+using Bit.Bsync.Samples.Shared;
 using Microsoft.Extensions.DependencyInjection;
 
-namespace Bsync.Samples.Hybrid.Wpf;
+namespace Bit.Bsync.Samples.Hybrid.Wpf;
 
 /// <summary>
 /// A native host: the replica is a SQLite file under the user's local app data (or <c>--data</c>), replicated over HTTP
@@ -29,23 +24,23 @@ public partial class App : Application
         var services = new ServiceCollection();
         services.AddWpfBlazorWebView();
         services.AddSingleton<IContentLibraryFactory>(new NativeContentLibraryFactory(Settings.DataDirectory));
-        services.AddLocalSyncCollection<Note>(_ => new SyncSessionOptions<Note>
+        services.AddLocalSyncCollection<Note>(_ => new BsyncSessionOptions<Note>
         {
             Host = "native",
-            Cloner = DocumentCloner.Json(NotesJson.Default.Note),
+            Cloner = BsyncDocumentCloner.Json(NotesJson.Default.Note),
             OpenReplica = async (account, cancellationToken) =>
             {
-                var store = await SqliteLocalStore<Note>.OpenAsync(
-                    new SqliteLocalStoreOptions { DataSource = Path.Combine(Settings.DataDirectory, $"notes-{account}.db"), Collection = "notes" },
+                var store = await BsyncSqliteLocalStore<Note>.OpenAsync(
+                    new BsyncSqliteLocalStoreOptions { DataSource = Path.Combine(Settings.DataDirectory, $"notes-{account}.db"), Collection = "notes" },
                     NotesJson.Default.Note,
                     cancellationToken);
                 var identity = await store.GetReplicaIdentityAsync(cancellationToken);
-                return new LocalReplica<Note>(store, identity.Incarnation);
+                return new BsyncLocalReplica<Note>(store, identity.Incarnation);
             },
-            CreateTransport = _ => new HttpSyncTransport<Note>(
+            CreateTransport = _ => new BsyncHttpSyncTransport<Note>(
                 new HttpClient { BaseAddress = Settings.Server },
-                new HttpSyncTransportOptions { Collection = "notes", SchemaId = NotesJson.SchemaId },
-                SyncJsonTypes<Note>.From(NotesJson.Default)),
+                new BsyncHttpSyncTransportOptions { Collection = "notes", SchemaId = NotesJson.SchemaId },
+                BsyncJsonTypes<Note>.From(NotesJson.Default)),
             LiveHints = true,
             Interval = TimeSpan.FromSeconds(10),
             MaxBackoff = TimeSpan.FromSeconds(10),

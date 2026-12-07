@@ -1,12 +1,6 @@
 using System.Diagnostics;
 using System.Security.Claims;
-using Bsync;
-using Bsync.Clocks;
-using Bsync.Documents;
-using Bsync.Server;
-using Bsync.Server.PostgreSql;
-using Bsync.Server.SqlServer;
-using Bsync.Storage;
+using Bit.Bsync;
 using Microsoft.Data.SqlClient;
 using Npgsql;
 
@@ -26,11 +20,11 @@ public static class ServerThroughput
             await using var database = await TemporaryDatabase.CreateAsync(provider, connectionString);
             await using var authority = await database.AuthorityAsync();
             var contexts = Enumerable.Range(0, sessions)
-                .Select(i => sharedFeed ? SyncCallContext.Anonymous : new SyncCallContext(new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, $"u{i}")], "bench")), $"tenant-{i}"))
+                .Select(i => sharedFeed ? BsyncCallContext.Anonymous : new BsyncCallContext(new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, $"u{i}")], "bench")), $"tenant-{i}"))
                 .ToList();
 
             // Push: every session writes its documents locally, then uploads them concurrently with the others.
-            var writers = new List<SyncEngine<BenchDocument>>();
+            var writers = new List<BsyncEngine<BenchDocument>>();
             for (var s = 0; s < sessions; s++)
             {
                 var engine = Engine(authority, contexts[s], $"w{s}");
@@ -67,7 +61,7 @@ public static class ServerThroughput
     {
         await using var database = await TemporaryDatabase.CreateAsync(provider, connectionString);
         await using var authority = await database.AuthorityAsync();
-        var clock = new HybridLogicalClock("bench");
+        var clock = new BsyncHybridLogicalClock("bench");
 
         async Task<int> PushAsync(int offset)
         {
@@ -78,9 +72,9 @@ public static class ServerThroughput
                 {
                     var document = Workload.Document(i);
                     document.UpdatedAt = clock.Now();
-                    return new Bsync.Protocol.PushOperation<BenchDocument>($"op-{i}", document.Id, null, document);
+                    return new BsyncPushOperation<BenchDocument>($"op-{i}", document.Id, null, document);
                 }).ToList();
-                pushed += (await authority.PushAsync(SyncCallContext.Anonymous, new Bsync.Protocol.PushRequest<BenchDocument>(operations))).Outcomes.Count(o => o.Kind == Bsync.Protocol.PushOutcomeKind.Accepted);
+                pushed += (await authority.PushAsync(BsyncCallContext.Anonymous, new BsyncPushRequest<BenchDocument>(operations))).Outcomes.Count(o => o.Kind == BsyncPushOutcomeKind.Accepted);
             }
 
             return pushed;
@@ -95,9 +89,9 @@ public static class ServerThroughput
         Console.WriteLine($"provider={provider} accepted={accepted} allocatedPerDocument={allocated / (double)accepted / 1024:0.0}KB elapsed={timer.Elapsed.TotalSeconds:0.00}s ({accepted / timer.Elapsed.TotalSeconds:0} ops/s, one session)");
     }
 
-    private static SyncEngine<BenchDocument> Engine(ISyncAuthority<BenchDocument> authority, SyncCallContext context, string node) =>
-        new(new InMemoryLocalStore<BenchDocument>(Workload.Clone), new InProcessTransport<BenchDocument>(authority, context), new HybridLogicalClock(node), Workload.Clone,
-            options: new SyncOptions<BenchDocument> { PushBatchSize = 100, PullBatchSize = 500, MaxPushBatches = 10_000, MaxPullPages = 10_000 });
+    private static BsyncEngine<BenchDocument> Engine(IBsyncAuthority<BenchDocument> authority, BsyncCallContext context, string node) =>
+        new(new BsyncInMemoryLocalStore<BenchDocument>(Workload.Clone), new BsyncInProcessTransport<BenchDocument>(authority, context), new BsyncHybridLogicalClock(node), Workload.Clone,
+            options: new BsyncOptions<BenchDocument> { PushBatchSize = 100, PullBatchSize = 500, MaxPushBatches = 10_000, MaxPullPages = 10_000 });
 
     /// <summary>A database created for one run and dropped afterwards.</summary>
     private sealed class TemporaryDatabase : IAsyncDisposable
@@ -141,7 +135,7 @@ public static class ServerThroughput
         {
             if (_provider == "sqlserver")
             {
-                return new IAsyncDisposableAuthority(await SqlServerSyncAuthority<BenchDocument>.CreateAsync(new SqlServerSyncAuthorityOptions<BenchDocument>
+                return new IAsyncDisposableAuthority(await BsyncSqlServerSyncAuthority<BenchDocument>.CreateAsync(new BsyncSqlServerSyncAuthorityOptions<BenchDocument>
                 {
                     ConnectionString = ConnectionString,
                     DocumentType = BenchJson.Default.BenchDocument,
@@ -152,7 +146,7 @@ public static class ServerThroughput
             }
 
             _source = NpgsqlDataSource.Create(ConnectionString);
-            return new IAsyncDisposableAuthority(await PostgreSqlSyncAuthority<BenchDocument>.CreateAsync(new PostgreSqlSyncAuthorityOptions<BenchDocument>
+            return new IAsyncDisposableAuthority(await BsyncPostgreSqlSyncAuthority<BenchDocument>.CreateAsync(new BsyncPostgreSqlSyncAuthorityOptions<BenchDocument>
             {
                 DataSource = _source,
                 DocumentType = BenchJson.Default.BenchDocument,
@@ -187,14 +181,14 @@ public static class ServerThroughput
     }
 
     /// <summary>An authority that is disposed with the run.</summary>
-    private sealed class IAsyncDisposableAuthority(ISyncAuthority<BenchDocument> inner) : ISyncAuthority<BenchDocument>, IAsyncDisposable
+    private sealed class IAsyncDisposableAuthority(IBsyncAuthority<BenchDocument> inner) : IBsyncAuthority<BenchDocument>, IAsyncDisposable
     {
-        public AuthorityLimits Limits => inner.Limits;
+        public BsyncAuthorityLimits Limits => inner.Limits;
 
-        public Task<Bsync.Protocol.PullResult<BenchDocument>> PullAsync(SyncCallContext context, Bsync.Protocol.PullRequest request, CancellationToken cancellationToken = default) =>
+        public Task<BsyncPullResult<BenchDocument>> PullAsync(BsyncCallContext context, BsyncPullRequest request, CancellationToken cancellationToken = default) =>
             inner.PullAsync(context, request, cancellationToken);
 
-        public Task<Bsync.Protocol.PushResult<BenchDocument>> PushAsync(SyncCallContext context, Bsync.Protocol.PushRequest<BenchDocument> request, CancellationToken cancellationToken = default) =>
+        public Task<BsyncPushResult<BenchDocument>> PushAsync(BsyncCallContext context, BsyncPushRequest<BenchDocument> request, CancellationToken cancellationToken = default) =>
             inner.PushAsync(context, request, cancellationToken);
 
         public ValueTask DisposeAsync() => inner is IAsyncDisposable disposable ? disposable.DisposeAsync() : ValueTask.CompletedTask;

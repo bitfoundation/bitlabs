@@ -2,12 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Security.Claims;
 using System.Text.Json.Serialization;
-using Bsync;
-using Bsync.Clocks;
-using Bsync.Documents;
-using Bsync.Protocol;
-using Bsync.Server;
-using Bsync.Server.AspNetCore;
+using Bit.Bsync;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -37,14 +32,14 @@ public static class HintStreams
             http.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, http.Request.Headers["X-Principal"].ToString())], "bench"));
             return next(http);
         });
-        var server = new InMemorySyncServer<BenchDocument>(new InMemorySyncServerOptions<BenchDocument>
+        var server = new BsyncInMemorySyncServer<BenchDocument>(new BsyncInMemorySyncServerOptions<BenchDocument>
         {
             Cloner = Workload.Clone,
-            Fingerprint = DocumentCloner.JsonFingerprint(BenchJson.Default.BenchDocument),
+            Fingerprint = BsyncDocumentCloner.JsonFingerprint(BenchJson.Default.BenchDocument),
             Readers = document => document.Title.Split(',', StringSplitOptions.RemoveEmptyEntries),
             PrincipalKey = caller => caller.Principal.Identity?.Name,
         });
-        app.MapSyncCollection("bench", server, SyncJsonTypes<BenchDocument>.From(HintJson.Default), new SyncEndpointOptions
+        app.MapBitBsyncCollection("bench", server, BsyncJsonTypes<BenchDocument>.From(HintJson.Default), new BsyncEndpointOptions
         {
             SupportedSchemas = new HashSet<string>(["bench-v1"], StringComparer.Ordinal),
             ResolveScope = _ => "tenant",
@@ -79,10 +74,10 @@ public static class HintStreams
         var openTime = timer.Elapsed;
 
         // One commit that concerns one principal.
-        var clock = new HybridLogicalClock("bench");
+        var clock = new BsyncHybridLogicalClock("bench");
         Array.Clear(heard);
         timer.Restart();
-        await server.PushAsync(Caller("user-7"), new PushRequest<BenchDocument>([Operation("one", "user-7", clock)]));
+        await server.PushAsync(Caller("user-7"), new BsyncPushRequest<BenchDocument>([Operation("one", "user-7", clock)]));
         await woken[7].Task.WaitAsync(TimeSpan.FromMinutes(1));
         var oneTime = timer.Elapsed;
         await Task.Delay(500);
@@ -116,10 +111,10 @@ public static class HintStreams
         }
     }
 
-    private static SyncCallContext Caller(string name) =>
+    private static BsyncCallContext Caller(string name) =>
         new(new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, name)], "bench")), "tenant");
 
-    private static PushOperation<BenchDocument> Operation(string id, string readers, HybridLogicalClock clock) =>
+    private static BsyncPushOperation<BenchDocument> Operation(string id, string readers, BsyncHybridLogicalClock clock) =>
         new(Guid.NewGuid().ToString("N"), id, null, new BenchDocument { Id = id, Title = readers, UpdatedAt = clock.Now() });
 
     private static async Task ListenAsync(HttpClient client, int index, int[] heard, TaskCompletionSource opened, Func<TaskCompletionSource[]> woken, CancellationToken stopping)
@@ -165,8 +160,8 @@ public static class HintStreams
 }
 
 [JsonSerializable(typeof(BenchDocument))]
-[JsonSerializable(typeof(PullRequest))]
-[JsonSerializable(typeof(PullResult<BenchDocument>))]
-[JsonSerializable(typeof(PushRequest<BenchDocument>))]
-[JsonSerializable(typeof(PushResult<BenchDocument>))]
+[JsonSerializable(typeof(BsyncPullRequest))]
+[JsonSerializable(typeof(BsyncPullResult<BenchDocument>))]
+[JsonSerializable(typeof(BsyncPushRequest<BenchDocument>))]
+[JsonSerializable(typeof(BsyncPushResult<BenchDocument>))]
 public sealed partial class HintJson : JsonSerializerContext;

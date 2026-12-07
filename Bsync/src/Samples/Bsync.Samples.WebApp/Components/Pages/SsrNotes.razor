@@ -1,5 +1,5 @@
 @page "/ssr"
-@inject ISyncCollection<Note> Notes
+@inject IBsyncCollection<Note> Notes
 
 <PageTitle>Notes (static SSR)</PageTitle>
 <h1>Static server rendering</h1>
@@ -39,5 +39,5 @@
     }
 
     private async Task ReloadAsync() =>
-        _notes = await Notes.QueryAsync(new SyncQuery<Note> { Order = (a, b) => b.UpdatedAt.CompareTo(a.UpdatedAt), Limit = 200 });
+        _notes = await Notes.QueryAsync(new BsyncQuery<Note> { Order = (a, b) => b.UpdatedAt.CompareTo(a.UpdatedAt), Limit = 200 });
 }

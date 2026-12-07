@@ -1,5 +1,5 @@
 using System.Security.Cryptography;
-using Bsync.Blobs;
+using Bit.Bsync;
 
 internal static class BenchmarkIdentity
 {
@@ -9,7 +9,7 @@ internal static class BenchmarkIdentity
     public static string? LibraryAssemblySha256 => null;
     public static string? ExecutableSha256 => Hash(Environment.ProcessPath ?? throw new IOException("Executable path unavailable."));
 #else
-    public static string? LibraryAssemblySha256 => Hash(typeof(ChunkedEncryptedBlobCache).Assembly.Location);
+    public static string? LibraryAssemblySha256 => Hash(typeof(BsyncChunkedEncryptedBlobCache).Assembly.Location);
     public static string? ExecutableSha256 => null;
 #endif
     private static string Hash(string path) => Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));

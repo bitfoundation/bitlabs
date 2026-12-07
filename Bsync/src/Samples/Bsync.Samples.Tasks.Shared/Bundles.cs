@@ -1,22 +1,20 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Bsync.Blobs;
-using Bsync.Clocks;
 
-namespace Bsync.Samples.Tasks;
+namespace Bit.Bsync.Samples.Tasks;
 
 /// <summary>
 /// A bundle (task F2): a set of files that is only useful complete, such as a handbook or a price list with its images.
 /// The server publishes a new <see cref="Revision"/> as one manifest document; a device keeps using the previous revision
 /// until every item of the new one is on the device and verified, then switches in one step.
 /// </summary>
-public sealed class BundleManifest : ISyncEntity
+public sealed class BundleManifest : IBsyncEntity
 {
     /// <inheritdoc />
     public string Id { get; set; } = string.Empty;
 
     /// <inheritdoc />
-    public HlcTimestamp UpdatedAt { get; set; }
+    public BsyncHlcTimestamp UpdatedAt { get; set; }
 
     /// <inheritdoc />
     public bool Deleted { get; set; }
@@ -24,8 +22,8 @@ public sealed class BundleManifest : ISyncEntity
     /// <summary>Incremented by the server for every published version.</summary>
     public long Revision { get; set; }
 
-    /// <summary>The files; <see cref="BlobReference.FileName"/> is the item's name within the bundle.</summary>
-    public List<BlobReference> Items { get; set; } = [];
+    /// <summary>The files; <see cref="BsyncBlobReference.FileName"/> is the item's name within the bundle.</summary>
+    public List<BsyncBlobReference> Items { get; set; } = [];
 
     /// <summary>Members added by newer versions of the app, kept so this version never erases them (I17).</summary>
     [JsonExtensionData]
@@ -35,7 +33,7 @@ public sealed class BundleManifest : ISyncEntity
 /// <summary>A request to publish a bundle's next revision from content the tenant has uploaded.</summary>
 /// <param name="Id">The bundle.</param>
 /// <param name="Items">The files of the new revision.</param>
-public sealed record PublishBundle(string Id, IReadOnlyList<BlobReference> Items);
+public sealed record PublishBundle(string Id, IReadOnlyList<BsyncBlobReference> Items);
 
 /// <summary>What a device holds of a bundle.</summary>
 /// <param name="Id">The bundle.</param>

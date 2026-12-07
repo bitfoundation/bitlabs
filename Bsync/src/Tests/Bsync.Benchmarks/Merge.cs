@@ -1,11 +1,6 @@
 using BenchmarkDotNet.Attributes;
 using BenchmarkDotNet.Running;
-using Bsync;
-using Bsync.Clocks;
-using Bsync.Conflicts;
-using Bsync.Server;
-using Bsync.Storage;
-using Bsync.Storage.Sqlite;
+using Bit.Bsync;
 
 /// <summary>Conflict handling: a field-level three-way merge of a ~1 KiB document.</summary>
 [MemoryDiagnoser]
@@ -23,5 +18,5 @@ public class Merge
     }
 
     [Benchmark]
-    public ThreeWayMergeResult<BenchDocument> ThreeWay() => ThreeWayMerge.Merge(_base, _local, _server, BenchJson.Default.BenchDocument);
+    public BsyncThreeWayMergeResult<BenchDocument> ThreeWay() => BsyncThreeWayMerge.Merge(_base, _local, _server, BenchJson.Default.BenchDocument);
 }

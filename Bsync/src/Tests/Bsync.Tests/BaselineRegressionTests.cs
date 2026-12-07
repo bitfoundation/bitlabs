@@ -1,21 +1,20 @@
-using Bsync.Clocks;
-using Bsync.Conflicts;
-using Bsync.Tests.TestSupport;
-using Xunit;
+using Bit.Bsync.Tests.TestSupport;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests;
+namespace Bit.Bsync.Tests;
 
 /// <summary>
 /// Desired-behaviour regressions for the ten scenarios reproduced against commit 0083a02
-/// (https://github.com/msynk/Bsync/blob/7a49dafad358240c7d1fd1afe0bcd08e51bfafee/docs/review/baseline.md). Each test names the scenario (S), catalogue test (T) and invariant (I).
+/// (archived record `docs/review/baseline.md` at source commit `7a49daf`). Each test names the scenario (S), catalogue test (T) and invariant (I).
 /// </summary>
+[TestClass]
 public sealed class BaselineRegressionTests
 {
-    [Fact(DisplayName = "S01 T03 I08: push drains every batch when nothing conflicts")]
+    [TestMethod(DisplayName = "S01 T03 I08: push drains every batch when nothing conflicts")]
     public async Task S01_PushDrainsAllBatches()
     {
         var server = InMemorySyncServerRef.Create();
-        var client = new TestReplica(server, "a", options: new SyncOptions<Note> { PushBatchSize = 2 });
+        var client = new TestReplica(server, "a", options: new BsyncOptions<Note> { PushBatchSize = 2 });
         for (var i = 0; i < 5; i++)
         {
             await client.Engine.WriteAsync(new Note { Id = $"n{i}" });
@@ -23,13 +22,13 @@ public sealed class BaselineRegressionTests
 
         var result = await client.Engine.PushAsync();
 
-        Assert.Equal(5, result.Pushed);
-        Assert.True(result.IsComplete);
-        Assert.Equal(5, server.Server.Snapshot().Count);
-        Assert.Equal(3, client.Transport.PushLog.Count);
+        Assert.AreEqual(5, result.Pushed);
+        Assert.IsTrue(result.IsComplete);
+        Assert.AreEqual(5, server.Server.Snapshot().Count);
+        Assert.AreEqual(3, client.Transport.PushLog.Count);
     }
 
-    [Fact(DisplayName = "S02 T07 I02: an edit committed while an acknowledgement is applied survives")]
+    [TestMethod(DisplayName = "S02 T07 I02: an edit committed while an acknowledgement is applied survives")]
     public async Task S02_EditDuringAcknowledgementSurvives()
     {
         var server = InMemorySyncServerRef.Create();
@@ -49,16 +48,16 @@ public sealed class BaselineRegressionTests
         await client.Engine.PushAsync();
 
         var record = await client.RecordAsync("n1");
-        Assert.Equal("v2", record.Current.Title);
-        Assert.Equal("v2", server.Get("n1").Title); // the later edit was pushed in the same run
-        Assert.False(record.IsDirty);
+        Assert.AreEqual("v2", record.Current.Title);
+        Assert.AreEqual("v2", server.Get("n1").Title); // the later edit was pushed in the same run
+        Assert.IsFalse(record.IsDirty);
     }
 
-    [Fact(DisplayName = "S02b T06 I02: an acknowledgement for revision N leaves revision N+1 dirty")]
+    [TestMethod(DisplayName = "S02b T06 I02: an acknowledgement for revision N leaves revision N+1 dirty")]
     public async Task S02b_AcknowledgementDoesNotCleanLaterRevision()
     {
         var server = InMemorySyncServerRef.Create();
-        var client = new TestReplica(server, "a", options: new SyncOptions<Note> { MaxPushBatches = 1 });
+        var client = new TestReplica(server, "a", options: new BsyncOptions<Note> { MaxPushBatches = 1 });
         await client.Engine.WriteAsync(new Note { Id = "n1", Title = "v1" });
 
         client.Transport.AfterPush = async result =>
@@ -70,14 +69,14 @@ public sealed class BaselineRegressionTests
         var push = await client.Engine.PushAsync();
 
         var record = await client.RecordAsync("n1");
-        Assert.Equal("v2", record.Current.Title);
-        Assert.True(record.IsDirty);
-        Assert.Equal("v1", record.Base!.Title);
-        Assert.Equal(server.Server.GetVersion("n1"), record.BaseVersion);
-        Assert.True(push.HasRemainingWork);
+        Assert.AreEqual("v2", record.Current.Title);
+        Assert.IsTrue(record.IsDirty);
+        Assert.AreEqual("v1", record.Base!.Title);
+        Assert.AreEqual(server.Server.GetVersion("n1"), record.BaseVersion);
+        Assert.IsTrue(push.HasRemainingWork);
     }
 
-    [Fact(DisplayName = "S03 T08 I03: an edit committed while a pull page is applied survives")]
+    [TestMethod(DisplayName = "S03 T08 I03: an edit committed while a pull page is applied survives")]
     public async Task S03_EditDuringPullSurvives()
     {
         var server = InMemorySyncServerRef.Create();
@@ -100,37 +99,37 @@ public sealed class BaselineRegressionTests
         await client.Engine.PullAsync();
 
         var record = await client.RecordAsync("n1");
-        Assert.Equal("local", record.Current.Title);
-        Assert.True(record.IsDirty);
-        Assert.Equal("base", record.Base!.Title); // base still names what the edit was made against
+        Assert.AreEqual("local", record.Current.Title);
+        Assert.IsTrue(record.IsDirty);
+        Assert.AreEqual("base", record.Base!.Title); // base still names what the edit was made against
     }
 
-    [Fact(DisplayName = "S04 T11 I04: retrying after a lost response does not repeat the logical write")]
+    [TestMethod(DisplayName = "S04 T11 I04: retrying after a lost response does not repeat the logical write")]
     public async Task S04_LostResponseRetryDoesNotRepeatMerge()
     {
         var server = InMemorySyncServerRef.Create();
         var merges = 0;
-        var merger = new DelegateConflictHandler<Note>(c =>
+        var merger = new BsyncDelegateConflictHandler<Note>(c =>
         {
             merges++;
             c.Fork.Body = $"{c.RealMaster.Body}|{c.Fork.Body}";
-            return ConflictResolution<Note>.Resolve(c.Fork);
+            return BsyncConflictResolution<Note>.Resolve(c.Fork);
         });
         var client = new TestReplica(server, "a", merger);
         await client.Engine.WriteAsync(new Note { Id = "n1", Body = "one" });
 
         client.Transport.LoseResponses = 1;
-        await Assert.ThrowsAsync<InjectedFaultException>(() => client.Engine.PushAsync());
+        await Assert.ThrowsExactlyAsync<InjectedFaultException>(() => client.Engine.PushAsync());
         var retry = await client.Engine.PushAsync();
 
-        Assert.Equal(0, merges);
-        Assert.Equal(1, retry.Pushed);
-        Assert.Equal("one", server.Get("n1").Body);
-        Assert.Equal("one", (await client.RecordAsync("n1")).Current.Body);
-        Assert.Equal(client.Transport.PushLog[0].Operations[0].OperationId, client.Transport.PushLog[1].Operations[0].OperationId);
+        Assert.AreEqual(0, merges);
+        Assert.AreEqual(1, retry.Pushed);
+        Assert.AreEqual("one", server.Get("n1").Body);
+        Assert.AreEqual("one", (await client.RecordAsync("n1")).Current.Body);
+        Assert.AreEqual(client.Transport.PushLog[0].Operations[0].OperationId, client.Transport.PushLog[1].Operations[0].OperationId);
     }
 
-    [Fact(DisplayName = "S05 T21 I12: a far-future client timestamp is rejected and does not affect other writes")]
+    [TestMethod(DisplayName = "S05 T21 I12: a far-future client timestamp is rejected and does not affect other writes")]
     public async Task S05_FarFutureTimestampIsRejected()
     {
         var world = new ManualClock(1_000_000);
@@ -138,7 +137,7 @@ public sealed class BaselineRegressionTests
         var future = new ManualClock(world.NowMilliseconds() + TimeSpan.FromDays(365).Ticks / TimeSpan.TicksPerMillisecond);
 
         // The server refuses the timestamp (shown with re-stamping off, so the rejection stays on the record).
-        var evil = new TestReplica(server, "evil", physicalClock: future, options: new SyncOptions<Note> { RestampSkewedWrites = false });
+        var evil = new TestReplica(server, "evil", physicalClock: future, options: new BsyncOptions<Note> { RestampSkewedWrites = false });
         var good = new TestReplica(server, "good", physicalClock: world);
 
         await evil.Engine.WriteAsync(new Note { Id = "evil" });
@@ -146,10 +145,10 @@ public sealed class BaselineRegressionTests
         await good.Engine.WriteAsync(new Note { Id = "good" });
         await good.Engine.SyncAsync();
 
-        Assert.Equal(1, evilResult.Rejected);
-        Assert.Equal("clock-skew", (await evil.RecordAsync("evil")).Rejection!.ErrorCode);
-        Assert.DoesNotContain(server.Server.Snapshot(), n => n.Id == "evil");
-        Assert.True(server.Get("good").UpdatedAt.WallTime <= world.NowMilliseconds());
+        Assert.AreEqual(1, evilResult.Rejected);
+        Assert.AreEqual("clock-skew", (await evil.RecordAsync("evil")).Rejection!.ErrorCode);
+        Assert.DoesNotContain(n => n.Id == "evil", server.Server.Snapshot());
+        Assert.IsTrue(server.Get("good").UpdatedAt.WallTime <= world.NowMilliseconds());
 
         // By default (ADR-017 part 2) the replica re-stamps the write from the server's time and uploads it: the far-future
         // timestamp still never reaches the server or any other replica.
@@ -157,43 +156,43 @@ public sealed class BaselineRegressionTests
         await fixedUp.Engine.WriteAsync(new Note { Id = "restamped" });
         var fixedResult = await fixedUp.Engine.SyncAsync();
 
-        Assert.Equal((1, 0), (fixedResult.Pushed, fixedResult.Rejected));
-        Assert.True(server.Get("restamped").UpdatedAt.WallTime <= world.NowMilliseconds() + 5_000);
-        Assert.All(server.Server.Snapshot(), n => Assert.True(n.UpdatedAt.WallTime <= world.NowMilliseconds() + 5_000));
+        Assert.AreEqual((1, 0), (fixedResult.Pushed, fixedResult.Rejected));
+        Assert.IsTrue(server.Get("restamped").UpdatedAt.WallTime <= world.NowMilliseconds() + 5_000);
+        AssertEx.All(server.Server.Snapshot(), n => Assert.IsTrue(n.UpdatedAt.WallTime <= world.NowMilliseconds() + 5_000));
     }
 
-    [Fact(DisplayName = "S06 T22 I12: counter overflow is rejected or carried into wall time")]
+    [TestMethod(DisplayName = "S06 T22 I12: counter overflow is rejected or carried into wall time")]
     public void S06_CounterOverflow()
     {
-        Assert.Throws<ArgumentOutOfRangeException>(() => new HlcTimestamp(1_000, int.MaxValue, "b"));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => new BsyncHlcTimestamp(1_000, int.MaxValue, "b"));
 
-        var clock = new HybridLogicalClock("a", new ManualClock(1_000));
-        var remote = new HlcTimestamp(1_000, HlcTimestamp.MaxCounter, "b");
+        var clock = new BsyncHybridLogicalClock("a", new ManualClock(1_000));
+        var remote = new BsyncHlcTimestamp(1_000, BsyncHlcTimestamp.MaxCounter, "b");
         var next = clock.Update(remote);
 
-        Assert.True(next > remote);
-        Assert.Equal(1_001, next.WallTime);
-        Assert.Equal(0, next.Counter);
-        Assert.True(clock.Now() > next);
+        Assert.IsTrue(next > remote);
+        Assert.AreEqual(1_001, next.WallTime);
+        Assert.AreEqual(0, next.Counter);
+        Assert.IsTrue(clock.Now() > next);
     }
 
-    [Fact(DisplayName = "S07 T24 I12: encoded ordering matches numeric ordering at the counter boundary")]
+    [TestMethod(DisplayName = "S07 T24 I12: encoded ordering matches numeric ordering at the counter boundary")]
     public void S07_EncodedOrderingAtBoundary()
     {
-        Assert.Throws<ArgumentOutOfRangeException>(() => new HlcTimestamp(1_000, 1_000_000, "n"));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => new BsyncHlcTimestamp(1_000, 1_000_000, "n"));
 
-        var a = new HlcTimestamp(1_000, HlcTimestamp.MaxCounter, "n");
-        var b = new HlcTimestamp(1_001, 0, "n");
-        Assert.True(a < b);
-        Assert.True(string.CompareOrdinal(a.Encode(), b.Encode()) < 0);
+        var a = new BsyncHlcTimestamp(1_000, BsyncHlcTimestamp.MaxCounter, "n");
+        var b = new BsyncHlcTimestamp(1_001, 0, "n");
+        Assert.IsTrue(a < b);
+        Assert.IsTrue(string.CompareOrdinal(a.Encode(), b.Encode()) < 0);
     }
 
-    [Fact(DisplayName = "S08 T23 I12: a restarted replica does not reuse a timestamp")]
+    [TestMethod(DisplayName = "S08 T23 I12: a restarted replica does not reuse a timestamp")]
     public async Task S08_RestartDoesNotReuseTimestamp()
     {
         var frozen = new ManualClock(1_000);
         var server = InMemorySyncServerRef.Create();
-        var durable = new Storage.InMemoryLocalStore<Note>(NoteJson.Clone);
+        var durable = new BsyncInMemoryLocalStore<Note>(NoteJson.Clone);
 
         var first = new TestReplica(server, "a", physicalClock: frozen, store: durable);
         var t1 = (await first.Engine.WriteAsync(new Note { Id = "n1" })).UpdatedAt;
@@ -201,18 +200,18 @@ public sealed class BaselineRegressionTests
         var restarted = new TestReplica(server, "a", physicalClock: frozen, store: durable);
         var t2 = (await restarted.Engine.WriteAsync(new Note { Id = "n2" })).UpdatedAt;
 
-        Assert.True(t2 > t1);
+        Assert.IsTrue(t2 > t1);
     }
 
-    [Theory(DisplayName = "S09 T01 I08: out-of-range options are rejected")]
-    [InlineData(0, 1, 1, 1, 1)]
-    [InlineData(1, 0, 1, 1, 1)]
-    [InlineData(1, 1, 0, 1, 1)]
-    [InlineData(1, 1, 1, 0, 1)]
-    [InlineData(1, 1, 1, 1, 0)]
+    [TestMethod(DisplayName = "S09 T01 I08: out-of-range options are rejected")]
+    [DataRow(0, 1, 1, 1, 1)]
+    [DataRow(1, 0, 1, 1, 1)]
+    [DataRow(1, 1, 0, 1, 1)]
+    [DataRow(1, 1, 1, 0, 1)]
+    [DataRow(1, 1, 1, 1, 0)]
     public void S09_InvalidOptionsAreRejected(int pushBatch, int pullBatch, int pushBatches, int pullPages, int conflictRetries)
     {
-        var options = new SyncOptions<Note>
+        var options = new BsyncOptions<Note>
         {
             PushBatchSize = pushBatch,
             PullBatchSize = pullBatch,
@@ -221,19 +220,19 @@ public sealed class BaselineRegressionTests
             MaxConflictRetries = conflictRetries,
         };
 
-        Assert.Throws<ArgumentOutOfRangeException>(() => new TestReplica(InMemorySyncServerRef.Create(), "a", options: options));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => new TestReplica(InMemorySyncServerRef.Create(), "a", options: options));
     }
 
-    [Theory(DisplayName = "S10 T25 I11: last-write-wins does not depend on upload order")]
-    [InlineData(true)]
-    [InlineData(false)]
+    [TestMethod(DisplayName = "S10 T25 I11: last-write-wins does not depend on upload order")]
+    [DataRow(true)]
+    [DataRow(false)]
     public async Task S10_LastWriteWinsIsUploadOrderIndependent(bool aUploadsFirst)
     {
         var world = new ManualClock(100_000);
         var server = InMemorySyncServerRef.Create(world);
         var clockA = new ManualClock(10_000);
         var clockB = new ManualClock(10_000);
-        var lww = new LastWriteWinsConflictHandler<Note>();
+        var lww = new BsyncLastWriteWinsConflictHandler<Note>();
         var a = new TestReplica(server, "a", lww, physicalClock: clockA);
         var b = new TestReplica(server, "b", lww, physicalClock: clockB);
 
@@ -251,9 +250,9 @@ public sealed class BaselineRegressionTests
         await second.Engine.SyncAsync();
         await first.Engine.SyncAsync();
 
-        Assert.Equal("B", server.Get("n1").Title);
-        Assert.Equal(30_000, server.Get("n1").UpdatedAt.WallTime); // origin timestamp preserved
-        Assert.Equal("B", (await a.RecordAsync("n1")).Current.Title);
-        Assert.Equal("B", (await b.RecordAsync("n1")).Current.Title);
+        Assert.AreEqual("B", server.Get("n1").Title);
+        Assert.AreEqual(30_000, server.Get("n1").UpdatedAt.WallTime); // origin timestamp preserved
+        Assert.AreEqual("B", (await a.RecordAsync("n1")).Current.Title);
+        Assert.AreEqual("B", (await b.RecordAsync("n1")).Current.Title);
     }
 }

@@ -13,19 +13,19 @@ This section is the single source of truth for release and verification status; 
 
 - **Capabilities continuation.** The unreleased 0.6.0 source adds encryption-use admission, indexed browser capacity
   accounting, experimental multipart transport/S3 recipe, atomic package sets and public SQL Server workflow/Change
-  Tracking helpers. [Implementation and remaining gates](https://github.com/msynk/Bsync/blob/7a49dafad358240c7d1fd1afe0bcd08e51bfafee/docs/review/capabilities-closure-2026-10-26.md) distinguish
-  local tests from production qualification. The [remaining implementation audit](https://github.com/msynk/Bsync/blob/7a49dafad358240c7d1fd1afe0bcd08e51bfafee/docs/review/capabilities-remaining-implementation-2026-10-26.md)
+  Tracking helpers. Implementation and remaining gates (archived record `docs/review/capabilities-closure-2026-10-26.md` at source commit `7a49daf`) distinguish
+  local tests from production qualification. The remaining implementation audit (archived record `docs/review/capabilities-remaining-implementation-2026-10-26.md` at source commit `7a49daf`)
   covers raw browser streaming, optional package children, isolated capture generations and Apple download callbacks.
   Native qualification, independent crypto review and hosted release gates remain open.
 
 - **Packages.** Six packages were downloaded at `0.5.0` from NuGet.org on 2026-10-24: `Bsync`, `Bsync.Blazor`,
   `Bsync.Storage.Sqlite`, `Bsync.Server.AspNetCore`, `Bsync.Server.PostgreSql` and `Bsync.Server.SqlServer`.
-  All declare commit `7a5169b3df212a99f128f4d55ecb80bc483ababc`; [archive inventory and B01 evidence](https://github.com/msynk/Bsync/blob/7a49dafad358240c7d1fd1afe0bcd08e51bfafee/docs/review/capabilities-b01-2026-10-24.md)
+  All declare commit `7a5169b3df212a99f128f4d55ecb80bc483ababc`; archive inventory and B01 evidence (archived record `docs/review/capabilities-b01-2026-10-24.md` at source commit `7a49daf`)
   distinguish publication from qualification. Distributed symbol/source verification and clean tagged provenance remain open.
   The unreleased 0.6.0 adds `Bsync.Attachments` and `Bsync.Offline` (split from `Bsync`), `Bsync.Server.EntityFrameworkCore`
   and the platform package `Bsync.Maui`.
-  The [0.4.0 archive hashes and repair evidence](https://github.com/msynk/Bsync/blob/7a49dafad358240c7d1fd1afe0bcd08e51bfafee/docs/review/gap-closure-2026-10-17.md) remain historical evidence.
-  The older 0.2.0 source-provenance mismatch remains unresolved; see its [historical inventory](https://github.com/msynk/Bsync/blob/7a49dafad358240c7d1fd1afe0bcd08e51bfafee/docs/review/release-baseline-2026-10-16.md)
+  The 0.4.0 archive hashes and repair evidence (archived record `docs/review/gap-closure-2026-10-17.md` at source commit `7a49daf`) remain historical evidence.
+  The older 0.2.0 source-provenance mismatch remains unresolved; see its historical inventory (archived record `docs/review/release-baseline-2026-10-16.md` at source commit `7a49daf`)
   and [release validation](docs/guide.md#release-process). `Bsync.Testing` is now in `Bsync`
   (namespace unchanged). `Bsync.Storage.Sqlite` covers plain and encrypted (SQLCipher)
   replicas and leaves the native SQLite library to the application. S3 blob storage and the MAUI helpers are recipes
@@ -40,7 +40,7 @@ This section is the single source of truth for release and verification status; 
 - **Offline orchestration.** Account lifecycle, durable transfer jobs, pinned cache budgets,
   immutable packages, bounded encrypted blob envelopes, workflow recovery, derived read-model generations and optional native scheduler recipes are present in 0.4.0. The 0.5.0 source adds automatic plaintext repair, account composition,
   protected metadata, owned read-model cleanup, experimental chunked encryption and integration hosts.
-  [Gap-closure implementation and remaining qualification](https://github.com/msynk/Bsync/blob/7a49dafad358240c7d1fd1afe0bcd08e51bfafee/docs/review/gap-closure-local-qualification-2026-10-19.md) distinguish tested behavior from external gates. See
+  Gap-closure implementation and remaining qualification (archived record `docs/review/gap-closure-local-qualification-2026-10-19.md` at source commit `7a49daf`) distinguish tested behavior from external gates. See
   [managed content](docs/guide.md#attachments-and-managed-content), [account maintenance](docs/guide.md#accounts-local-unlock-and-maintenance), [recoverable work](docs/guide.md#intents-and-recoverable-work),
   [local unlock](docs/guide.md#accounts-local-unlock-and-maintenance), [native background recipes](docs/guide.md#maui-and-native-background), and the [implementation plan](docs/implementation-plan.md). This is not a claim that all roadmap work or native
   background qualification is complete.
@@ -57,17 +57,17 @@ This section is the single source of truth for release and verification status; 
 
 ```csharp
 // Server
-builder.Services.AddBsyncServer(bsync => bsync.UsePostgreSql(dataSource).AddCollection<Note>("notes", NotesJson.Default));
-app.MapBsync(http => http.User.FindFirst("tenant")?.Value);
+builder.Services.AddBitBsyncServerServices(bsync => bsync.UsePostgreSql(dataSource).AddCollection<Note>("notes", NotesJson.Default));
+app.MapBitBsync(http => http.User.FindFirst("tenant")?.Value);
 
 // Blazor WebAssembly client
-builder.Services.AddBsync(bsync => bsync
+builder.Services.AddBitBsyncServices(bsync => bsync
     .UseHttp(new Uri(builder.HostEnvironment.BaseAddress))
     .UseIndexedDb()
     .AddCollection<Note>("notes", NotesJson.Default));
 
 // Any component
-@inject ISyncCollection<Note> Notes
+@inject IBsyncCollection<Note> Notes
 await Notes.SaveAsync(new Note { Title = "Works offline" });
 ```
 

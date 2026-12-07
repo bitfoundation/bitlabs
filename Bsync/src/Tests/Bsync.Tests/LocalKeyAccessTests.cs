@@ -1,35 +1,35 @@
-using Bsync.Client;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests;
+namespace Bit.Bsync.Tests;
 
+[TestClass]
 public sealed class LocalKeyAccessTests
 {
-    [Fact]
+    [TestMethod]
     public void KeyOwnershipIsCopiedAndDisposalZeroesRetainedViews()
     {
-        var reference = new LocalKeyReference(new("app", "test", "alice"), "replica", 2);
+        var reference = new BsyncLocalKeyReference(new("app", "test", "alice"), "replica", 2);
         var original = Enumerable.Repeat((byte)7, 32).ToArray();
-        var access = LocalKeyAccess.Available(reference, original);
+        var access = BsyncLocalKeyAccess.Available(reference, original);
         var retained = access.Key;
         original[0] = 42;
-        Assert.Equal(7, retained.Span[0]);
-        Assert.Equal(reference, access.Reference);
+        Assert.AreEqual(7, retained.Span[0]);
+        Assert.AreEqual(reference, access.Reference);
         access.Dispose(); access.Dispose();
-        Assert.All(retained.ToArray(), value => Assert.Equal(0, value));
-        Assert.Equal(42, original[0]);
-        Assert.Throws<ObjectDisposedException>(() => access.Key);
+        AssertEx.All(retained.ToArray(), value => Assert.AreEqual(0, value));
+        Assert.AreEqual(42, original[0]);
+        Assert.ThrowsExactly<ObjectDisposedException>(() => access.Key);
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
     public void MissingKeyReportsExplicitStateWithoutReplacement(bool locked)
     {
-        var reference = new LocalKeyReference(new("app", "test", "alice"), "replica", 1);
-        using var access = locked ? LocalKeyAccess.Locked(reference) : LocalKeyAccess.Unavailable(reference);
-        Assert.Equal(locked ? LocalKeyState.Locked : LocalKeyState.Unavailable, access.State);
-        Assert.Equal(locked, Assert.Throws<ReplicaKeyUnavailableException>(() => access.Key).Locked);
-        Assert.Throws<ArgumentException>(() => LocalKeyAccess.Available(reference, new byte[31]));
+        var reference = new BsyncLocalKeyReference(new("app", "test", "alice"), "replica", 1);
+        using var access = locked ? BsyncLocalKeyAccess.Locked(reference) : BsyncLocalKeyAccess.Unavailable(reference);
+        Assert.AreEqual(locked ? BsyncLocalKeyState.Locked : BsyncLocalKeyState.Unavailable, access.State);
+        Assert.AreEqual(locked, Assert.ThrowsExactly<BsyncReplicaKeyUnavailableException>(() => access.Key).Locked);
+        Assert.ThrowsExactly<ArgumentException>(() => BsyncLocalKeyAccess.Available(reference, new byte[31]));
     }
 }

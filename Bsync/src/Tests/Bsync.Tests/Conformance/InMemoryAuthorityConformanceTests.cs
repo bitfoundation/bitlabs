@@ -1,13 +1,13 @@
-using Bsync.Testing;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.Conformance;
+namespace Bit.Bsync.Tests.Conformance;
 
+[TestClass]
 public sealed class InMemoryAuthorityConformanceTests : AuthorityConformanceTests
 {
-    protected override IAuthorityConformanceDriver Driver { get; } = new InMemoryAuthorityDriver();
+    protected override IBsyncAuthorityConformanceDriver Driver { get; } = new BsyncInMemoryAuthorityDriver();
 
-    [Theory]
-    [MemberData(nameof(CaseNames))]
+    [TestMethod]
+    [DynamicData(nameof(CaseNames))]
     public Task Conformance(string name) => RunAsync(name);
 }

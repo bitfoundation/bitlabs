@@ -2,12 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
-using Bsync;
-using Bsync.Blobs;
-using Bsync.Client;
-using Bsync.Clocks;
-using Bsync.Server;
-using Bsync.Storage.Sqlite;
+using Bit.Bsync;
 
 /// <summary>Bounded desktop qualification probe. Individual observations, not BenchmarkDotNet aggregate iteration percentiles.</summary>
 internal static class OfflineProbe
@@ -18,13 +13,13 @@ internal static class OfflineProbe
         var results = new List<object>();
         try
         {
-            var account = new AccountScope("benchmark", "local", "probe");
-            await using var metadata = await SqliteOrchestrationStore.OpenAsync(Path.Combine(directory, "orchestration.db"), account);
-            var locks = new FileBlobCacheLock(Path.Combine(directory, "locks"));
-            var cache = new ManagedBlobCache(new FileBlobCache(Path.Combine(directory, "bytes")), metadata, locks, 64 * 1024 * 1024, 128 * 1024 * 1024);
+            var account = new BsyncAccountScope("benchmark", "local", "probe");
+            await using var metadata = await BsyncSqliteOrchestrationStore.OpenAsync(Path.Combine(directory, "orchestration.db"), account);
+            var locks = new BsyncFileBlobCacheLock(Path.Combine(directory, "locks"));
+            var cache = new BsyncManagedBlobCache(new BsyncFileBlobCache(Path.Combine(directory, "bytes")), metadata, locks, 64 * 1024 * 1024, 128 * 1024 * 1024);
             var store = await Workload.StoreAsync("sqlite-full", directory, [Workload.Due]);
             await Workload.SeedSyncedAsync(store, 10_000, "seed");
-            var engine = new SyncEngine<BenchDocument>(store, new InProcessTransport<BenchDocument>(Workload.Server()), new HybridLogicalClock("probe"), Workload.Clone);
+            var engine = new BsyncEngine<BenchDocument>(store, new BsyncInProcessTransport<BenchDocument>(Workload.Server()), new BsyncHybridLogicalClock("probe"), Workload.Clone);
 
             // Concurrent managed-cache writes model transfer staging pressure, with fixed payload and bounded disk use.
             using (var stop = new CancellationTokenSource())
@@ -61,8 +56,8 @@ internal static class OfflineProbe
                 if (page.Count != 50) throw new InvalidOperationException("Incomplete index page.");
             });
             using var http = new HttpClient(new NoNetwork()) { BaseAddress = new("https://unused.invalid/") };
-            var transfers = new BlobTransferManager(metadata, cache, new HttpBlobTransfer(http));
-            var packages = new OfflinePackageManager(metadata, cache, transfers, locks, (_, _) => Task.FromResult(true));
+            var transfers = new BsyncBlobTransferManager(metadata, cache, new BsyncHttpBlobTransfer(http));
+            var packages = new BsyncOfflinePackageManager(metadata, cache, transfers, locks, (_, _) => Task.FromResult(true));
             var data = new byte[1024 * 1024]; new Random(1729).NextBytes(data);
             var blob = await cache.ImportAsync(new MemoryStream(data));
             var revision = 0;
@@ -72,8 +67,8 @@ internal static class OfflineProbe
                 await packages.StageAsync(new(1, "library", next, null, [new("chapter", blob.Sha256, blob.Size, true, [])]));
                 if (!await packages.TryActivateAsync("library", next)) throw new InvalidOperationException("Activation failed.");
             });
-            var encrypted = new EncryptedBlobCache(new FileBlobCache(Path.Combine(directory, "encrypted")), metadata, locks,
-                new Keys(), new(account, "probe", 1), new PlatformBlobEncryption());
+            var encrypted = new BsyncEncryptedBlobCache(new BsyncFileBlobCache(Path.Combine(directory, "encrypted")), metadata, locks,
+                new Keys(), new(account, "probe", 1), new BsyncPlatformBlobEncryption());
             var large = new byte[16 * 1024 * 1024]; new Random(1729).NextBytes(large);
             var encryptedBlob = await encrypted.ImportAsync(new MemoryStream(large));
             await Measure("encrypted-16mib-open-authenticate-read-4k", 100, 250, async () =>
@@ -84,7 +79,7 @@ internal static class OfflineProbe
             });
 
             // Each observation uses 1,000 distinct prepared writes and a fresh authority; seeding is outside timing.
-            SyncEngine<BenchDocument> reconnect = null!;
+            BsyncEngine<BenchDocument> reconnect = null!;
             await Measure("sqlite-reconnect-1000-inprocess", 100, 10_000, async () =>
             {
                 var synced = await reconnect.SyncAsync();
@@ -93,8 +88,8 @@ internal static class OfflineProbe
             {
                 var reconnectStore = await Workload.StoreAsync("sqlite-full", directory);
                 await Workload.SeedPendingAsync(reconnectStore, 1000, "offline");
-                reconnect = new SyncEngine<BenchDocument>(reconnectStore, new InProcessTransport<BenchDocument>(Workload.Server()),
-                    new HybridLogicalClock("reconnect"), Workload.Clone);
+                reconnect = new BsyncEngine<BenchDocument>(reconnectStore, new BsyncInProcessTransport<BenchDocument>(Workload.Server()),
+                    new BsyncHybridLogicalClock("reconnect"), Workload.Clone);
             });
             var process = Process.GetCurrentProcess(); process.Refresh();
             var report = new { utc = DateTimeOffset.UtcNow, os = RuntimeInformation.OSDescription, architecture = RuntimeInformation.ProcessArchitecture.ToString(),
@@ -127,10 +122,10 @@ internal static class OfflineProbe
             Console.WriteLine($"{name}: p50={Quantile(.5):F2} p95={p95:F2} p99={Quantile(.99):F2} ms; budget={p95BudgetMs} ms");
         }
     }
-    private sealed class Keys : ILocalKeyProvider
+    private sealed class Keys : IBsyncLocalKeyProvider
     {
-        public ValueTask<LocalKeyAccess> AcquireAsync(LocalKeyReference reference, CancellationToken cancellationToken = default) =>
-            ValueTask.FromResult(LocalKeyAccess.Available(reference, new byte[32])); // Reproducible benchmark key, never production.
+        public ValueTask<BsyncLocalKeyAccess> AcquireAsync(BsyncLocalKeyReference reference, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult(BsyncLocalKeyAccess.Available(reference, new byte[32])); // Reproducible benchmark key, never production.
     }
     private sealed class NoNetwork : HttpMessageHandler
     {

@@ -1,23 +1,21 @@
-using Bsync.Server;
-using Bsync.Server.SqlServer;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 
-namespace Bsync.Samples.Tasks.Server;
+namespace Bit.Bsync.Samples.Tasks.Server;
 
 /// <summary>
 /// Complete current-state reconciliation for a bounded tenant dataset. Every domain/attachment writer must acquire
 /// the same task feed lock before touching domain rows. Holding that boundary through commit eliminates the snapshot/
 /// catch-up gap; this intentionally trades writer availability for a simple, atomic repair. Not an online large-feed rebuild.
 /// </summary>
-public sealed class TaskProjectionReconciler(string connectionString, SqlServerSyncAuthority<TaskDocument> authority)
+public sealed class TaskProjectionReconciler(string connectionString, BsyncSqlServerSyncAuthority<TaskDocument> authority)
 {
     /// <summary>
     /// Replaces only a complete tenant snapshot, including attachment changes and absent/deleted tasks, then consumes
     /// the tenant's covered outbox requests in the same transaction. Limits refuse before publication, never truncate.
     /// The tenant is supplied by trusted server code. Cancellation/failure rolls back; rerunning is idempotent.
     /// </summary>
-    public async Task<SyncPublishResult> ReconcileAsync(string tenant, int maximumTasks = 1000, int maximumAttachments = 10000,
+    public async Task<BsyncPublishResult> ReconcileAsync(string tenant, int maximumTasks = 1000, int maximumAttachments = 10000,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
@@ -46,7 +44,7 @@ public sealed class TaskProjectionReconciler(string connectionString, SqlServerS
         consume.Parameters.AddWithValue("@tenant", tenant);
         await consume.ExecuteNonQueryAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        authority.NotifyCommitted(new AuthorityCommit(tenant, []));
+        authority.NotifyCommitted(new BsyncAuthorityCommit(tenant, []));
         return result;
     }
 }

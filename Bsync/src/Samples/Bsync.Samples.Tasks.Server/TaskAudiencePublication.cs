@@ -1,19 +1,16 @@
 using System.Security.Claims;
 using System.Text;
 using System.Text.Json.Serialization;
-using Bsync.Clocks;
-using Bsync.Server;
-using Bsync.Server.SqlServer;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 
-namespace Bsync.Samples.Tasks.Server;
+namespace Bit.Bsync.Samples.Tasks.Server;
 
 /// <summary>Optional read-only projection. Reader identities are derived from server ACL rows, never a client submission.</summary>
-public sealed class AudienceTask : ISyncEntity
+public sealed class AudienceTask : IBsyncEntity
 {
     public string Id { get; set; } = "";
-    public HlcTimestamp UpdatedAt { get; set; }
+    public BsyncHlcTimestamp UpdatedAt { get; set; }
     public bool Deleted { get; set; }
     public string Title { get; set; } = "";
     public bool Done { get; set; }
@@ -29,10 +26,10 @@ public partial class AudienceTaskJson : JsonSerializerContext;
 /// Every writer acquires the Tasks feed before this audience feed, then domain/ACL rows. Repairs hold both boundaries
 /// through commit, so catch-up is empty; this bounded recipe deliberately blocks writers rather than claiming online rebuilding.
 /// </summary>
-public sealed class TaskAudiencePublication(string connectionString, SqlServerSyncAuthority<TaskDocument> tasks, SqlServerSyncAuthority<AudienceTask> audience)
+public sealed class TaskAudiencePublication(string connectionString, BsyncSqlServerSyncAuthority<TaskDocument> tasks, BsyncSqlServerSyncAuthority<AudienceTask> audience)
 {
-    public static Task<SqlServerSyncAuthority<AudienceTask>> CreateAuthorityAsync(string connectionString, CancellationToken cancellationToken = default) =>
-        SqlServerSyncAuthority<AudienceTask>.CreateAsync(new()
+    public static Task<BsyncSqlServerSyncAuthority<AudienceTask>> CreateAuthorityAsync(string connectionString, CancellationToken cancellationToken = default) =>
+        BsyncSqlServerSyncAuthority<AudienceTask>.CreateAsync(new()
         {
             ConnectionString = connectionString, Collection = "task-audience", DocumentType = AudienceTaskJson.Default.AudienceTask,
             Readers = document => document.Readers, PrincipalKey = caller => caller.Principal.FindFirst(ClaimTypes.NameIdentifier)?.Value,
@@ -55,10 +52,10 @@ public sealed class TaskAudiencePublication(string connectionString, SqlServerSy
     /// <summary>Changes server-owned ACL rows and republishes grants/removals in the same transaction. Host must authorize this operation.</summary>
     public async Task SetReadersAsync(string tenant, string taskId, IReadOnlyList<string> readers, CancellationToken cancellationToken = default)
     {
-        SyncIds.Validate(tenant); SyncIds.Validate(taskId); ArgumentNullException.ThrowIfNull(readers);
+        BsyncIds.Validate(tenant); BsyncIds.Validate(taskId); ArgumentNullException.ThrowIfNull(readers);
         var copy = readers.ToArray();
         if (copy.Length > 256) throw new ArgumentException("At most 256 readers per task.", nameof(readers));
-        foreach (var reader in copy) SyncIds.Validate(reader);
+        foreach (var reader in copy) BsyncIds.Validate(reader);
         await using var connection = new SqlConnection(connectionString); await connection.OpenAsync(cancellationToken);
         await using var transaction = connection.BeginTransaction();
         await LockAsync(tenant, transaction, cancellationToken);
@@ -74,7 +71,7 @@ public sealed class TaskAudiencePublication(string connectionString, SqlServerSy
         }
         await PublishAsync(connection, transaction, tenant, taskId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        audience.NotifyCommitted(new AuthorityCommit(tenant, [taskId]));
+        audience.NotifyCommitted(new BsyncAuthorityCommit(tenant, [taskId]));
     }
 
     /// <summary>Call after acquiring AcquirePublicationLocksAsync before domain mutations and after SaveChanges, before commit. Notify only after commit.</summary>
@@ -100,7 +97,7 @@ public sealed class TaskAudiencePublication(string connectionString, SqlServerSy
         if (rows.Any(row => byTask[row.Id].Count() > 256)) throw new InvalidDataException("Task reader limit exceeded; prior feed retained.");
         await audience.ReplaceScopeAsync(tenant, rows.Select(row => Project(row, byTask[row.Id].ToArray())), transaction, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        audience.NotifyCommitted(new AuthorityCommit(tenant, []));
+        audience.NotifyCommitted(new BsyncAuthorityCommit(tenant, []));
     }
 
     /// <summary>Every registered writer acquires both feed boundaries before touching domain or ACL rows.</summary>

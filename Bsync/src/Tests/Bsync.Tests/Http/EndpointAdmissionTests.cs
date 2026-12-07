@@ -1,23 +1,21 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Text;
-using Bsync.Server;
-using Bsync.Server.AspNetCore;
-using Bsync.Server.AspNetCore.Blobs;
-using Bsync.Tests.TestSupport;
+using Bit.Bsync.Tests.TestSupport;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.Http;
+namespace Bit.Bsync.Tests.Http;
 
 /// <summary>
 /// Plan item A1: every Bsync route fails closed. Anonymous callers are refused with 401 unless the application opts in,
 /// even when no authorization policy is put on the route group, and a scope shared by every caller is logged.
 /// </summary>
+[TestClass]
 public sealed class EndpointAdmissionTests
 {
     private const string Hash = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -41,17 +39,17 @@ public sealed class EndpointAdmissionTests
         }
     }
 
-    private sealed class OpenAccess : IBlobAccess
+    private sealed class OpenAccess : IBsyncBlobAccess
     {
-        public Task<bool> HoldsAsync(SyncCallContext caller, string sha256, CancellationToken cancellationToken = default) => Task.FromResult(false);
+        public Task<bool> HoldsAsync(BsyncCallContext caller, string sha256, CancellationToken cancellationToken = default) => Task.FromResult(false);
 
-        public Task RecordAsync(SyncCallContext caller, string sha256, long size, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task RecordAsync(BsyncCallContext caller, string sha256, long size, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
-        public Task<bool> CanReadAsync(SyncCallContext caller, string sha256, CancellationToken cancellationToken = default) => Task.FromResult(true);
+        public Task<bool> CanReadAsync(BsyncCallContext caller, string sha256, CancellationToken cancellationToken = default) => Task.FromResult(true);
     }
 
     /// <summary>A host with authentication but deliberately no authorization policy on any Bsync route.</summary>
-    private static async Task<WebApplication> StartAsync(SyncEndpointOptions options, Logs? logs = null)
+    private static async Task<WebApplication> StartAsync(BsyncEndpointOptions options, Logs? logs = null)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseTestServer();
@@ -65,14 +63,14 @@ public sealed class EndpointAdmissionTests
         var app = builder.Build();
         app.UseAuthentication();
         var notes = InMemorySyncServerRef.Create().Server;
-        app.MapSyncCollection("notes", notes, SyncTestHost.Json, options);
-        app.MapSyncCollections(options, group => group.Add("todos", InMemorySyncServerRef.Create().Server, SyncTestHost.Json), prefix: "grouped");
-        app.MapSyncBlobs(new FileSystemBlobStore(Directory.CreateTempSubdirectory("bsync-admission-").FullName), new OpenAccess(), options);
+        app.MapBitBsyncCollection("notes", notes, SyncTestHost.Json, options);
+        app.MapBitBsyncCollections(options, group => group.Add("todos", InMemorySyncServerRef.Create().Server, SyncTestHost.Json), prefix: "grouped");
+        app.MapBitBsyncBlobs(new BsyncFileSystemBlobStore(Directory.CreateTempSubdirectory("bsync-admission-").FullName), new OpenAccess(), options);
         await app.StartAsync();
         return app;
     }
 
-    private static SyncEndpointOptions Options(bool allowAnonymous = false, Func<Microsoft.AspNetCore.Http.HttpContext, string?>? scope = null) => new()
+    private static BsyncEndpointOptions Options(bool allowAnonymous = false, Func<Microsoft.AspNetCore.Http.HttpContext, string?>? scope = null) => new()
     {
         SupportedSchemas = new HashSet<string>([SyncTestHost.SchemaId], StringComparer.Ordinal),
         ResolveScope = scope ?? (http => http.User.FindFirst("tenant")?.Value),
@@ -120,74 +118,74 @@ public sealed class EndpointAdmissionTests
         };
     }
 
-    [Fact(DisplayName = "A1: without an authorization policy, every Bsync route refuses an anonymous caller with 401")]
+    [TestMethod(DisplayName = "A1: without an authorization policy, every Bsync route refuses an anonymous caller with 401")]
     public async Task AnonymousCallersAreRefusedEverywhere()
     {
-        await using var app = await StartAsync(Options(scope: SyncEndpointOptions.SharedScope()));
+        await using var app = await StartAsync(Options(scope: BsyncEndpointOptions.SharedScope()));
 
         var statuses = await CallEveryRouteAsync(Client(app, tenant: null));
 
-        Assert.All(statuses, route => Assert.True(route.Value == HttpStatusCode.Unauthorized, $"{route.Key}: {route.Value}"));
+        AssertEx.All(statuses, route => Assert.IsTrue(route.Value == HttpStatusCode.Unauthorized, $"{route.Key}: {route.Value}"));
     }
 
-    [Fact(DisplayName = "A1: an authenticated caller passes admission on every Bsync route")]
+    [TestMethod(DisplayName = "A1: an authenticated caller passes admission on every Bsync route")]
     public async Task AuthenticatedCallersAreAdmitted()
     {
         await using var app = await StartAsync(Options());
 
         var statuses = await CallEveryRouteAsync(Client(app, tenant: "tenant-a"));
 
-        Assert.All(statuses, route => Assert.True(route.Value is not (HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden), $"{route.Key}: {route.Value}"));
-        Assert.Equal(HttpStatusCode.OK, statuses["pull"]);
-        Assert.Equal(HttpStatusCode.OK, statuses["blob start"]);
+        AssertEx.All(statuses, route => Assert.IsTrue(route.Value is not (HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden), $"{route.Key}: {route.Value}"));
+        Assert.AreEqual(HttpStatusCode.OK, statuses["pull"]);
+        Assert.AreEqual(HttpStatusCode.OK, statuses["blob start"]);
     }
 
-    [Fact(DisplayName = "A1: AllowAnonymous lets anonymous callers reach the scope resolver")]
+    [TestMethod(DisplayName = "A1: AllowAnonymous lets anonymous callers reach the scope resolver")]
     public async Task AnonymousCallersAreAdmittedWhenAllowed()
     {
-        await using var app = await StartAsync(Options(allowAnonymous: true, scope: SyncEndpointOptions.SharedScope("public")));
+        await using var app = await StartAsync(Options(allowAnonymous: true, scope: BsyncEndpointOptions.SharedScope("public")));
 
         var statuses = await CallEveryRouteAsync(Client(app, tenant: null));
 
-        Assert.All(statuses, route => Assert.True(route.Value is not (HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden), $"{route.Key}: {route.Value}"));
+        AssertEx.All(statuses, route => Assert.IsTrue(route.Value is not (HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden), $"{route.Key}: {route.Value}"));
     }
 
-    [Fact(DisplayName = "A1: an authenticated caller without a scope is still refused with 403")]
+    [TestMethod(DisplayName = "A1: an authenticated caller without a scope is still refused with 403")]
     public async Task CallersWithoutScopeAreForbidden()
     {
         await using var app = await StartAsync(Options(scope: _ => null));
 
         var response = await Client(app, "tenant-a").PostAsync("sync/collections/notes/pull", Json("""{"checkpoint":null,"limit":10}"""));
 
-        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.AreEqual(HttpStatusCode.Forbidden, response.StatusCode);
     }
 
-    [Fact(DisplayName = "A1: mapping routes with a scope shared by every caller logs a warning once per mapping")]
+    [TestMethod(DisplayName = "A1: mapping routes with a scope shared by every caller logs a warning once per mapping")]
     public async Task SharedScopeIsLogged()
     {
         var logs = new Logs();
-        await using var app = await StartAsync(Options(allowAnonymous: true, scope: SyncEndpointOptions.SharedScope("everyone")), logs);
+        await using var app = await StartAsync(Options(allowAnonymous: true, scope: BsyncEndpointOptions.SharedScope("everyone")), logs);
 
         var warnings = logs.Entries.Where(e => e.Level == LogLevel.Warning && e.Message.Contains("'everyone'", StringComparison.Ordinal)).Select(e => e.Message).ToList();
 
-        Assert.Equal(3, warnings.Count); // the single collection, the group, the blob routes
-        Assert.Contains(warnings, m => m.Contains("sync/collections/notes", StringComparison.Ordinal));
-        Assert.Contains(warnings, m => m.Contains("grouped", StringComparison.Ordinal));
-        Assert.Contains(warnings, m => m.Contains("sync/blobs", StringComparison.Ordinal));
+        Assert.AreEqual(3, warnings.Count); // the single collection, the group, the blob routes
+        Assert.Contains(m => m.Contains("sync/collections/notes", StringComparison.Ordinal), warnings);
+        Assert.Contains(m => m.Contains("grouped", StringComparison.Ordinal), warnings);
+        Assert.Contains(m => m.Contains("sync/blobs", StringComparison.Ordinal), warnings);
     }
 
-    [Fact(DisplayName = "A1: a per-caller scope resolver logs no shared-scope warning")]
+    [TestMethod(DisplayName = "A1: a per-caller scope resolver logs no shared-scope warning")]
     public async Task PerCallerScopeIsNotLogged()
     {
         var logs = new Logs();
         await using var app = await StartAsync(Options(), logs);
 
-        Assert.DoesNotContain(logs.Entries, e => e.Message.Contains("shares the scope", StringComparison.Ordinal));
+        Assert.DoesNotContain(e => e.Message.Contains("shares the scope", StringComparison.Ordinal), logs.Entries);
     }
 
-    [Theory(DisplayName = "A1: a shared scope must be a valid identifier")]
-    [InlineData("")]
-    [InlineData("tab	here")]
+    [TestMethod(DisplayName = "A1: a shared scope must be a valid identifier")]
+    [DataRow("")]
+    [DataRow("tab	here")]
     public void SharedScopeIsValidated(string scope) =>
-        Assert.Throws<ArgumentException>(() => SyncEndpointOptions.SharedScope(scope));
+        Assert.ThrowsExactly<ArgumentException>(() => BsyncEndpointOptions.SharedScope(scope));
 }

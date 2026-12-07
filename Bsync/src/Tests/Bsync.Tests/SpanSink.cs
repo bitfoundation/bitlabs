@@ -1,12 +1,11 @@
 using System.Diagnostics;
-using Bsync.Diagnostics;
-using Bsync.Tests.Http;
-using Bsync.Tests.TestSupport;
+using Bit.Bsync.Tests.Http;
+using Bit.Bsync.Tests.TestSupport;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 using OpenTelemetry;
 using OpenTelemetry.Trace;
-using Xunit;
 
-namespace Bsync.Tests;
+namespace Bit.Bsync.Tests;
 
 /// <summary>A thread-safe exporter keeping this test's spans: the provider sees spans of tests running in parallel too.</summary>
 internal sealed class SpanSink(string name) : BaseExporter<Activity>
@@ -17,7 +16,7 @@ internal sealed class SpanSink(string name) : BaseExporter<Activity>
     {
         foreach (var activity in batch)
         {
-            if (Equals(activity.GetTagItem(SyncDiagnostics.NameTag), name))
+            if (Equals(activity.GetTagItem(BsyncDiagnostics.NameTag), name))
             {
                 Exported.Enqueue(activity);
             }

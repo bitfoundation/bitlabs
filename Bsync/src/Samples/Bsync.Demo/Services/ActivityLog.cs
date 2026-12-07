@@ -1,4 +1,4 @@
-namespace Bsync.Demo.Services;
+namespace Bit.Bsync.Demo.Services;
 
 /// <summary>
 /// A small in-memory, observable activity log. Components subscribe to <see cref="Changed"/> to

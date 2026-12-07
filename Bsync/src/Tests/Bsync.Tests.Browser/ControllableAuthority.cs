@@ -1,45 +1,41 @@
-using Bsync.Documents;
-using Bsync.Protocol;
-using Bsync.Server;
-using Bsync.Testing;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Playwright;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.Browser;
+namespace Bit.Bsync.Tests.Browser;
 
 /// <summary>An authority whose backing in-memory server can be replaced (restore) and whose pushes can be delayed.</summary>
-public sealed class ControllableAuthority : ISyncAuthority<ConformanceDocument>
+public sealed class ControllableAuthority : IBsyncAuthority<BsyncConformanceDocument>
 {
     public ControllableAuthority() => Reset();
 
-    public InMemorySyncServer<ConformanceDocument> Server { get; private set; } = null!;
+    public BsyncInMemorySyncServer<BsyncConformanceDocument> Server { get; private set; } = null!;
 
     public TimeSpan PushDelay { get; set; }
 
-    public AuthorityLimits Limits => Server.Limits;
+    public BsyncAuthorityLimits Limits => Server.Limits;
 
-    public static InMemorySyncServerOptions<ConformanceDocument> Options(InMemorySyncServerBackup<ConformanceDocument>? restoreFrom = null, long versionFloor = 0) => new()
+    public static BsyncInMemorySyncServerOptions<BsyncConformanceDocument> Options(BsyncInMemorySyncServerBackup<BsyncConformanceDocument>? restoreFrom = null, long versionFloor = 0) => new()
     {
-        Cloner = DocumentCloner.Json(ConformanceJsonContext.Default.ConformanceDocument),
-        Fingerprint = DocumentCloner.JsonFingerprint(ConformanceJsonContext.Default.ConformanceDocument),
+        Cloner = BsyncDocumentCloner.Json(BsyncConformanceJsonContext.Default.BsyncConformanceDocument),
+        Fingerprint = BsyncDocumentCloner.JsonFingerprint(BsyncConformanceJsonContext.Default.BsyncConformanceDocument),
         RestoreFrom = restoreFrom,
         VersionFloor = versionFloor,
     };
 
-    public void Reset() => Server = new InMemorySyncServer<ConformanceDocument>(Options());
+    public void Reset() => Server = new BsyncInMemorySyncServer<BsyncConformanceDocument>(Options());
 
-    public void Restore(InMemorySyncServerBackup<ConformanceDocument> backup) =>
-        Server = new InMemorySyncServer<ConformanceDocument>(Options(backup, Server.HighestVersion));
+    public void Restore(BsyncInMemorySyncServerBackup<BsyncConformanceDocument> backup) =>
+        Server = new BsyncInMemorySyncServer<BsyncConformanceDocument>(Options(backup, Server.HighestVersion));
 
-    public Task<PullResult<ConformanceDocument>> PullAsync(SyncCallContext context, PullRequest request, CancellationToken cancellationToken = default) =>
+    public Task<BsyncPullResult<BsyncConformanceDocument>> PullAsync(BsyncCallContext context, BsyncPullRequest request, CancellationToken cancellationToken = default) =>
         Server.PullAsync(context, request, cancellationToken);
 
-    public async Task<PushResult<ConformanceDocument>> PushAsync(SyncCallContext context, PushRequest<ConformanceDocument> request, CancellationToken cancellationToken = default)
+    public async Task<BsyncPushResult<BsyncConformanceDocument>> PushAsync(BsyncCallContext context, BsyncPushRequest<BsyncConformanceDocument> request, CancellationToken cancellationToken = default)
     {
         if (PushDelay > TimeSpan.Zero)
         {

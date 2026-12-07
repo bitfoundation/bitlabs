@@ -2,13 +2,9 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Bsync.Blazor.Blobs;
-using Bsync.Blazor.IndexedDb;
-using Bsync.Blobs;
-using Bsync.Client;
 using Microsoft.JSInterop;
 
-namespace Bsync.Tests.BrowserHost;
+namespace Bit.Bsync.Tests.BrowserHost;
 
 public static partial class Harness
 {
@@ -23,14 +19,14 @@ public static partial class Harness
     {
         if (sizeMiB is < 1 or > 1024) throw new ArgumentOutOfRangeException(nameof(sizeMiB));
         const int chunk = 1048576;
-        var account = new AccountScope("qualification", "browser", name);
-        await using var metadata = await IndexedDbOrchestrationStore.OpenAsync(_js, account);
-        await using var operations = await BrowserBlobCacheLock.OpenAsync(_js, account);
-        await using var lifetimes = await BrowserAccountResourceLock.OpenAsync(_js);
-        await using var crypto = await BrowserBlobEncryption.OpenAsync(_js);
-        var backing = await BrowserBlobStore.OpenAsync(_js, account.StorageKey);
-        var measured = new QualificationChunks(new BlobCacheChunkStore(backing));
-        var cache = new ChunkedEncryptedBlobCache(measured, metadata, operations, lifetimes,
+        var account = new BsyncAccountScope("qualification", "browser", name);
+        await using var metadata = await BsyncIndexedDbOrchestrationStore.OpenAsync(_js, account);
+        await using var operations = await BsyncBrowserBlobCacheLock.OpenAsync(_js, account);
+        await using var lifetimes = await BsyncBrowserAccountResourceLock.OpenAsync(_js);
+        await using var crypto = await BsyncBrowserBlobEncryption.OpenAsync(_js);
+        var backing = await BsyncBrowserBlobStore.OpenAsync(_js, account.StorageKey);
+        var measured = new QualificationChunks(new BsyncBlobCacheChunkStore(backing));
+        var cache = new BsyncChunkedEncryptedBlobCache(measured, metadata, operations, lifetimes,
             new BlobTestKeys(), new(account, "qualification", 1), crypto,
             hardBudgetBytes: finite ? sizeMiB * (chunk + 28L) : long.MaxValue);
         var buffer = new byte[chunk];
@@ -60,7 +56,7 @@ public static partial class Harness
             }
             await Measure("full-hash", 1, async () =>
             {
-                if (await BlobVerification.VerifyAsync(cache, hash, sizeMiB * (long)chunk) != BlobVerificationResult.Verified)
+                if (await BsyncBlobVerification.VerifyAsync(cache, hash, sizeMiB * (long)chunk) != BsyncBlobVerificationResult.Verified)
                     throw new InvalidDataException("Read hash mismatch.");
             });
             var random = new Random(4617);
@@ -89,7 +85,7 @@ public static partial class Harness
         finally
         {
             await metadata.DeleteAllAsync();
-            await BrowserBlobStore.DeleteAllAsync(_js, account.StorageKey);
+            await BsyncBrowserBlobStore.DeleteAllAsync(_js, account.StorageKey);
         }
 
         async Task Measure(string stage, int count, Func<Task> operation)
@@ -110,7 +106,7 @@ public static partial class Harness
         }
     }
 
-    private sealed class QualificationChunks(IBlobChunkStore inner) : IBlobChunkStore
+    private sealed class QualificationChunks(IBsyncBlobChunkStore inner) : IBsyncBlobChunkStore
     {
         public string Stage = "baseline";
         public long Written, Reads, ReadBytes, Peak, InventoryReads;

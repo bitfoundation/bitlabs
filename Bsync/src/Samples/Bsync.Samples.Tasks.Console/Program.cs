@@ -1,6 +1,6 @@
-using Bsync.Client;
-using Bsync.Samples.Tasks;
-using Bsync.Samples.Tasks.Console;
+using Bit.Bsync;
+using Bit.Bsync.Samples.Tasks;
+using Bit.Bsync.Samples.Tasks.Console;
 
 // Usage: tasks [--server URL] [--data DIR] [--user NAME] [--team NAME]
 //        (add TITLE | attach ID FILE | get ID DIR | done ID | rename ID TITLE | intents | list | sync)
@@ -69,7 +69,7 @@ switch (command.FirstOrDefault())
             var result = await client.SyncNowAsync();
             Console.WriteLine($"Pulled {result.Pulled}, pushed {result.Pushed}, rejected {result.Rejected}, complete: {result.IsComplete}.");
         }
-        catch (Exception error) when (error is Bsync.SyncTransportException or HttpRequestException)
+        catch (Exception error) when (error is BsyncTransportException or HttpRequestException)
         {
             Console.WriteLine($"Offline: {error.Message} Local work is kept.");
         }

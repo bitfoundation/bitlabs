@@ -24,31 +24,31 @@ the local replica first; a sync loop pushes pending operations and pulls committ
 and conflict policy run in Blazor WebAssembly (IndexedDB), native hosts (SQLite) and server-connected hosts.
 
 ```
- component ─► ISyncCollection<T> ─┬─► LocalSyncCollection ─► SyncSession (loop, triggers, backoff, lease, hints)
-                                  │                              │     ▲ SyncCoordinator (all collections of an account)
-                                  │   local write (atomic) ─► SyncEngine ─► ILocalStore.UpdateAsync (compare-and-transform)
+ component ─► IBsyncCollection<T> ─┬─► BsyncLocalSyncCollection ─► BsyncSession (loop, triggers, backoff, lease, hints)
+                                  │                              │     ▲ BsyncCoordinator (all collections of an account)
+                                  │   local write (atomic) ─► BsyncEngine ─► IBsyncLocalStore.UpdateAsync (compare-and-transform)
                                   │                              │          InMemory | SQLite | IndexedDB
                                   │                              ▼
-                                  │                       ISyncTransport: HTTP (pull, push, SSE hints) | in-process
-                                  └─► ServerSyncCollection ──────┤ (server-rendered hosts call the authority in-process)
+                                  │                       IBsyncTransport: HTTP (pull, push, SSE hints) | in-process
+                                  └─► BsyncServerSyncCollection ──────┤ (server-rendered hosts call the authority in-process)
                                                                  ▼
-                                  endpoints (scope from auth) ─► ISyncAuthority: InMemory (tests) | PostgreSQL | SQL Server
+                                  endpoints (scope from auth) ─► IBsyncAuthority: InMemory (tests) | PostgreSQL | SQL Server
                                                                  feeds, versions, receipts, membership, retention, epochs
 ```
 
 | Component | Role |
 |---|---|
-| `SyncEngine<T>` | Protocol logic: prepares operations, correlates outcomes, applies pull pages, runs conflict policies, resets. Single-flight per store. |
-| `ILocalStore<T>` | Durable replica: one atomic multi-record compare-and-transform plus bounded reads. Records hold current, base, base version, local revision, pending operation, rejection, observed state, kept conflict and generation. |
-| `SyncSession<T>`, `SyncCoordinator` | Own the loop of an account: triggers (writes, interval, hints, online/visibility), backoff, execution lease, account switch, pause/resume, goal waits. |
-| `ISyncTransport<T>` | `HttpSyncTransport` (with batched pull and multiplexed hints) or `InProcessTransport`. |
-| `ISyncAuthority<T>` | Controlled write service: per-document compare-and-set, receipts, feed, read membership, retention, epochs. |
+| `BsyncEngine<T>` | Protocol logic: prepares operations, correlates outcomes, applies pull pages, runs conflict policies, resets. Single-flight per store. |
+| `IBsyncLocalStore<T>` | Durable replica: one atomic multi-record compare-and-transform plus bounded reads. Records hold current, base, base version, local revision, pending operation, rejection, observed state, kept conflict and generation. |
+| `BsyncSession<T>`, `BsyncCoordinator` | Own the loop of an account: triggers (writes, interval, hints, online/visibility), backoff, execution lease, account switch, pause/resume, goal waits. |
+| `IBsyncTransport<T>` | `BsyncHttpSyncTransport` (with batched pull and multiplexed hints) or `BsyncInProcessTransport`. |
+| `IBsyncAuthority<T>` | Controlled write service: per-document compare-and-set, receipts, feed, read membership, retention, epochs. |
 | Endpoints (`Bsync.Server.AspNetCore`) | HTTP binding; scope from the authenticated principal; problem-details codes; blob and multipart routes. |
 | Blobs (`Bsync.Blobs`) | Content-addressed (SHA-256) attachments: transfers, durable jobs, managed cache with pins and capacity, optional encryption. |
 | Orchestration | Account-scoped metadata beside the replica: orchestration store, account composition, execution leases, offline packages, workflows, read models, maintenance. |
 
 **Data flow.** A local write commits the new state and its pending operation in one store transaction and returns a
-`LocalWriteReceipt`. A push sends operations (id, base version, payload); the authority answers one outcome per
+`BsyncLocalWriteReceipt`. A push sends operations (id, base version, payload); the authority answers one outcome per
 operation (`accepted`, `conflict`, `rejected`, `retry-later`) and replays duplicates from receipts. A pull sends an
 opaque checkpoint and receives a page of `(document, version)` and removals; page and checkpoint commit together.
 Hints carry no data; they only trigger a pull, so losing them never loses data.
@@ -71,7 +71,7 @@ Hints carry no data; they only trigger a pull, so losing them never loses data.
 | Checkpoint (opaque) | Server | Feed position with epoch and a hash of collection, scope and scope fingerprint. Never parsed by clients. |
 | Origin HLC (`UpdatedAt`) | Authoring replica | When the state was authored; input to time-based policies only. Never re-stamped by the server. |
 
-Replication metadata lives in the `SyncRecord` envelope, not on the entity. 64-bit numbers are decimal strings on the
+Replication metadata lives in the `BsyncRecord` envelope, not on the entity. 64-bit numbers are decimal strings on the
 wire. The hybrid logical clock is bounded, validated and strictly monotonic per node; it is seeded from the store's
 clock high-water mark after a restart and corrected, never moved backwards, when the device is ahead (ADR-017).
 
@@ -93,7 +93,7 @@ Guaranteed: atomic local writes (state and pending intent together); per-documen
 base version equals current; independent documents, partial batch acceptance is normal); all-or-nothing dependency
 groups where the authority advertises `groups`; a committed-prefix feed; resumable eventual convergence under the I20
 assumptions; truthful confirmation levels (saved locally, pending, accepted by the server, rejected, conflicted).
-`SyncResult.IsComplete` means only that the queue was drained and the pull reached the server's checkpoint at that moment.
+`BsyncResult.IsComplete` means only that the queue was drained and the pull reached the server's checkpoint at that moment.
 
 Not guaranteed: cross-document ordering on other replicas, read-your-writes across replicas before a pull, causal
 consistency, bounded staleness, consistent multi-collection snapshots (C4), field-level changes on the wire (C6).
@@ -138,11 +138,11 @@ floor also applies to feeds created afterwards, on every authority (A2). Remaini
 
 ### ADR-006: Conflict model, policies and defaults
 
-The server detects conflicts; an `IConflictHandler` on the client sees the server state, the edit's base and the latest
+The server detects conflicts; an `IBsyncConflictHandler` on the client sees the server state, the edit's base and the latest
 local state and returns `AcceptMaster`, `KeepFork`, `Resolve(doc)` or `Defer`. Handlers are pure and never re-run for
 replays; a resolution commits only if the local revision is unchanged. The default `Defer` adopts the server state and
 keeps the local change durably as a conflict until the app resolves or discards it. Alternatives: `ClientWins`,
-`ServerWins`, `LastWriteWins`, delegate, and `ThreeWayMergeConflictHandler` (field-level JSON merge; sets and counters
+`ServerWins`, `LastWriteWins`, delegate, and `BsyncThreeWayMergeConflictHandler` (field-level JSON merge; sets and counters
 only when declared). Delete versus update is an ordinary conflict; server rejections are parked, not conflicts.
 Dependency groups (`SaveAllAsync`) are committed, sent and applied all or nothing; a failing member parks its group.
 Consequence: with `Defer`, apps must surface conflicts to converge. Field-level wire changes, server mutators and CRDTs
@@ -152,18 +152,18 @@ Consequence: with `Defer`, apps must surface conflicts to converge. Field-level 
 
 Never lose or duplicate unsynchronized work silently. Parked rejections can be retried as a **new** operation or
 reverted to the newest known server state; export/import moves local work between stores with operation ids
-preserved, so a write that already reached the server replays from its receipt. `SqliteStoreRecovery` moves damaged
+preserved, so a write that already reached the server replays from its receipt. `BsyncSqliteStoreRecovery` moves damaged
 files aside (never deletes them), salvages rows with local work past damaged pages and resnapshots clean data. Domain
-upgrades use `upgrade-required`; documents upgrade on read (`DocumentUpgrade.TryTake`). Limits: no salvage for IndexedDB
+upgrades use `upgrade-required`; documents upgrade on read (`BsyncDocumentUpgrade.TryTake`). Limits: no salvage for IndexedDB
 (evicted data is lost); an upload in flight across a shape change gets `operation-id-reused`. **Status:** Accepted.
 
 ### ADR-017: Correcting a device clock that is ahead of the server
 
-Pull responses carry `serverTime`; a device ahead by a second or more applies `HybridLogicalClock.PhysicalOffset`
+Pull responses carry `serverTime`; a device ahead by a second or more applies `BsyncHybridLogicalClock.PhysicalOffset`
 (timestamps never go backwards; a device behind is left alone). Writes stamped before the first pull and rejected with
 `clock-skew` are re-stamped once, in order, as new operations, and the clock high-water mark is reset. This is safe
 because timestamps above the server bound were never accepted anywhere. Opt out with
-`SyncOptions.RestampSkewedWrites` if the app copied `UpdatedAt` elsewhere before upload. **Status:** Accepted.
+`BsyncOptions.RestampSkewedWrites` if the app copied `UpdatedAt` elsewhere before upload. **Status:** Accepted.
 
 ---
 
@@ -178,7 +178,7 @@ replicates a store at a time; local writes never wait for the network. A record 
 unsent edits coalesce, a sent operation is immutable. Stores never alias application objects. A store rebuilds index keys another
 writer left unusable when the index is next queried (at most once a minute), and a walk without usable keys evaluates
 the collection once (P11). **Status:** Accepted; three
-stores pass `LocalStoreConformance`.
+stores pass `BsyncLocalStoreConformance`.
 
 ### ADR-008: Browser storage: IndexedDB baseline
 
@@ -200,12 +200,12 @@ D1: the core package carried 288 public types, most of them for attachments and 
 never touches. 0.6.0 splits it along existing dependency lines, keeping namespaces so code that uses the types only
 needs a package reference: `Bsync` (213 types: protocol, engine, client session and collection, server authority,
 stores, conflicts, testing) ← `Bsync.Attachments` (68: blob caches, encryption, transfers and repair, pins and their
-maintenance, the `Attachments` facade, account maintenance and composition) ← `Bsync.Offline` (37: offline packages and
+maintenance, the `BsyncAttachments` facade, account maintenance and composition) ← `Bsync.Offline` (37: offline packages and
 package sets, recoverable workflows, local read models, background work dispatch, offline diagnostics export).
 `Bsync.Blazor`, `Bsync.Storage.Sqlite` and `Bsync.Server.AspNetCore` reference `Bsync.Attachments` (their blob stores
 and routes), `Bsync.Maui` references `Bsync.Offline`. The one dependency that pointed upwards, blob maintenance reading
 package manifests to resolve package pins, became a reader that `Bsync.Offline` registers when it loads; without it a
-package pin is kept (unknown), never released. `OfflineDiagnosticReport` stays in the core so diagnostics viewers need
+package pin is kept (unknown), never released. `BsyncOfflineDiagnosticReport` stays in the core so diagnostics viewers need
 only it. Type forwarding was not possible (the new packages depend on the core), so this is a binary break for 0.5.0
 consumers of the moved types; sources compile once the package is referenced. **Status:** Accepted (D1).
 
@@ -230,7 +230,7 @@ browser's IndexedDB becomes the bottleneck in a measurement. **Status:** Accepte
 
 ### ADR-018: Declared secondary indexes in local stores
 
-Index keys are computed in .NET from the typed document (`SyncIndex<T>.Create(name, d => d.Field, version)`) with one
+Index keys are computed in .NET from the typed document (`BsyncIndex<T>.Create(name, d => d.Field, version)`) with one
 order-preserving string encoding and stored with the record in the same transaction: SQLite table `bs_index`, one
 IndexedDB `multiEntry` index over `ixKeys` (new indexes need no database upgrade). Why: a custom order loaded the whole
 collection (p95 above 300 ms for a page of 50,000 documents; now under 0.5 ms), and `json_extract` would sort
@@ -240,7 +240,7 @@ with another index set marks keys unusable and queries fall back to memory; back
 
 ### ADR-023: Full-reconciliation local read-model generations
 
-`LocalReadModel` builds a derived view from an explicitly captured stable snapshot into a new immutable generation, in
+`BsyncLocalReadModel` builds a derived view from an explicitly captured stable snapshot into a new immutable generation, in
 fenced batches, then switches an active pointer atomically; failures keep the previous generation and recovery rebuilds
 from scratch. Why: observer callbacks are transient and live pagination is not a snapshot. The host must supply a real
 snapshot (database snapshot, immutable export, or a gate quiescing **all** writers and replication). For small and
@@ -256,7 +256,7 @@ All writes to synchronized collections go through one authoritative service that
 receipt and the feed append in one transaction; HTTP and in-process callers share it (I18). Concurrency comes from the
 database, never a process lock. PostgreSQL first, on Npgsql directly; SQL Server second (ADR-014). Writes that bypass the
 service are unsupported unless published explicitly (ADR-014, ADR-040) or captured (ADR-041). Both durable authorities
-run `ISyncWriteHandler<T>` (D8). EF Core integration and logical decoding (D9, C9) are tracked in
+run `IBsyncWriteHandler<T>` (D8). EF Core integration and logical decoding (D9, C9) are tracked in
 [implementation plan](implementation-plan.md).
 **Status:** Accepted.
 
@@ -264,9 +264,9 @@ run `ISyncWriteHandler<T>` (D8). EF Core integration and logical decoding (D9, C
 
 Protocol tables live in a `bsync` schema of the application's database; application tables stay the system of record.
 The feed row is locked (`UPDLOCK, HOLDLOCK`) for the push (ADR-005). Write APIs accept a caller `DbTransaction`, so EF
-Core `SaveChanges` and a feed append commit together. `ISyncWriteHandler<T>` runs in the transaction after protocol
+Core `SaveChanges` and a feed append commit together. `IBsyncWriteHandler<T>` runs in the transaction after protocol
 checks and returns `Accept(canonical)`, `Conflict`, `Reject` (receipt kept) or `RetryLater` (no receipt); it must not
-commit or do network I/O and never runs for replays. `ISyncPublisher<T>` adds server-originated changes under the same
+commit or do network I/O and never runs for replays. `IBsyncPublisher<T>` adds server-originated changes under the same
 lock. Shared writable documents live once in a group scope. After a restore call `BeginNewEpochAsync(versionFloor)`.
 Pushes are set-based (ADR-042); commit polling reads only feeds whose `rowversion` changed. **Status:** Accepted;
 verified on SQL Server 2025 LocalDB.
@@ -284,7 +284,7 @@ build on it (ADR-049). **Status:** Accepted; all three authorities.
 
 ### ADR-049: Sync rules as membership buckets
 
-Declarative partial replication (C1) reuses read membership instead of adding a second feed: `SyncRules<T>` names rules
+Declarative partial replication (C1) reuses read membership instead of adding a second feed: `BsyncRules<T>` names rules
 whose values put a document into buckets (`rule:value`, hashed when the value cannot be an id), computed at every write
 as its "readers", so each bucket has versioned access rows and pages stay full. A replica pulls one subscription at a
 time; the server resolves it to a bucket from the authenticated caller (a parameterized rule asks the application, a
@@ -311,7 +311,7 @@ handoff). **Status:** Historical; superseded by ADR-041.
 `Bsync.Server.SqlServer.Workflows` provides a command ledger (command id bound to actor and payload fingerprint; result
 committed with the domain change; expired results never re-execute), a coalesced projection outbox rebuilt from canonical
 state under the feed lock, and an external-effect outbox (durable attempts, claims, receiver deduplication or status
-lookup, otherwise `reconciliation-required`), plus `AddBsyncWorkflowWorker`. Helpers use the caller's transaction and
+lookup, otherwise `reconciliation-required`), plus `AddBitBsyncWorkflowWorker`. Helpers use the caller's transaction and
 never commit it; feed locks are taken in one fixed order before domain rows; migrations are explicit deployment steps.
 Broader qualification and PostgreSQL equivalents (D8, O5) are tracked in [implementation plan](implementation-plan.md).
 **Status:** Experimental.
@@ -330,8 +330,8 @@ pulls wait on in-flight versions. **Status:** Accepted; both durable authorities
 
 ### ADR-043: Retention state in the authority's database
 
-`SyncRetention` purges by version, so it needs to know which version was a feed's head a horizon ago. Authorities with
-a database implement `ISyncRetentionState`: a head-sample table written on each run, receipts stamped with the
+`BsyncRetention` purges by version, so it needs to know which version was a feed's head a horizon ago. Authorities with
+a database implement `IBsyncRetentionState`: a head-sample table written on each run, receipts stamped with the
 database time and purged by age whatever their kind, and a session-level database lock (`pg_try_advisory_lock`,
 `sp_getapplock`) so one instance at a time purges a collection. In-memory samples remain for other targets. A
 per-version commit timestamp was rejected: it would add a column to every document row for a coarse, hourly need.
@@ -339,12 +339,12 @@ per-version commit timestamp was rejected: it would add a column to every docume
 
 ### ADR-047: EF Core entity sets as sync collections
 
-`Bsync.Server.EntityFrameworkCore` (D9) maps an EF entity set to a sync collection with `SyncEntitySet<TDocument,
+`Bsync.Server.EntityFrameworkCore` (D9) maps an EF entity set to a sync collection with `BsyncEntitySet<TDocument,
 TEntity>`: the single-property primary key is the document id, members are copied by name as the EF model maps them
 (keys and store-generated values are not written), and `ToDocument`/`Apply` replace the copy where shapes differ. Both
-directions reuse existing contracts instead of new authority code: replicated writes go through an `ISyncWriteHandler`
+directions reuse existing contracts instead of new authority code: replicated writes go through an `IBsyncWriteHandler`
 that opens a DbContext on the authority's connection and enlists in its transaction (ADR-014), and the application's own
-changes go through `ISyncPublisher` in the transaction of `SaveChangesAndPublishAsync`, so rows and feed always commit
+changes go through `IBsyncPublisher` in the transaction of `SaveChangesAndPublishAsync`, so rows and feed always commit
 together on PostgreSQL and SQL Server. Rows are keyed by id alone, so a write to a row of another scope is `forbidden`.
 Interceptors were rejected for publishing: a `SaveChanges` without an explicit transaction has already committed when
 `SavedChanges` runs. The package reflects over member names, so it is not trim-safe (EF Core is not either).
@@ -352,14 +352,14 @@ Interceptors were rejected for publishing: a `SaveChanges` without an explicit t
 
 ### ADR-046: A source generator beside System.Text.Json's, not instead of it
 
-The `Bsync` package carries an incremental generator (D4) for `[SyncDocument]` partial classes: the `ISyncEntity`
+The `Bsync` package carries an incremental generator (D4) for `[SyncDocument]` partial classes: the `IBsyncEntity`
 declaration, `SyncClone` (object initializer copies; collections of value types and strings are copied, value types and
 strings assigned, immutable collections shared; any other member type skips the cloner with `BSYNC003` and the JSON
 cloner is used), `SyncIndexes`, `SyncMergeOptions` (JSON pointers from `[JsonPropertyName]` or the context's camel-case
 policy) and typed `AddXxx()` registrations bound to the JSON context that serializes the class. Source generators do not
 see each other's output, so generating the JSON context or the `Id`/`UpdatedAt`/`Deleted` members would make them
 invisible to System.Text.Json's generator: the context stays a declaration the generator finds, and the entity members
-come from the `SyncEntity` base class (in a referenced assembly, so System.Text.Json sees them) or the class itself
+come from the `BsyncEntity` base class (in a referenced assembly, so System.Text.Json sees them) or the class itself
 (`BSYNC005` otherwise). Moving the members into the envelope was rejected: it changes the wire format and every store.
 Everything generated is plain C# without reflection, so it is trim and AOT safe. **Status:** Accepted (D4).
 
@@ -371,7 +371,7 @@ page's checkpoint, so the stream needs no messages from the client. The client k
 request they answer and serves its next pull from one when it matches; when the client pulled on its own meanwhile, its
 checkpoint and the stream's differ until both reach the feed head, where checkpoints coincide again, so the worst case
 is one page sent twice. The pull itself is unchanged (same authority call, validation, audit and metrics), so
-correctness still rests on pulls (I13). The transports of an account share one connection through `HttpPullBatch`; a
+correctness still rests on pulls (I13). The transports of an account share one connection through `BsyncHttpPullBatch`; a
 collection that starts listening later reconnects it with the larger set. WebSockets or SignalR were rejected for now:
 a second transport with its own authentication, proxy and scaling story, for a one-way flow that Server-Sent Events over
 `fetch` already carry on HTTP/2 and in the browser; a bidirectional channel can follow if pushes over it prove useful.
@@ -379,7 +379,7 @@ a second transport with its own authentication, proxy and scaling story, for a o
 
 ### ADR-041: Bounded SQL Server Change Tracking capture
 
-`SqlServerChangeTrackingCapture` stages changed keys (including deletes) from 1–32 tables in one snapshot transaction, at
+`BsyncSqlServerChangeTrackingCapture` stages changed keys (including deletes) from 1–32 tables in one snapshot transaction, at
 most 10,000 keys per sealed batch, then publishes current state, applied marker and cursor in one transaction. Callbacks
 reread canonical data and derive membership; initial and resnapshot callbacks replace the **complete** scope. Large
 resnapshots build isolated generations (up to 1,000,000 keys) and activate them under locks with a bounded final delta.
@@ -414,14 +414,14 @@ each physical connection is keyed with `PRAGMA key` and tagged with a one-way fi
 Microsoft.Data.Sqlite's) hold no key and a pooled connection is reused only for the same key. Encrypting in place folds
 and removes the plain write-ahead log before the swap and closes only that file's pool (A11); deleted plain blocks may
 survive on flash storage. An encrypted IndexedDB replica keeps a sealed `bsync:strict` marker once every value is sealed
-(a plain replica opened with a key is sealed in place first) and then refuses plain values (A8). `IndexedDbEncryption.RotateKeyAsync`
+(a plain replica opened with a key is sealed in place first) and then refuses plain values (A8). `BsyncIndexedDbEncryption.RotateKeyAsync`
 re-encrypts under a new key behind an encrypted rotation-target marker, resumable after a crash; commits from handles
 opened before the rotation are refused (A15). Unmaintained SQLCipher
 bundle (R4) is tracked in [implementation plan](implementation-plan.md). **Status:** Accepted; opt-in.
 
 ### ADR-025: Encrypted blob envelopes (v1)
 
-`EncryptedBlobCache` encrypts partial and complete blobs with AES-256-GCM (`nonce | ciphertext | tag`), binding account,
+`BsyncEncryptedBlobCache` encrypts partial and complete blobs with AES-256-GCM (`nonce | ciphertext | tag`), binding account,
 plaintext hash, mode, key and length as associated data, and checks digest, length, tag and plaintext hash before
 exposing bytes. Platform and Web Crypto only. Objects are capped at 16 MiB; appends rewrite and opens authenticate the
 whole object. Rotation and migration (copy-and-verify, source kept) commit through metadata CAS; key or data failures
@@ -432,17 +432,17 @@ from the metadata length (bound into the associated data) without decrypting. Cr
 
 ### ADR-027: Account composition, owned read models and protected metadata
 
-`AccountComposition` opens registered resources under shared physical account ownership and deletes them with the same
+`BsyncAccountComposition` opens registered resources under shared physical account ownership and deletes them with the same
 registry (lock order: account, execution, content, short metadata transactions). Orchestration feature versions are
 permanent barriers (2 for protected payloads and chunked v2, 3 for package sets); older readers refuse them, so close old
-processes first (`UpgradeFeatureStoreAsync`). `ProtectedOrchestrationStore` encrypts selected record kinds with an
+processes first (`UpgradeFeatureStoreAsync`). `BsyncProtectedOrchestrationStore` encrypts selected record kinds with an
 AES-GCM envelope (fence records stay clear; credentials never belong there; no plaintext fallback). Owned read models
 (`read-model-v2/`) add reader lifetimes and bounded collection. Rollback to an older valid snapshot is not detected.
 **Status:** Accepted; opt-in; cryptographic review open (R5).
 
 ### ADR-028: Experimental chunked encrypted blobs (v2)
 
-`ChunkedEncryptedBlobCache` stores objects up to 1 GiB as immutable AES-256-GCM chunks (64 KiB–1 MiB) plus an
+`BsyncChunkedEncryptedBlobCache` stores objects up to 1 GiB as immutable AES-256-GCM chunks (64 KiB–1 MiB) plus an
 encrypted manifest, binding account, hash, generation, key, index and length; fresh random nonces on every seal.
 Journals precede physical writes, so crashes leave accounted orphans, never progress pointing at missing data. Readers
 are asynchronous and hold one decrypted chunk. Recovery quarantines old state, which is never collected automatically.
@@ -463,7 +463,7 @@ backups. **Status:** Experimental (with ADR-028).
 
 ### ADR-036: Encryption invocation admission and browser capacity ledger
 
-`BudgetedBlobEncryption` reserves one invocation per seal, keyed by a hash of the actual key so aliases cannot reset it;
+`BsyncBudgetedBlobEncryption` reserves one invocation per seal, keyed by a hash of the actual key so aliases cannot reset it;
 reservations are never refunded and the persisted ceiling can only be lowered. Multi-device keys need a shared or
 partitioned budget. IndexedDB blob storage (schema 3) keeps a capacity ledger in the same transaction as payload writes,
 uses Blob-backed objects with bounded range reads, and reconciles in pages after external changes. The invocation ledger
@@ -489,18 +489,18 @@ of the cryptographic review (R5).
 
 ### ADR-020: Account lifecycle and versioned orchestration persistence
 
-Document pending operations stay authoritative; orchestration metadata never duplicates the outbox. `AccountScope`
-is a local partition key, not authorization. `IOrchestrationStore` offers bounded keyset pages and atomic
-compare-and-write batches with independent schemas. `ExecutionLease` fences every scheduler commit inside the storage
-transaction, so a stale worker cannot overwrite a successor. `SyncCoordinator` opens, suspends and deletes accounts;
+Document pending operations stay authoritative; orchestration metadata never duplicates the outbox. `BsyncAccountScope`
+is a local partition key, not authorization. `IBsyncOrchestrationStore` offers bounded keyset pages and atomic
+compare-and-write batches with independent schemas. `BsyncExecutionLease` fences every scheduler commit inside the storage
+transaction, so a stale worker cannot overwrite a successor. `BsyncCoordinator` opens, suspends and deletes accounts;
 deletion is journaled outside the deleted resources and refuses pending or unknown work by default. Optional physical
 account locks block deletion while another participant is live. Locked keys or missing credentials keep local data and
 never produce an empty store. **Status:** Accepted; implementation in progress (browser and device gates open).
 
 ### ADR-021: Managed content and immutable package activation
 
-`BlobTransferManager` persists transfer jobs with deadlines and backoff (never credentials or signed URLs). Completion
-means verified bytes, not business acceptance. `ManagedBlobCache` records pin owners, reserves capacity before writes and
+`BsyncBlobTransferManager` persists transfer jobs with deadlines and backoff (never credentials or signed URLs). Completion
+means verified bytes, not business acceptance. `BsyncManagedBlobCache` records pin owners, reserves capacity before writes and
 guards deletion with a **non-expiring** physical lock, because an expiring fence could let a delayed worker delete newly
 pinned content. Package manifests are immutable (≤ 256 items); activation verifies every required item and switches one
 pointer atomically, so an incomplete candidate never replaces a complete revision. Over a plain store the cache keeps
@@ -511,8 +511,8 @@ idle for an hour (B6). **Status:** Accepted; implementation in progress.
 
 ### ADR-022: Recoverable workflows, command identity and controlled publication
 
-`RecoverableWorkflow` persists step definition and progress before effects, fenced by the execution lease; effects get a
-stable identity and must be idempotent (crash after effect means replay, not exactly once). `BackgroundWorkDispatcher`
+`BsyncRecoverableWorkflow` persists step definition and progress before effects, fenced by the execution lease; effects get a
+stable identity and must be idempotent (crash after effect means replay, not exactly once). `BsyncBackgroundWorkDispatcher`
 persists requests before asking the OS scheduler. Intent contracts separate local persistence, transport and execution
 status; command ledgers and outboxes became package helpers in ADR-040. Writers lock feeds before domain rows in one
 total order; never call `ReplaceScopeAsync` with an incomplete snapshot. A generic command ledger (C7, I25) and supported
@@ -521,8 +521,8 @@ implementation in progress.
 
 ### ADR-026: Verified content repair and cooperative preparation deadlines
 
-`BlobVerification.VerifyAsync` separates missing, damaged, key, cryptographic, format and I/O outcomes. Providers with
-`IBlobCacheReplacement` stage a replacement and promote it atomically only after full-hash verification, so open readers
+`BsyncBlobVerification.VerifyAsync` separates missing, damaged, key, cryptographic, format and I/O outcomes. Providers with
+`IBsyncBlobCacheReplacement` stage a replacement and promote it atomically only after full-hash verification, so open readers
 keep their bytes. The transfer manager repairs under continuous content ownership with a durable repair journal.
 Preparation runs under one cooperative deadline; started work is joined, never abandoned. Limits: no repair without the
 capability (encrypted v1, third-party caches); interrupted verification restarts; do not mix versions on one cache.
@@ -530,7 +530,7 @@ capability (encrypted v1, third-party caches); interrupted verification restarts
 
 ### ADR-029: Exclusive account maintenance and owner reconciliation
 
-`AccountMaintenance` runs an ordered plan of 1–32 versioned steps under exclusive account ownership (`Busy` while any
+`BsyncAccountMaintenance` runs an ordered plan of 1–32 versioned steps under exclusive account ownership (`Busy` while any
 participant is live, never takeover), within one deadline and at most 32 pages per call, resuming from a checkpoint bound
 to the step list. Steps must be replay-safe and free of network effects; dry runs change nothing. Built-in steps restore
 pins from manifests and jobs and remove orphan pins only when every owner is provably gone. Safety is favoured over
@@ -538,7 +538,7 @@ availability. **Status:** Accepted; opt-in.
 
 ### ADR-038: Resumable multipart upload
 
-`ResumableMultipartUpload` plugs into the existing transfer manager. An operation id is committed before initiation and
+`BsyncResumableMultipartUpload` plugs into the existing transfer manager. An operation id is committed before initiation and
 every restart reconciles with server receipts. Parts are 5–16 MiB, at most 1,000, sent by a credential-free client
 without redirects; completion counts only after server-side verification. Routes require authentication and a host
 resolver; a 501 at initiation is the only fallback. An S3 recipe ships in the Tasks sample. Real-provider evidence (R6)
@@ -564,9 +564,9 @@ processes under exclusive ownership first. **Status:** Experimental.
 | Server-connected (Interactive Server) | None; authority in-process | No | Server commit |
 | Request (static SSR, prerender) | None | No | Server commit |
 
-One facade, `ISyncCollection<T>`, over `LocalSyncCollection` or `ServerSyncCollection`; explicit DI recipes per profile,
+One facade, `IBsyncCollection<T>`, over `BsyncLocalSyncCollection` or `BsyncServerSyncCollection`; explicit DI recipes per profile,
 no runtime guessing. Prerendered state is never imported into a replica, so it cannot overwrite unsynced edits. The
-session owns its background work; account switch is a barrier. `ServerSyncCollection` reads default-order queries page
+session owns its background work; account switch is a barrier. `BsyncServerSyncCollection` reads default-order queries page
 by page, streams counts, sorts at most 10,000 documents for a custom order or an index range, and coalesces commit
 notifications (P15). Builders, live queries and components (D2, D3, D5, D6) are tracked in [implementation plan](implementation-plan.md). **Status:** Accepted; every
 profile has a tested sample.
@@ -664,8 +664,8 @@ provenance is unresolved; green CI and tagged qualification (R1, R2) are tracked
 ## Invariants
 
 Tests name the invariants they check in their display names (`dotnet test --filter "DisplayName~I04"`). Durable
-providers must pass the public conformance suites in `Bsync.Testing` (`LocalStoreConformance`,
-`LocalStoreIndexConformance`, `AuthorityConformance`) before claiming an invariant. Status: **Enforced** (tested; the
+providers must pass the public conformance suites in `Bsync.Testing` (`BsyncLocalStoreConformance`,
+`BsyncLocalStoreIndexConformance`, `BsyncAuthorityConformance`) before claiming an invariant. Status: **Enforced** (tested; the
 qualifier says where), **Partial** (gap stated), **Open**.
 
 | ID | Invariant | Status | Key evidence or limitation |
@@ -686,7 +686,7 @@ qualifier says where), **Partial** (gap stated), **Open**.
 | I14 | Recovery and reset preserve pending edits. | Enforced (reference, SQLite) | `RandomSchedulesWithRestoresConverge`; SQLite rebuild. |
 | I15 | No partial logical writes on cancellation; post-commit cancellation is an unknown outcome. | Partial | Cooperative only; ignored cancellation delays shutdown. |
 | I16 | Truthful confirmation levels. | Partial | No server "current up to" watermark exposed. |
-| I17 | Schema compatibility; old clients cannot erase unknown fields. | Yes | With a schema history (`SyncEndpointOptions.Migrations`, C5) the server keeps the stored members an older client does not send; otherwise with `[JsonExtensionData]`. Store schemas migrate forward; newer refused. |
+| I17 | Schema compatibility; old clients cannot erase unknown fields. | Yes | With a schema history (`BsyncEndpointOptions.Migrations`, C5) the server keeps the stored members an older client does not send; otherwise with `[JsonExtensionData]`. Store schemas migrate forward; newer refused. |
 | I18 | Equal authorization and business rules on every host. | Enforced (reference) | All hosts call the same authority (`HostEquivalence`). |
 | I19 | Rejected or conflicting records do not block independent work. | Enforced (reference, PostgreSQL) | Parking, conflict budget, groups. Deterministic server exceptions still loop as 503 (A3). |
 | I20 | Eventual convergence under stated assumptions after quiescence. | Partial | 60 seeded schedules, four policies, restores, groups; assumptions below. |
@@ -746,7 +746,7 @@ Passing a finite suite is evidence, not proof.
 ### Domain schema
 
 - Declare `[JsonExtensionData]` so older writers keep unknown fields; upgrade on read with `IJsonOnDeserialized` and
-  `DocumentUpgrade.TryTake`.
+  `BsyncDocumentUpgrade.TryTake`.
 - Rolling upgrade: the server accepts both schema ids for a window; afterwards old clients stop with `upgrade-required`
   and keep their work. Drain queues before changing a document's shape. Sent operations are never rewritten.
 

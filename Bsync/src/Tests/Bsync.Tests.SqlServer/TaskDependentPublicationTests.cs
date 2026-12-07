@@ -1,28 +1,27 @@
 using System.Security.Claims;
-using Bsync.Protocol;
-using Bsync.Samples.Tasks;
-using Bsync.Samples.Tasks.Server;
-using Bsync.Server;
-using Bsync.Server.SqlServer;
+using Bit.Bsync.Samples.Tasks;
+using Bit.Bsync.Samples.Tasks.Server;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.SqlServer;
+namespace Bit.Bsync.Tests.SqlServer;
 
 /// <summary>Real caller-owned transactions and competing connections, including the same recipe invoked by POST /api/tasks.</summary>
-public sealed class TaskDependentPublicationTests : IAsyncLifetime
-{
+[TestClass]
+public sealed class TaskDependentPublicationTests {
     private SqlServerDatabase _database = null!;
-    private SqlServerSyncAuthority<TaskDocument> _tasks = null!;
-    private SqlServerSyncAuthority<AudienceTask> _audience = null!;
+    private BsyncSqlServerSyncAuthority<TaskDocument> _tasks = null!;
+    private BsyncSqlServerSyncAuthority<AudienceTask> _audience = null!;
     private TaskAudienceProjection _projection = null!;
     private TaskAudiencePublication _acl = null!;
     private GateHandler _handler = null!;
     private int _hints;
-    private static SyncCallContext Caller(string principal = "alice") => new(new ClaimsPrincipal(new ClaimsIdentity(
+    private static BsyncCallContext Caller(string principal = "alice") => new(new ClaimsPrincipal(new ClaimsIdentity(
         [new Claim("sub", principal), new Claim(ClaimTypes.NameIdentifier, principal)], "test")), "team");
+
+    [TestInitialize]
 
     public async Task InitializeAsync()
     {
@@ -31,7 +30,7 @@ public sealed class TaskDependentPublicationTests : IAsyncLifetime
         _audience = await TaskAudiencePublication.CreateAuthorityAsync(_database.ConnectionString);
         _projection = new(_audience);
         _handler = new(new TaskWriteHandler { AudienceProjection = _projection });
-        _tasks = await SqlServerSyncAuthority<TaskDocument>.CreateAsync(new()
+        _tasks = await BsyncSqlServerSyncAuthority<TaskDocument>.CreateAsync(new()
         {
             ConnectionString = _database.ConnectionString, Collection = "tasks", DocumentType = TasksJson.Default.TaskDocument,
             WriteHandler = _handler,
@@ -45,6 +44,8 @@ public sealed class TaskDependentPublicationTests : IAsyncLifetime
         _hints = 0;
     }
 
+    [TestCleanup]
+
     public async Task DisposeAsync()
     {
         _tasks.Committed -= _projection.NotifyCommitted;
@@ -52,13 +53,13 @@ public sealed class TaskDependentPublicationTests : IAsyncLifetime
     }
 
     private TaskApiPublication Api() => new(_database.ConnectionString, _tasks) { AudienceProjection = _projection };
-    private async Task<PushOutcome<TaskDocument>> Push(string operation, long? version, string title, bool deleted = false,
+    private async Task<BsyncPushOutcome<TaskDocument>> Push(string operation, long? version, string title, bool deleted = false,
         CancellationToken ct = default) => (await _tasks.PushAsync(Caller(), new([new(operation, "task", version,
             new TaskDocument { Id = "task", Title = title, Deleted = deleted })]), ct)).Outcomes.Single();
 
-    [Theory]
-    [InlineData("before-commit")]
-    [InlineData("after-commit")]
+    [TestMethod]
+    [DataRow("before-commit")]
+    [DataRow("after-commit")]
     public async Task RetryUsesFreshTransactionAndCommitsBothFeedsOnce(string failureBoundary)
     {
         var failures = 0; var retries = 0;
@@ -73,49 +74,49 @@ public sealed class TaskDependentPublicationTests : IAsyncLifetime
             },
         };
         await recipe.CreateAsync("team", "alice", new("task", "Created"));
-        Assert.Equal(1, retries);
-        Assert.Equal(1, await _database.ScalarAsync("SELECT Revision FROM dbo.Tasks WHERE Id='task'"));
-        Assert.Equal(1, await _tasks.GetHighestVersionAsync("team"));
-        Assert.Equal(1, await _audience.GetHighestVersionAsync("team"));
-        Assert.Equal("Created", (await _audience.GetAsync(Caller(), "task"))!.Document.Title);
-        Assert.Null(await _audience.GetAsync(Caller("bob"), "task"));
-        Assert.Equal(1, _hints);
+        Assert.AreEqual(1, retries);
+        Assert.AreEqual(1, await _database.ScalarAsync("SELECT Revision FROM dbo.Tasks WHERE Id='task'"));
+        Assert.AreEqual(1, await _tasks.GetHighestVersionAsync("team"));
+        Assert.AreEqual(1, await _audience.GetHighestVersionAsync("team"));
+        Assert.AreEqual("Created", (await _audience.GetAsync(Caller(), "task"))!.Document.Title);
+        Assert.IsNull(await _audience.GetAsync(Caller("bob"), "task"));
+        Assert.AreEqual(1, _hints);
         await Api().CreateAsync("team", "alice", new("task", "Created"));
-        Assert.Equal(1, await _audience.GetHighestVersionAsync("team"));
+        Assert.AreEqual(1, await _audience.GetHighestVersionAsync("team"));
     }
 
-    [Fact]
+    [TestMethod]
     public async Task PermanentFailureRollsBackBothFeedsAndSendsNoHint()
     {
         var recipe = new TaskApiPublication(_database.ConnectionString, _tasks)
         { AudienceProjection = _projection, Boundary = _ => throw new InvalidDataException("before commit") };
-        await Assert.ThrowsAsync<InvalidDataException>(() => recipe.CreateAsync("team", "alice", new("task", "Aborted")));
-        Assert.Equal(0, await _database.ScalarAsync("SELECT COUNT(*) FROM dbo.Tasks"));
-        Assert.Null(await _tasks.GetAsync(Caller(), "task"));
-        Assert.Null(await _audience.GetAsync(Caller(), "task"));
-        Assert.Equal(0, _hints);
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(() => recipe.CreateAsync("team", "alice", new("task", "Aborted")));
+        Assert.AreEqual(0, await _database.ScalarAsync("SELECT COUNT(*) FROM dbo.Tasks"));
+        Assert.IsNull(await _tasks.GetAsync(Caller(), "task"));
+        Assert.IsNull(await _audience.GetAsync(Caller(), "task"));
+        Assert.AreEqual(0, _hints);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task SyncMutationAndDeletionPublishDependentFeedAndReplayDoesNotAdvanceIt()
     {
         await Api().CreateAsync("team", "alice", new("task", "Created"));
         var update = await Push("update", 1, "Edited");
-        Assert.Equal(PushOutcomeKind.Accepted, update.Kind);
+        Assert.AreEqual(BsyncPushOutcomeKind.Accepted, update.Kind);
         var visible = (await _audience.GetAsync(Caller(), "task"))!;
-        Assert.Equal(("Edited", 2L), (visible.Document.Title, visible.Document.Revision));
-        Assert.True((await Push("update", 1, "Edited")).IsDuplicate);
-        Assert.Equal(visible.Version, (await _audience.GetAsync(Caller(), "task"))!.Version);
-        var checkpoint = (await _audience.PullAsync(Caller(), new(Checkpoint.Start, 10))).Checkpoint;
-        Assert.Equal(PushOutcomeKind.Accepted, (await Push("delete", update.Version, "Edited", deleted: true)).Kind);
+        Assert.AreEqual(("Edited", 2L), (visible.Document.Title, visible.Document.Revision));
+        Assert.IsTrue((await Push("update", 1, "Edited")).IsDuplicate);
+        Assert.AreEqual(visible.Version, (await _audience.GetAsync(Caller(), "task"))!.Version);
+        var checkpoint = (await _audience.PullAsync(Caller(), new(BsyncCheckpoint.Start, 10))).Checkpoint;
+        Assert.AreEqual(BsyncPushOutcomeKind.Accepted, (await Push("delete", update.Version, "Edited", deleted: true)).Kind);
         var deleted = (await _audience.PullAsync(Caller(), new(checkpoint, 10))).Changes.Single();
-        Assert.True(deleted.Document.Deleted);
-        Assert.True((await _tasks.GetAsync(Caller(), "task"))!.Document.Deleted);
-        Assert.Equal(3, await _database.ScalarAsync("SELECT Revision FROM dbo.Tasks WHERE Deleted=1"));
-        await Assert.ThrowsAsync<TaskCreationConflictException>(() => Api().CreateAsync("team", "alice", new("task", "Created")));
+        Assert.IsTrue(deleted.Document.Deleted);
+        Assert.IsTrue((await _tasks.GetAsync(Caller(), "task"))!.Document.Deleted);
+        Assert.AreEqual(3, await _database.ScalarAsync("SELECT Revision FROM dbo.Tasks WHERE Deleted=1"));
+        await Assert.ThrowsExactlyAsync<TaskCreationConflictException>(() => Api().CreateAsync("team", "alice", new("task", "Created")));
     }
 
-    [Fact]
+    [TestMethod]
     public async Task CallerRollbackPreservesDomainBothFeedsAndReceipts()
     {
         await Api().CreateAsync("team", "alice", new("task", "Created"));
@@ -124,18 +125,18 @@ public sealed class TaskDependentPublicationTests : IAsyncLifetime
         {
             var result = await _tasks.PushAsync(Caller(), new([new("aborted", "task", 1,
                 new TaskDocument { Id = "task", Title = "Uncommitted" })]), transaction);
-            Assert.Equal(PushOutcomeKind.Accepted, result.Outcomes.Single().Kind);
-            Assert.Same(connection, transaction.Connection); // no hidden ownership/commit
-            Assert.Equal(1, _hints); // only the initial API creation
+            Assert.AreEqual(BsyncPushOutcomeKind.Accepted, result.Outcomes.Single().Kind);
+            Assert.AreSame(connection, transaction.Connection); // no hidden ownership/commit
+            Assert.AreEqual(1, _hints); // only the initial API creation
             await transaction.RollbackAsync();
         }
-        Assert.Equal("Created", (await _tasks.GetAsync(Caller(), "task"))!.Document.Title);
-        Assert.Equal("Created", (await _audience.GetAsync(Caller(), "task"))!.Document.Title);
-        Assert.Equal(1, await _database.ScalarAsync("SELECT Revision FROM dbo.Tasks"));
-        Assert.Equal(0, await _database.ScalarAsync("SELECT COUNT(*) FROM bsync.receipts"));
+        Assert.AreEqual("Created", (await _tasks.GetAsync(Caller(), "task"))!.Document.Title);
+        Assert.AreEqual("Created", (await _audience.GetAsync(Caller(), "task"))!.Document.Title);
+        Assert.AreEqual(1, await _database.ScalarAsync("SELECT Revision FROM dbo.Tasks"));
+        Assert.AreEqual(0, await _database.ScalarAsync("SELECT COUNT(*) FROM bsync.receipts"));
     }
 
-    [Fact]
+    [TestMethod]
     public async Task ApiHoldingTransactionSerializesSyncAndAclRepair()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -156,17 +157,17 @@ public sealed class TaskDependentPublicationTests : IAsyncLifetime
         var repairing = _acl.ReconcileAsync("team", cancellationToken: timeout.Token);
         try
         {
-            Assert.False(syncing.IsCompleted); Assert.False(granting.IsCompleted); Assert.False(repairing.IsCompleted);
+            Assert.IsFalse(syncing.IsCompleted); Assert.IsFalse(granting.IsCompleted); Assert.IsFalse(repairing.IsCompleted);
         }
         finally { release.TrySetResult(); }
         await Task.WhenAll(creating, syncing, granting, repairing);
-        Assert.Equal(PushOutcomeKind.Conflict, (await syncing).Kind);
-        Assert.Null(await _audience.GetAsync(Caller(), "task"));
-        Assert.Equal("API wins", (await _audience.GetAsync(Caller("bob"), "task"))!.Document.Title);
-        Assert.Equal(1, await _database.ScalarAsync("SELECT Revision FROM dbo.Tasks"));
+        Assert.AreEqual(BsyncPushOutcomeKind.Conflict, (await syncing).Kind);
+        Assert.IsNull(await _audience.GetAsync(Caller(), "task"));
+        Assert.AreEqual("API wins", (await _audience.GetAsync(Caller("bob"), "task"))!.Document.Title);
+        Assert.AreEqual(1, await _database.ScalarAsync("SELECT Revision FROM dbo.Tasks"));
     }
 
-    [Fact]
+    [TestMethod]
     public async Task SyncHoldingFeedSerializesApiAndRelatedReaders()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -177,62 +178,62 @@ public sealed class TaskDependentPublicationTests : IAsyncLifetime
         await entered.Task.WaitAsync(timeout.Token);
         var creating = Api().CreateAsync("team", "alice", new("task", "API loses"), timeout.Token);
         var granting = _acl.SetReadersAsync("team", "task", ["bob"], timeout.Token);
-        try { Assert.False(creating.IsCompleted); Assert.False(granting.IsCompleted); }
+        try { Assert.IsFalse(creating.IsCompleted); Assert.IsFalse(granting.IsCompleted); }
         finally { release.TrySetResult(); }
-        Assert.Equal(PushOutcomeKind.Accepted, (await syncing).Kind);
-        await Assert.ThrowsAsync<TaskCreationConflictException>(() => creating);
+        Assert.AreEqual(BsyncPushOutcomeKind.Accepted, (await syncing).Kind);
+        await Assert.ThrowsExactlyAsync<TaskCreationConflictException>(() => creating);
         await granting;
-        Assert.Equal("Sync wins", (await _tasks.GetAsync(Caller(), "task"))!.Document.Title);
-        Assert.Equal("Sync wins", (await _audience.GetAsync(Caller("bob"), "task"))!.Document.Title);
-        Assert.Null(await _audience.GetAsync(Caller(), "task"));
-        Assert.Equal(1, await _database.ScalarAsync("SELECT Revision FROM dbo.Tasks"));
+        Assert.AreEqual("Sync wins", (await _tasks.GetAsync(Caller(), "task"))!.Document.Title);
+        Assert.AreEqual("Sync wins", (await _audience.GetAsync(Caller("bob"), "task"))!.Document.Title);
+        Assert.IsNull(await _audience.GetAsync(Caller(), "task"));
+        Assert.AreEqual(1, await _database.ScalarAsync("SELECT Revision FROM dbo.Tasks"));
     }
 
-    [Fact]
+    [TestMethod]
     public async Task IntentPublishesDependencyInLedgerTransactionAndReplayDoesNotExecuteAgain()
     {
         await Api().CreateAsync("team", "alice", new("task", "Created"));
-        await using var intents = await SqlServerSyncAuthority<TaskIntent>.CreateAsync(new()
+        await using var intents = await BsyncSqlServerSyncAuthority<TaskIntent>.CreateAsync(new()
         {
             ConnectionString = _database.ConnectionString, Collection = "intents", DocumentType = TasksJson.Default.TaskIntent,
             WriteHandler = new IntentWriteHandler(_tasks) { AudienceProjection = _projection },
         });
         var createdAt = DateTimeOffset.UtcNow; // Retrying an immutable request must preserve its original timestamp.
-        PushRequest<TaskIntent> Request() => new([new("intent-op", "intent", null,
+        BsyncPushRequest<TaskIntent> Request() => new([new("intent-op", "intent", null,
             new TaskIntent { Id = "intent", Kind = IntentKinds.Rename, TaskId = "task", Title = "Renamed", TaskRevision = 1, CreatedAt = createdAt })]);
         await using (var connection = await _database.OpenAsync())
         await using (var transaction = connection.BeginTransaction())
         {
-            Assert.Equal(IntentStates.Executed, (await intents.PushAsync(Caller(), Request(), transaction)).Outcomes.Single().Document!.State);
+            Assert.AreEqual(IntentStates.Executed, (await intents.PushAsync(Caller(), Request(), transaction)).Outcomes.Single().Document!.State);
             await transaction.RollbackAsync();
         }
-        Assert.Equal("Created", (await _audience.GetAsync(Caller(), "task"))!.Document.Title);
-        Assert.Equal(0, await _database.ScalarAsync("SELECT COUNT(*) FROM dbo.IntentExecutions"));
+        Assert.AreEqual("Created", (await _audience.GetAsync(Caller(), "task"))!.Document.Title);
+        Assert.AreEqual(0, await _database.ScalarAsync("SELECT COUNT(*) FROM dbo.IntentExecutions"));
         var first = await intents.PushAsync(Caller(), Request());
-        Assert.Equal(IntentStates.Executed, first.Outcomes.Single().Document!.State);
+        Assert.AreEqual(IntentStates.Executed, first.Outcomes.Single().Document!.State);
         var visible = (await _audience.GetAsync(Caller(), "task"))!;
-        Assert.Equal(("Renamed", 2L), (visible.Document.Title, visible.Document.Revision));
-        Assert.True((await intents.PushAsync(Caller(), Request())).Outcomes.Single().IsDuplicate);
-        Assert.Equal(visible.Version, (await _audience.GetAsync(Caller(), "task"))!.Version);
-        Assert.Equal(1, await _database.ScalarAsync("SELECT COUNT(*) FROM dbo.IntentExecutions"));
+        Assert.AreEqual(("Renamed", 2L), (visible.Document.Title, visible.Document.Revision));
+        Assert.IsTrue((await intents.PushAsync(Caller(), Request())).Outcomes.Single().IsDuplicate);
+        Assert.AreEqual(visible.Version, (await _audience.GetAsync(Caller(), "task"))!.Version);
+        Assert.AreEqual(1, await _database.ScalarAsync("SELECT COUNT(*) FROM dbo.IntentExecutions"));
     }
 
-    [Fact]
+    [TestMethod]
     public async Task HelperRefusesMismatchedTransactionWithoutClosingCallerConnections()
     {
         await using var connection = await _database.OpenAsync();
         await using var other = await _database.OpenAsync();
         await using var transaction = connection.BeginTransaction();
-        await Assert.ThrowsAsync<ArgumentException>(() => _projection.PublishAsync(other, transaction, "team", "task"));
-        Assert.Same(connection, transaction.Connection);
-        Assert.Equal(System.Data.ConnectionState.Open, other.State);
+        await Assert.ThrowsExactlyAsync<ArgumentException>(() => _projection.PublishAsync(other, transaction, "team", "task"));
+        Assert.AreSame(connection, transaction.Connection);
+        Assert.AreEqual(System.Data.ConnectionState.Open, other.State);
         await transaction.RollbackAsync();
     }
 
-    private sealed class GateHandler(TaskWriteHandler inner) : ISyncWriteHandler<TaskDocument>
+    private sealed class GateHandler(TaskWriteHandler inner) : IBsyncWriteHandler<TaskDocument>
     {
         public Func<Task>? Before { get; set; }
-        public async ValueTask<SyncWriteDecision<TaskDocument>> HandleAsync(SyncWriteContext<TaskDocument> write, CancellationToken ct)
+        public async ValueTask<BsyncWriteDecision<TaskDocument>> HandleAsync(BsyncWriteContext<TaskDocument> write, CancellationToken ct)
         {
             if (Before is not null) await Before();
             return await inner.HandleAsync(write, ct);

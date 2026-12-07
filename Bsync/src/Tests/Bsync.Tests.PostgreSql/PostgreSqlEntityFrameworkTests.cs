@@ -1,11 +1,12 @@
 using System.Data.Common;
-using Bsync.Server;
-using Bsync.Tests.TestSupport;
+using Bit.Bsync.Tests.TestSupport;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.PostgreSql;
+namespace Bit.Bsync.Tests.PostgreSql;
 
 /// <summary>D9 on PostgreSQL: EF Core entity sets as sync collections.</summary>
+[TestClass]
 public sealed class PostgreSqlEntityFrameworkTests : EntityFrameworkConformance
 {
     private PostgresDatabase _database = null!;
@@ -14,7 +15,7 @@ public sealed class PostgreSqlEntityFrameworkTests : EntityFrameworkConformance
 
     protected override async Task DropDatabaseAsync() => await _database.DisposeAsync();
 
-    protected override async Task<ISyncAuthority<Note>> AuthorityAsync(ISyncWriteHandler<Note>? handler) =>
+    protected override async Task<IBsyncAuthority<Note>> AuthorityAsync(IBsyncWriteHandler<Note>? handler) =>
         await _database.AuthorityAsync(configure: o => new()
         {
             DataSource = o.DataSource,

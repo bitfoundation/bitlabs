@@ -244,3 +244,7 @@ custom.aprof
 
 # Written at the root of every release worktree by the Platform website's CodebaseMemoryCli.
 /.cbmignore
+
+# Bsync.Blazor browser modules: TypeScript sources in Scripts/, generated JavaScript in wwwroot/.
+src/Bsync/Bsync.Blazor/wwwroot/bit-bsync-*.js
+src/Bsync/Bsync.Blazor/node_modules/

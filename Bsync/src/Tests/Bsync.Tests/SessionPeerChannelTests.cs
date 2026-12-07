@@ -1,24 +1,25 @@
-using Bsync.Client;
-using Bsync.Server;
-using Bsync.Storage;
-using Bsync.Tests.TestSupport;
-using Xunit;
+using Bit.Bsync.Tests.TestSupport;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests;
+namespace Bit.Bsync.Tests;
 
 /// <summary>
 /// Plan item E1: sessions sharing a replica (browser tabs) announce committed changes to each other, a follower refreshes
 /// only for real changes, and a follower's write makes the lease holder sync at once.
 /// </summary>
-public sealed class SessionPeerChannelTests : IAsyncLifetime
-{
+[TestClass]
+public sealed class SessionPeerChannelTests {
     private readonly InMemorySyncServerRef _server = InMemorySyncServerRef.Create();
-    private readonly InMemoryLocalStore<Note> _store = new(NoteJson.Clone);
+    private readonly BsyncInMemoryLocalStore<Note> _store = new(NoteJson.Clone);
     private readonly Hub _hub = new();
-    private readonly List<SyncSession<Note>> _sessions = [];
+    private readonly List<BsyncSession<Note>> _sessions = [];
     private int _leased;
 
+    [TestInitialize]
+
     public Task InitializeAsync() => Task.CompletedTask;
+
+    [TestCleanup]
 
     public async Task DisposeAsync()
     {
@@ -44,7 +45,7 @@ public sealed class SessionPeerChannelTests : IAsyncLifetime
             return member;
         }
 
-        public void Send(Member sender, SyncPeerMessage message)
+        public void Send(Member sender, BsyncPeerMessage message)
         {
             Member[] others;
             lock (_members)
@@ -67,13 +68,13 @@ public sealed class SessionPeerChannelTests : IAsyncLifetime
         }
     }
 
-    private sealed class Member(Hub hub) : ISyncPeerChannel
+    private sealed class Member(Hub hub) : IBsyncPeerChannel
     {
-        public event Action<SyncPeerMessage>? Received;
+        public event Action<BsyncPeerMessage>? Received;
 
-        public void Post(SyncPeerMessage message) => hub.Send(this, message);
+        public void Post(BsyncPeerMessage message) => hub.Send(this, message);
 
-        public void Deliver(SyncPeerMessage message) => Received?.Invoke(message);
+        public void Deliver(BsyncPeerMessage message) => Received?.Invoke(message);
 
         public ValueTask DisposeAsync()
         {
@@ -91,24 +92,24 @@ public sealed class SessionPeerChannelTests : IAsyncLifetime
         }
     }
 
-    private SyncSession<Note> Session(TimeSpan followerRefresh, bool peers = true)
+    private BsyncSession<Note> Session(TimeSpan followerRefresh, bool peers = true)
     {
-        var session = new SyncSession<Note>(new()
+        var session = new BsyncSession<Note>(new()
         {
-            OpenReplica = (_, _) => Task.FromResult(new LocalReplica<Note>(_store, "node")),
-            CreateTransport = _ => new InProcessTransport<Note>(_server.Server),
+            OpenReplica = (_, _) => Task.FromResult(new BsyncLocalReplica<Note>(_store, "node")),
+            CreateTransport = _ => new BsyncInProcessTransport<Note>(_server.Server),
             Cloner = NoteJson.Clone,
             AcquireLease = (_, _) => Task.FromResult<IAsyncDisposable?>(
                 Interlocked.CompareExchange(ref _leased, 1, 0) == 0 ? new Lease(() => Volatile.Write(ref _leased, 0)) : null),
             Interval = TimeSpan.FromHours(1),
             FollowerRefresh = followerRefresh,
-            OpenPeerChannel = peers ? (_, _) => Task.FromResult<ISyncPeerChannel?>(_hub.Join()) : null,
+            OpenPeerChannel = peers ? (_, _) => Task.FromResult<IBsyncPeerChannel?>(_hub.Join()) : null,
         });
         _sessions.Add(session);
         return session;
     }
 
-    private static async Task<SyncEngine<Note>> StartAsync(SyncSession<Note> session, SyncState state)
+    private static async Task<BsyncEngine<Note>> StartAsync(BsyncSession<Note> session, BsyncState state)
     {
         var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         session.Changed += () =>
@@ -123,12 +124,12 @@ public sealed class SessionPeerChannelTests : IAsyncLifetime
         return engine;
     }
 
-    [Fact(DisplayName = "E1: a change committed by the lease holder reaches a follower at once, without its refresh tick")]
+    [TestMethod(DisplayName = "E1: a change committed by the lease holder reaches a follower at once, without its refresh tick")]
     public async Task FollowerHearsChanges()
     {
-        var leader = await StartAsync(Session(TimeSpan.FromHours(1)), SyncState.Synced);
+        var leader = await StartAsync(Session(TimeSpan.FromHours(1)), BsyncState.Synced);
         var follower = Session(TimeSpan.FromHours(1));
-        await StartAsync(follower, SyncState.Follower);
+        await StartAsync(follower, BsyncState.Follower);
         var heard = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         follower.Changed += () => heard.TrySetResult();
 
@@ -137,64 +138,64 @@ public sealed class SessionPeerChannelTests : IAsyncLifetime
         await heard.Task.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
-    [Fact(DisplayName = "E1: with a peer channel, an idle follower's refresh ticks raise no Changed events")]
+    [TestMethod(DisplayName = "E1: with a peer channel, an idle follower's refresh ticks raise no Changed events")]
     public async Task IdleFollowerIsQuiet()
     {
-        await StartAsync(Session(TimeSpan.FromHours(1)), SyncState.Synced);
+        await StartAsync(Session(TimeSpan.FromHours(1)), BsyncState.Synced);
         var follower = Session(TimeSpan.FromMilliseconds(20));
-        await StartAsync(follower, SyncState.Follower);
+        await StartAsync(follower, BsyncState.Follower);
         await Task.Delay(100);
         var events = 0;
         follower.Changed += () => Interlocked.Increment(ref events);
 
         await Task.Delay(400);
 
-        Assert.Equal(0, Volatile.Read(ref events));
+        Assert.AreEqual(0, Volatile.Read(ref events));
     }
 
-    [Fact(DisplayName = "E1: when a follower is shown while the lease holder is hidden, the lease moves to the shown session")]
+    [TestMethod(DisplayName = "E1: when a follower is shown while the lease holder is hidden, the lease moves to the shown session")]
     public async Task LeaseMovesToTheVisibleSession()
     {
         var hidden = Session(TimeSpan.FromSeconds(5));
-        await StartAsync(hidden, SyncState.Synced);
+        await StartAsync(hidden, BsyncState.Synced);
         var shown = Session(TimeSpan.FromSeconds(5));
-        await StartAsync(shown, SyncState.Follower);
+        await StartAsync(shown, BsyncState.Follower);
 
         hidden.ReportVisibility(false);
         shown.ReportVisibility(true);
 
-        for (var attempt = 0; attempt < 250 && !(shown.Status.State != SyncState.Follower && hidden.Status.State == SyncState.Follower); attempt++)
+        for (var attempt = 0; attempt < 250 && !(shown.Status.State != BsyncState.Follower && hidden.Status.State == BsyncState.Follower); attempt++)
         {
             await Task.Delay(20);
         }
 
-        Assert.NotEqual(SyncState.Follower, shown.Status.State);
-        Assert.Equal(SyncState.Follower, hidden.Status.State); // and it does not take the lease back while hidden
+        Assert.AreNotEqual(BsyncState.Follower, shown.Status.State);
+        Assert.AreEqual(BsyncState.Follower, hidden.Status.State); // and it does not take the lease back while hidden
         await Task.Delay(300);
-        Assert.Equal(SyncState.Follower, hidden.Status.State);
+        Assert.AreEqual(BsyncState.Follower, hidden.Status.State);
     }
 
-    [Fact(DisplayName = "E1: a shown lease holder keeps the lease when another session is shown")]
+    [TestMethod(DisplayName = "E1: a shown lease holder keeps the lease when another session is shown")]
     public async Task ShownLeaseHolderKeepsTheLease()
     {
         var first = Session(TimeSpan.FromSeconds(5));
-        await StartAsync(first, SyncState.Synced);
+        await StartAsync(first, BsyncState.Synced);
         var second = Session(TimeSpan.FromSeconds(5));
-        await StartAsync(second, SyncState.Follower);
+        await StartAsync(second, BsyncState.Follower);
 
         second.ReportVisibility(true);
         await Task.Delay(300);
 
-        Assert.Equal(SyncState.Follower, second.Status.State);
-        Assert.NotEqual(SyncState.Follower, first.Status.State);
+        Assert.AreEqual(BsyncState.Follower, second.Status.State);
+        Assert.AreNotEqual(BsyncState.Follower, first.Status.State);
     }
 
-    [Fact(DisplayName = "E1: a follower's local write makes the lease holder push at once, not at its next interval")]
+    [TestMethod(DisplayName = "E1: a follower's local write makes the lease holder push at once, not at its next interval")]
     public async Task FollowerWriteIsPushedPromptly()
     {
-        await StartAsync(Session(TimeSpan.FromHours(1)), SyncState.Synced);
+        await StartAsync(Session(TimeSpan.FromHours(1)), BsyncState.Synced);
         var follower = Session(TimeSpan.FromHours(1));
-        var engine = await StartAsync(follower, SyncState.Follower);
+        var engine = await StartAsync(follower, BsyncState.Follower);
 
         await engine.WriteAsync(new Note { Id = "f1", Title = "from a follower" });
         await follower.NotifyLocalWriteAsync();
@@ -204,6 +205,6 @@ public sealed class SessionPeerChannelTests : IAsyncLifetime
             await Task.Delay(20);
         }
 
-        Assert.NotNull(_server.Server.GetVersion("f1"));
+        Assert.IsNotNull(_server.Server.GetVersion("f1"));
     }
 }

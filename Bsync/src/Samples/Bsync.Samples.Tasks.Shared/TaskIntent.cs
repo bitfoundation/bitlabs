@@ -1,21 +1,20 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Bsync.Clocks;
 
-namespace Bsync.Samples.Tasks;
+namespace Bit.Bsync.Samples.Tasks;
 
 /// <summary>
 /// A request to act on a task (task F3: an immutable intent). A client creates one with a new id and never changes it, so
 /// intents never coalesce; the server executes each exactly once, in the same transaction that accepts it. Accepting an
 /// intent is not executing it: <see cref="State"/> says what the server did, and only the server sets it.
 /// </summary>
-public sealed class TaskIntent : ISyncEntity
+public sealed class TaskIntent : IBsyncEntity
 {
     /// <inheritdoc />
     public string Id { get; set; } = Guid.CreateVersion7().ToString();
 
     /// <inheritdoc />
-    public HlcTimestamp UpdatedAt { get; set; }
+    public BsyncHlcTimestamp UpdatedAt { get; set; }
 
     /// <inheritdoc />
     public bool Deleted { get; set; }

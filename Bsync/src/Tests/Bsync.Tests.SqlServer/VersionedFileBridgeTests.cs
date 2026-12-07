@@ -1,43 +1,42 @@
 using System.Security.Cryptography;
-using Bsync.Samples.Tasks.Server;
-using Bsync.Server.AspNetCore.Blobs;
-using Bsync.Storage;
-using Xunit;
+using Bit.Bsync.Samples.Tasks.Server;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.SqlServer;
+namespace Bit.Bsync.Tests.SqlServer;
 
+[TestClass]
 public sealed class VersionedFileBridgeTests
 {
-    [Fact]
+    [TestMethod]
     public async Task LostCompletionReplyRecoversImmutableMappingAndAnotherUploaderMustProveBytes()
     {
         var directory = Path.Combine(Path.GetTempPath(), "bsync-versioned-file-" + Guid.NewGuid().ToString("N"));
         try
         {
-            await using var metadata = new InMemoryOrchestrationStore();
-            var staging = new FileSystemBlobStore(directory); var service = new Files();
+            await using var metadata = new BsyncInMemoryOrchestrationStore();
+            var staging = new BsyncFileSystemBlobStore(directory); var service = new Files();
             var bridge = new VersionedFileBlobStore(staging, metadata, service);
             var bytes = new byte[] { 1, 2, 3, 4 }; var hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
-            var upload = FileSystemBlobStore.UploadKey("authorized-uploader", hash);
-            Assert.Equal(2, await bridge.AppendAsync(upload, 0, new MemoryStream(bytes[..2]), bytes.Length));
-            Assert.Equal(2, await bridge.GetReceivedAsync(upload));
-            Assert.Equal(4, await bridge.AppendAsync(upload, 2, new MemoryStream(bytes[2..]), bytes.Length));
-            await Assert.ThrowsAsync<IOException>(() => bridge.CompleteAsync(upload, hash));
-            Assert.False(await bridge.ExistsAsync(hash));
-            Assert.Equal(4, await bridge.GetReceivedAsync(upload));
+            var upload = BsyncFileSystemBlobStore.UploadKey("authorized-uploader", hash);
+            Assert.AreEqual(2, await bridge.AppendAsync(upload, 0, new MemoryStream(bytes[..2]), bytes.Length));
+            Assert.AreEqual(2, await bridge.GetReceivedAsync(upload));
+            Assert.AreEqual(4, await bridge.AppendAsync(upload, 2, new MemoryStream(bytes[2..]), bytes.Length));
+            await Assert.ThrowsExactlyAsync<IOException>(() => bridge.CompleteAsync(upload, hash));
+            Assert.IsFalse(await bridge.ExistsAsync(hash));
+            Assert.AreEqual(4, await bridge.GetReceivedAsync(upload));
             bridge = new(staging, metadata, service);
-            Assert.True(await bridge.CompleteAsync(upload, hash));
-            Assert.Equal(1, service.Puts);
-            Assert.True(await bridge.ExistsAsync(hash));
+            Assert.IsTrue(await bridge.CompleteAsync(upload, hash));
+            Assert.AreEqual(1, service.Puts);
+            Assert.IsTrue(await bridge.ExistsAsync(hash));
             await using (var read = (await bridge.OpenReadAsync(hash))!)
-                Assert.Equal(hash, Convert.ToHexStringLower(await SHA256.HashDataAsync(read)));
-            var other = FileSystemBlobStore.UploadKey("another-uploader", hash);
+                Assert.AreEqual(hash, Convert.ToHexStringLower(await SHA256.HashDataAsync(read)));
+            var other = BsyncFileSystemBlobStore.UploadKey("another-uploader", hash);
             await bridge.AppendAsync(other, 0, new MemoryStream([9, 9, 9, 9]), 4);
-            Assert.False(await bridge.CompleteAsync(other, hash));
-            Assert.Equal(1, service.Puts);
+            Assert.IsFalse(await bridge.CompleteAsync(other, hash));
+            Assert.AreEqual(1, service.Puts);
             await bridge.DeleteAsync(hash);
-            Assert.False(await bridge.ExistsAsync(hash));
-            Assert.Equal(1, service.Deletes);
+            Assert.IsFalse(await bridge.ExistsAsync(hash));
+            Assert.AreEqual(1, service.Deletes);
         }
         finally { Directory.Delete(directory, true); }
     }

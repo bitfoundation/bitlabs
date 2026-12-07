@@ -1,12 +1,8 @@
 using System.Data.Common;
-using Bsync.Clocks;
-using Bsync.Protocol;
-using Bsync.Server;
-using Bsync.Server.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.TestSupport;
+namespace Bit.Bsync.Tests.TestSupport;
 
 /// <summary>The application's own table of notes, with a tenant column (D9).</summary>
 public sealed class NoteRow
@@ -39,15 +35,14 @@ public sealed class NoteDb(DbContextOptions<NoteDb> options) : DbContext(options
 /// D9 on a database authority: replicated writes reach the application's EF entity set in the sync transaction, and the
 /// application's own EF changes reach the feed in theirs. Each provider supplies its authority and EF provider.
 /// </summary>
-public abstract class EntityFrameworkConformance : IAsyncLifetime
-{
-    protected static readonly SyncEntitySet<Note, NoteRow> Rows = new()
+public abstract class EntityFrameworkConformance {
+    protected static readonly BsyncEntitySet<Note, NoteRow> Rows = new()
     {
         ScopeOf = row => row.Tenant,
         AssignScope = (row, scope) => row.Tenant = scope,
     };
 
-    private static readonly SyncCallContext Team = new(new System.Security.Claims.ClaimsPrincipal(), "team");
+    private static readonly BsyncCallContext Team = new(new System.Security.Claims.ClaimsPrincipal(), "team");
 
     /// <summary>Creates the provider's database.</summary>
     protected abstract Task CreateDatabaseAsync();
@@ -56,10 +51,12 @@ public abstract class EntityFrameworkConformance : IAsyncLifetime
     protected abstract Task DropDatabaseAsync();
 
     /// <summary>An authority on the database with <paramref name="handler"/>.</summary>
-    protected abstract Task<ISyncAuthority<Note>> AuthorityAsync(ISyncWriteHandler<Note>? handler);
+    protected abstract Task<IBsyncAuthority<Note>> AuthorityAsync(IBsyncWriteHandler<Note>? handler);
 
     /// <summary>EF options on <paramref name="connection"/>, or on a new connection of the database.</summary>
     protected abstract DbContextOptions<NoteDb> Options(DbConnection? connection = null);
+
+    [TestInitialize]
 
     public async Task InitializeAsync()
     {
@@ -69,13 +66,15 @@ public abstract class EntityFrameworkConformance : IAsyncLifetime
         await db.Database.ExecuteSqlRawAsync(script);
     }
 
+    [TestCleanup]
+
     public Task DisposeAsync() => DropDatabaseAsync();
 
-    private Task<ISyncAuthority<Note>> WithHandlerAsync() =>
-        AuthorityAsync(new EntityFrameworkWriteHandler<Note, NoteRow, NoteDb>(connection => new NoteDb(Options(connection)), Rows));
+    private Task<IBsyncAuthority<Note>> WithHandlerAsync() =>
+        AuthorityAsync(new BsyncEntityFrameworkWriteHandler<Note, NoteRow, NoteDb>(connection => new NoteDb(Options(connection)), Rows));
 
-    private static PushRequest<Note> Write(string operation, string id, long? baseVersion, string title, bool deleted = false) =>
-        new([new PushOperation<Note>(operation, id, baseVersion, new Note { Id = id, Title = title, Deleted = deleted, UpdatedAt = new HlcTimestamp(SystemPhysicalClock.Instance.NowMilliseconds(), 0, "n") })]);
+    private static BsyncPushRequest<Note> Write(string operation, string id, long? baseVersion, string title, bool deleted = false) =>
+        new([new BsyncPushOperation<Note>(operation, id, baseVersion, new Note { Id = id, Title = title, Deleted = deleted, UpdatedAt = new BsyncHlcTimestamp(BsyncSystemPhysicalClock.Instance.NowMilliseconds(), 0, "n") })]);
 
     private async Task<NoteRow?> RowAsync(string id)
     {
@@ -83,13 +82,13 @@ public abstract class EntityFrameworkConformance : IAsyncLifetime
         return await db.Notes.AsNoTracking().SingleOrDefaultAsync(r => r.Id == id);
     }
 
-    private static async Task<Dictionary<string, Note>> FeedAsync(ISyncAuthority<Note> authority, string scope = "team")
+    private static async Task<Dictionary<string, Note>> FeedAsync(IBsyncAuthority<Note> authority, string scope = "team")
     {
-        var result = await authority.PullAsync(new SyncCallContext(new System.Security.Claims.ClaimsPrincipal(), scope), new PullRequest(Checkpoint.Start, 100));
+        var result = await authority.PullAsync(new BsyncCallContext(new System.Security.Claims.ClaimsPrincipal(), scope), new BsyncPullRequest(BsyncCheckpoint.Start, 100));
         return result.Changes.ToDictionary(c => c.Document.Id, c => c.Document);
     }
 
-    [Fact(DisplayName = "D9: replicated writes add, change and remove the application's EF rows in the caller's scope")]
+    [TestMethod(DisplayName = "D9: replicated writes add, change and remove the application's EF rows in the caller's scope")]
     public async Task ReplicatedWritesReachTheEntitySet()
     {
         var authority = await WithHandlerAsync();
@@ -101,13 +100,13 @@ public abstract class EntityFrameworkConformance : IAsyncLifetime
         var title = (await RowAsync("n1"))?.Title;
         var removed = (await authority.PushAsync(Team, Write("o3", "n1", changed.Version, "second", deleted: true))).Outcomes.Single();
 
-        Assert.Equal([PushOutcomeKind.Accepted, PushOutcomeKind.Accepted, PushOutcomeKind.Accepted], [created.Kind, changed.Kind, removed.Kind]);
-        Assert.Equal(("team", "first"), (row!.Tenant, row.Title));
-        Assert.Equal("second", title);
-        Assert.Null(await RowAsync("n1"));
+        Assert.AreSequenceEqual([BsyncPushOutcomeKind.Accepted, BsyncPushOutcomeKind.Accepted, BsyncPushOutcomeKind.Accepted], [created.Kind, changed.Kind, removed.Kind]);
+        Assert.AreEqual(("team", "first"), (row!.Tenant, row.Title));
+        Assert.AreEqual("second", title);
+        Assert.IsNull(await RowAsync("n1"));
     }
 
-    [Fact(DisplayName = "D9: a replica cannot write a row that belongs to another scope")]
+    [TestMethod(DisplayName = "D9: a replica cannot write a row that belongs to another scope")]
     public async Task OtherScopesRowsAreRefused()
     {
         var authority = await WithHandlerAsync();
@@ -115,23 +114,23 @@ public abstract class EntityFrameworkConformance : IAsyncLifetime
         await using (var db = new NoteDb(Options()))
         {
             db.Notes.Add(new NoteRow { Id = "x", Tenant = "other", Title = "theirs" });
-            await db.SaveChangesAndPublishAsync(SyncProjection.For(Rows, (ISyncPublisher<Note>)authority));
+            await db.SaveChangesAndPublishAsync(BsyncProjection.For(Rows, (IBsyncPublisher<Note>)authority));
         }
 
         var outcome = (await authority.PushAsync(Team, Write("o1", "x", null, "mine"))).Outcomes.Single();
 
-        Assert.Equal((PushOutcomeKind.Rejected, PushErrorCodes.Forbidden), (outcome.Kind, outcome.ErrorCode));
-        Assert.Equal("theirs", (await RowAsync("x"))!.Title);
+        Assert.AreEqual((BsyncPushOutcomeKind.Rejected, BsyncPushErrorCodes.Forbidden), (outcome.Kind, outcome.ErrorCode));
+        Assert.AreEqual("theirs", (await RowAsync("x"))!.Title);
     }
 
-    [Theory(DisplayName = "D9: the application's EF changes reach the feed in their transaction, and a rollback publishes nothing")]
-    [InlineData(true)]
-    [InlineData(false)]
+    [TestMethod(DisplayName = "D9: the application's EF changes reach the feed in their transaction, and a rollback publishes nothing")]
+    [DataRow(true)]
+    [DataRow(false)]
     public async Task ApplicationChangesArePublished(bool commit)
     {
         var authority = await AuthorityAsync(handler: null);
         await using var _ = (IAsyncDisposable)authority;
-        var projection = SyncProjection.For(Rows, (ISyncPublisher<Note>)authority);
+        var projection = BsyncProjection.For(Rows, (IBsyncPublisher<Note>)authority);
         await using (var db = new NoteDb(Options()))
         {
             db.Notes.Add(new NoteRow { Id = "a", Tenant = "team", Title = "kept" });
@@ -156,9 +155,87 @@ public abstract class EntityFrameworkConformance : IAsyncLifetime
 
         var feed = await FeedAsync(authority);
 
-        Assert.Equal("changed", feed["a"].Title);
-        Assert.True(feed["b"].Deleted);
-        Assert.Equal(commit, feed.ContainsKey("c"));
-        Assert.Empty(await FeedAsync(authority, "other"));
+        Assert.AreEqual("changed", feed["a"].Title);
+        Assert.IsTrue(feed["b"].Deleted);
+        Assert.AreEqual(commit, feed.ContainsKey("c"));
+        Assert.IsEmpty(await FeedAsync(authority, "other"));
+    }
+
+    private DbContextOptions<NoteDb> Intercepted(BsyncPublishingInterceptor interceptor, DbConnection? connection = null) =>
+        new DbContextOptionsBuilder<NoteDb>(Options(connection)).AddInterceptors(interceptor).Options;
+
+    [TestMethod(DisplayName = "O3: a plain SaveChangesAsync publishes the application's EF changes, and a rollback publishes nothing")]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task PlainSaveChangesIsPublished(bool commit)
+    {
+        var authority = await AuthorityAsync(handler: null);
+        await using var _ = (IAsyncDisposable)authority;
+        var options = Intercepted(new BsyncPublishingInterceptor(BsyncProjection.For(Rows, (IBsyncPublisher<Note>)authority)));
+        await using (var db = new NoteDb(options))
+        {
+            db.Notes.Add(new NoteRow { Id = "a", Tenant = "team", Title = "kept" });
+            db.Notes.Add(new NoteRow { Id = "b", Tenant = "team", Title = "removed later" });
+            await db.SaveChangesAsync();
+            (await db.Notes.SingleAsync(r => r.Id == "a")).Title = "changed";
+            db.Notes.Remove(await db.Notes.SingleAsync(r => r.Id == "b"));
+            await db.SaveChangesAsync();
+
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            db.Notes.Add(new NoteRow { Id = "c", Tenant = "team", Title = "in a transaction" });
+            await db.SaveChangesAsync();
+            if (commit)
+            {
+                await transaction.CommitAsync();
+            }
+            else
+            {
+                await transaction.RollbackAsync();
+            }
+        }
+
+        var feed = await FeedAsync(authority);
+
+        Assert.AreEqual("changed", feed["a"].Title);
+        Assert.IsTrue(feed["b"].Deleted);
+        Assert.AreEqual(commit, feed.ContainsKey("c"));
+        Assert.AreEqual(commit, await RowAsync("c") is not null);
+    }
+
+    [TestMethod(DisplayName = "O3: with the interceptor on every context, replicated and explicitly published writes reach the feed once")]
+    public async Task InterceptorDoesNotPublishTwice()
+    {
+        BsyncPublishingInterceptor? interceptor = null;
+        var authority = await AuthorityAsync(new BsyncEntityFrameworkWriteHandler<Note, NoteRow, NoteDb>(connection => new NoteDb(Intercepted(interceptor!, connection)), Rows));
+        await using var _ = (IAsyncDisposable)authority;
+        interceptor = new BsyncPublishingInterceptor(BsyncProjection.For(Rows, (IBsyncPublisher<Note>)authority));
+
+        var created = (await authority.PushAsync(Team, Write("o1", "n1", null, "from a replica"))).Outcomes.Single();
+        await using (var db = new NoteDb(Intercepted(interceptor)))
+        {
+            db.Notes.Add(new NoteRow { Id = "n2", Tenant = "team", Title = "explicit" });
+            await db.SaveChangesAndPublishAsync(BsyncProjection.For(Rows, (IBsyncPublisher<Note>)authority));
+        }
+
+        var pulled = await authority.PullAsync(Team, new BsyncPullRequest(BsyncCheckpoint.Start, 100));
+
+        Assert.AreEqual(BsyncPushOutcomeKind.Accepted, created.Kind);
+        Assert.AreSequenceEqual(["n1", "n2"], pulled.Changes.Select(c => c.Document.Id).Order().ToList());
+        Assert.AreEqual(created.Version, pulled.Changes.Single(c => c.Document.Id == "n1").Version);
+    }
+
+    [TestMethod(DisplayName = "O3: a synchronous SaveChanges of a published row is refused before anything is written")]
+    public async Task SynchronousSaveOfPublishedRowsThrows()
+    {
+        var authority = await AuthorityAsync(handler: null);
+        await using var _ = (IAsyncDisposable)authority;
+        await using (var db = new NoteDb(Intercepted(new BsyncPublishingInterceptor(BsyncProjection.For(Rows, (IBsyncPublisher<Note>)authority)))))
+        {
+            db.Notes.Add(new NoteRow { Id = "s", Tenant = "team", Title = "sync" });
+            Assert.ThrowsExactly<InvalidOperationException>(() => db.SaveChanges());
+        }
+
+        Assert.IsNull(await RowAsync("s"));
+        Assert.IsEmpty(await FeedAsync(authority));
     }
 }

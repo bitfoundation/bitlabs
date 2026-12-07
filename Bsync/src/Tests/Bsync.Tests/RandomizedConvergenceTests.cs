@@ -1,10 +1,7 @@
-using Bsync.Clocks;
-using Bsync.Conflicts;
-using Bsync.Tests.TestSupport;
-using Xunit;
-using Xunit.Abstractions;
+using Bit.Bsync.Tests.TestSupport;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests;
+namespace Bit.Bsync.Tests;
 
 /// <summary>
 /// T60 / I20: seeded random schedules of local writes, deletes, partial syncs, lost responses and
@@ -19,11 +16,12 @@ namespace Bsync.Tests;
 /// </list>
 /// Failing seeds are reproducible from the test name.
 /// </summary>
-public sealed class RandomizedConvergenceTests(ITestOutputHelper output)
+[TestClass]
+public sealed class RandomizedConvergenceTests(TestContext output)
 {
-    public static TheoryData<int, string> Cases()
+    public static TestRows<int, string> Cases()
     {
-        var data = new TheoryData<int, string>();
+        var data = new TestRows<int, string>();
         foreach (var policy in new[] { "client-wins", "server-wins", "lww", "defer" })
         {
             for (var seed = 1; seed <= 15; seed++)
@@ -35,18 +33,18 @@ public sealed class RandomizedConvergenceTests(ITestOutputHelper output)
         return data;
     }
 
-    [Theory(DisplayName = "T60 I20: random schedules converge after quiescence")]
-    [MemberData(nameof(Cases))]
+    [TestMethod(DisplayName = "T60 I20: random schedules converge after quiescence")]
+    [DynamicData(nameof(Cases))]
     public Task RandomSchedulesConverge(int seed, string policy) => RunAsync(seed, policy, restores: false);
 
-    [Theory(DisplayName = "T35 T60 I14 I20: random schedules with authority restores converge after quiescence")]
-    [MemberData(nameof(Cases))]
+    [TestMethod(DisplayName = "T35 T60 I14 I20: random schedules with authority restores converge after quiescence")]
+    [DynamicData(nameof(Cases))]
     public Task RandomSchedulesWithRestoresConverge(int seed, string policy) => RunAsync(seed, policy, restores: true);
 
     private async Task RunAsync(int seed, string policy, bool restores)
     {
         var random = new Random(seed);
-        Server.InMemorySyncServerBackup<Note>? backup = null;
+        BsyncInMemorySyncServerBackup<Note>? backup = null;
         var restoreCount = 0;
         var settledTotal = 0;
         var world = new ManualClock(1_000_000);
@@ -56,11 +54,11 @@ public sealed class RandomizedConvergenceTests(ITestOutputHelper output)
                 server,
                 $"r{i}",
                 Handler(policy),
-                new SyncOptions<Note> { PushBatchSize = random.Next(1, 5), PullBatchSize = random.Next(1, 6) },
+                new BsyncOptions<Note> { PushBatchSize = random.Next(1, 5), PullBatchSize = random.Next(1, 6) },
                 new SkewedClock(world, random.Next(-50, 50))))
             .ToList();
-        var written = new Dictionary<string, List<HlcTimestamp>>(StringComparer.Ordinal);
-        void Record(LocalWriteReceipt? receipt)
+        var written = new Dictionary<string, List<BsyncHlcTimestamp>>(StringComparer.Ordinal);
+        void Record(BsyncLocalWriteReceipt? receipt)
         {
             if (receipt is { } r)
             {
@@ -150,8 +148,8 @@ public sealed class RandomizedConvergenceTests(ITestOutputHelper output)
         // Quiescence: no new writes, reliable network, sync until every replica reports completion twice.
         for (var round = 0; ; round++)
         {
-            Assert.True(round < 20, $"seed {seed} {policy} did not quiesce");
-            var results = new List<SyncResult>();
+            Assert.IsTrue(round < 20, $"seed {seed} {policy} did not quiesce");
+            var results = new List<BsyncResult>();
             foreach (var replica in replicas)
             {
                 results.Add(await replica.Engine.SyncAsync());
@@ -173,7 +171,7 @@ public sealed class RandomizedConvergenceTests(ITestOutputHelper output)
             {
                 while ((await replica.Engine.GetConflictsAsync(1)).Count > 0)
                 {
-                    Assert.True(settled < 100, $"seed {seed}: conflicts are not being settled");
+                    Assert.IsTrue(settled < 100, $"seed {seed}: conflicts are not being settled");
                     Record(await SettleOneAsync(replica, random, seed, 1000 + round));
                     settled++;
                 }
@@ -194,21 +192,21 @@ public sealed class RandomizedConvergenceTests(ITestOutputHelper output)
         var expected = server.Server.Snapshot().ToDictionary(n => n.Id, Describe);
         foreach (var replica in replicas)
         {
-            Assert.Equal(0, await replica.Engine.CountDirtyAsync());
-            Assert.Empty(await replica.Engine.GetConflictsAsync());
+            Assert.AreEqual(0, await replica.Engine.CountDirtyAsync());
+            Assert.IsEmpty(await replica.Engine.GetConflictsAsync());
             var actual = (await replica.Engine.QueryAsync(includeDeleted: true)).ToDictionary(n => n.Id, Describe);
-            Assert.Equal(expected, actual);
+            AssertEx.DictionaryEqual(expected, actual);
         }
 
         var final = server.Server.Snapshot().ToDictionary(n => n.Id, StringComparer.Ordinal);
         if (restoreCount == 0)
         {
-            Assert.Equal(written.Keys.Order(StringComparer.Ordinal), final.Keys.Order(StringComparer.Ordinal));
+            Assert.AreSequenceEqual(written.Keys.Order(StringComparer.Ordinal), final.Keys.Order(StringComparer.Ordinal));
         }
         else
         {
             // A restore may lose documents whose only copies were clean; it never invents documents.
-            Assert.Subset(written.Keys.ToHashSet(StringComparer.Ordinal), final.Keys.ToHashSet(StringComparer.Ordinal));
+            Assert.ContainsAll(final.Keys.ToHashSet(StringComparer.Ordinal), written.Keys.ToHashSet(StringComparer.Ordinal));
         }
 
         foreach (var (id, stamps) in written)
@@ -221,12 +219,12 @@ public sealed class RandomizedConvergenceTests(ITestOutputHelper output)
             // A restore can discard the latest write, so the maximum is only checked without restores.
             if (policy == "lww" && restoreCount == 0)
             {
-                Assert.True(final[id].UpdatedAt == stamps.Max(), $"seed {seed}: {id} ended at {final[id].UpdatedAt}, latest write was {stamps.Max()}");
+                Assert.IsTrue(final[id].UpdatedAt == stamps.Max(), $"seed {seed}: {id} ended at {final[id].UpdatedAt}, latest write was {stamps.Max()}");
             }
 
             if (policy is "lww" or "server-wins" or "defer")
             {
-                Assert.True(stamps.Contains(final[id].UpdatedAt), $"seed {seed}: {id} ended on a timestamp nobody wrote");
+                Assert.IsTrue(stamps.Contains(final[id].UpdatedAt), $"seed {seed}: {id} ended on a timestamp nobody wrote");
             }
         }
 
@@ -237,14 +235,14 @@ public sealed class RandomizedConvergenceTests(ITestOutputHelper output)
             // Every ungrouped operation is decided exactly once. A grouped one may be aborted with its group and replaced
             // by a new operation later, so it is decided at most once.
             var ungrouped = operations.Where(o => o.Group is null).Select(o => o.OperationId).Distinct().Count();
-            Assert.InRange(server.Server.ReceiptCount, ungrouped, sent);
+            Assert.IsInRange(ungrouped, sent, server.Server.ReceiptCount);
         }
 
         output.WriteLine($"seed {seed} {policy} restores={restoreCount} settled at quiescence={settledTotal}: {server.Server.Snapshot().Count} documents, {sent} operations");
     }
 
     /// <summary>Resolves (keeping the local change, re-stamped) or discards one kept conflict, if any.</summary>
-    private static async Task<LocalWriteReceipt?> SettleOneAsync(TestReplica replica, Random random, int seed, int step)
+    private static async Task<BsyncLocalWriteReceipt?> SettleOneAsync(TestReplica replica, Random random, int seed, int step)
     {
         var conflicts = await replica.Engine.GetConflictsAsync(10);
         if (conflicts.Count == 0)
@@ -266,15 +264,15 @@ public sealed class RandomizedConvergenceTests(ITestOutputHelper output)
 
     private static string Describe(Note n) => $"{n.Title}|{n.Deleted}|{n.UpdatedAt}";
 
-    private static IConflictHandler<Note> Handler(string policy) => policy switch
+    private static IBsyncConflictHandler<Note> Handler(string policy) => policy switch
     {
-        "client-wins" => new ClientWinsConflictHandler<Note>(),
-        "server-wins" => new ServerWinsConflictHandler<Note>(),
-        "defer" => new DeferConflictHandler<Note>(),
-        _ => new LastWriteWinsConflictHandler<Note>(),
+        "client-wins" => new BsyncClientWinsConflictHandler<Note>(),
+        "server-wins" => new BsyncServerWinsConflictHandler<Note>(),
+        "defer" => new BsyncDeferConflictHandler<Note>(),
+        _ => new BsyncLastWriteWinsConflictHandler<Note>(),
     };
 
-    private sealed class SkewedClock(ManualClock world, long offset) : Clocks.IPhysicalClock
+    private sealed class SkewedClock(ManualClock world, long offset) : IBsyncPhysicalClock
     {
         public long NowMilliseconds() => world.NowMilliseconds() + offset;
     }

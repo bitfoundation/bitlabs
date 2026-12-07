@@ -24,11 +24,11 @@
         <ul>
             @foreach (var (task, status) in _items)
             {
-                <li data-testid="task" class="@(status?.State == SyncItemState.Rejected ? "rejected" : null)">
+                <li data-testid="task" class="@(status?.State == BsyncItemState.Rejected ? "rejected" : null)">
                     <span data-testid="task-title">@task.Title</span> <small>@task.Slug</small>
                     <span data-testid="task-done">@(task.Done ? "Complete" : "Open")</span>
                     <button data-testid="task-complete" disabled="@(task.Done || _intents is null)" @onclick="() => CompleteAsync(task)">Request completion</button>
-                    @if (status?.State == SyncItemState.Rejected)
+                    @if (status?.State == BsyncItemState.Rejected)
                     {
                         <span> rejected: @status.Detail</span>
                     }
@@ -78,14 +78,14 @@
 </main>
 
 @code {
-    private ISyncCollection<TaskDocument>? _tasks;
+    private IBsyncCollection<TaskDocument>? _tasks;
     private IDisposable? _subscription;
-    private ISyncCollection<TaskIntent>? _intents;
+    private IBsyncCollection<TaskIntent>? _intents;
     private IDisposable? _intentSubscription;
-    private List<(TaskIntent Intent, IntentStatus Status)> _actions = [];
-    private List<(TaskDocument Task, SyncItemStatus? Status)> _items = [];
+    private List<(TaskIntent Intent, BsyncIntentStatus Status)> _actions = [];
+    private List<(TaskDocument Task, BsyncItemStatus? Status)> _items = [];
     private HashSet<string> _local = new(StringComparer.Ordinal);
-    private Dictionary<string, BlobTransferState?> _transferStates = new(StringComparer.Ordinal);
+    private Dictionary<string, BsyncBlobTransferState?> _transferStates = new(StringComparer.Ordinal);
     private string _user = "alice";
     private string _tenant = "team-1";
     private string _title = string.Empty;
@@ -96,8 +96,8 @@
     {
         await Session.SignInAsync(_user, _tenant);
         await Attachments.OpenAsync(JS);
-        _tasks = (ISyncCollection<TaskDocument>)Services.GetService(typeof(ISyncCollection<TaskDocument>))!;
-        _intents = (ISyncCollection<TaskIntent>)Services.GetService(typeof(ISyncCollection<TaskIntent>))!;
+        _tasks = (IBsyncCollection<TaskDocument>)Services.GetService(typeof(IBsyncCollection<TaskDocument>))!;
+        _intents = (IBsyncCollection<TaskIntent>)Services.GetService(typeof(IBsyncCollection<TaskIntent>))!;
         _subscription = _tasks.Subscribe(() => InvokeAsync(ReloadAsync));
         _intentSubscription = _intents.Subscribe(() => InvokeAsync(ReloadAsync));
         Attachments.Changed += AttachmentsChanged;
@@ -133,7 +133,7 @@
         await ReloadAsync();
     }
 
-    private async Task DownloadAsync(BlobReference attachment)
+    private async Task DownloadAsync(BsyncBlobReference attachment)
     {
         try
         {
@@ -148,7 +148,7 @@
         await ReloadAsync();
     }
 
-    private async Task OpenAsync(BlobReference attachment)
+    private async Task OpenAsync(BsyncBlobReference attachment)
     {
         await using var content = await Attachments.OpenReadAsync(attachment);
         if (content is null)
@@ -170,9 +170,9 @@
 
     private async Task ReloadAsync()
     {
-        var items = new List<(TaskDocument, SyncItemStatus?)>();
+        var items = new List<(TaskDocument, BsyncItemStatus?)>();
         var local = new HashSet<string>(StringComparer.Ordinal);
-        var transfers = new Dictionary<string, BlobTransferState?>(StringComparer.Ordinal);
+        var transfers = new Dictionary<string, BsyncBlobTransferState?>(StringComparer.Ordinal);
         foreach (var task in await _tasks!.QueryAsync())
         {
             var status = await _tasks.GetItemStatusAsync(task.Id);
@@ -191,15 +191,15 @@
         _items = items;
         _local = local;
         _transferStates = transfers;
-        var actions = new List<(TaskIntent, IntentStatus)>();
+        var actions = new List<(TaskIntent, BsyncIntentStatus)>();
         if (_intents is not null)
         {
             foreach (var intent in await _intents.QueryAsync())
             {
-                IntentExecutionResult? execution = intent.State switch
+                BsyncIntentExecutionResult? execution = intent.State switch
                 {
-                    IntentStates.Executed => new(intent.Id, 1, IntentExecutionState.Succeeded),
-                    IntentStates.Rejected => new(intent.Id, 1, IntentExecutionState.Rejected, intent.Code),
+                    IntentStates.Executed => new(intent.Id, 1, BsyncIntentExecutionState.Succeeded),
+                    IntentStates.Rejected => new(intent.Id, 1, BsyncIntentExecutionState.Rejected, intent.Code),
                     _ => null,
                 };
                 actions.Add((intent, new(true, await _intents.GetItemStatusAsync(intent.Id), execution)));
@@ -210,15 +210,15 @@
     }
 
     private void AttachmentsChanged() => _ = InvokeAsync(ReloadAsync);
-    private static string TransferLabel(BlobTransferState? state) => state switch
+    private static string TransferLabel(BsyncBlobTransferState? state) => state switch
     {
-        BlobTransferState.WaitingForCredentials => "Sign in again to upload",
-        BlobTransferState.WaitingForConnectivity => "Waiting for connection",
-        BlobTransferState.Complete => "Uploaded",
-        BlobTransferState.Paused => "Upload paused",
-        BlobTransferState.Failed => "Upload needs attention",
-        BlobTransferState.Canceled => "Upload canceled",
-        BlobTransferState.Queued or BlobTransferState.Running => "Uploading",
+        BsyncBlobTransferState.WaitingForCredentials => "Sign in again to upload",
+        BsyncBlobTransferState.WaitingForConnectivity => "Waiting for connection",
+        BsyncBlobTransferState.Complete => "Uploaded",
+        BsyncBlobTransferState.Paused => "Upload paused",
+        BsyncBlobTransferState.Failed => "Upload needs attention",
+        BsyncBlobTransferState.Canceled => "Upload canceled",
+        BsyncBlobTransferState.Queued or BsyncBlobTransferState.Running => "Uploading",
         _ => "",
     };
     public void Dispose() { Attachments.Changed -= AttachmentsChanged; _subscription?.Dispose(); _intentSubscription?.Dispose(); }

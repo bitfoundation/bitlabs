@@ -1,8 +1,8 @@
-@using Bsync.Client
+@using Bit.Bsync
 @implements IDisposable
-@inject ISyncCollection<Note> Notes
+@inject IBsyncCollection<Note> Notes
 
-@* Works in every render mode: it only depends on ISyncCollection<Note>. The host decides whether that is a
+@* Works in every render mode: it only depends on IBsyncCollection<Note>. The host decides whether that is a
    local replica (WebAssembly) or the server itself (Interactive Server, prerendering). *@
 <section data-testid="notes-panel">
     <p>
@@ -60,10 +60,10 @@
                 {
                     <button type="button" data-testid="edit" disabled="@(!RendererInfo.IsInteractive)" @onclick="() => (_editing, _editText) = (note.Id, note.Text)">Edit</button>
                 }
-                @if (_itemStatus.GetValueOrDefault(note.Id) is { } item && item.State != SyncItemState.Synced)
+                @if (_itemStatus.GetValueOrDefault(note.Id) is { } item && item.State != BsyncItemState.Synced)
                 {
-                    <em data-testid="note-status"> (@(item.State switch { SyncItemState.Pending => "not synced yet", SyncItemState.Conflicted => "conflict", _ => $"{item.State}: {item.Detail}" }))</em>
-                    @if (item.State == SyncItemState.Rejected)
+                    <em data-testid="note-status"> (@(item.State switch { BsyncItemState.Pending => "not synced yet", BsyncItemState.Conflicted => "conflict", _ => $"{item.State}: {item.Detail}" }))</em>
+                    @if (item.State == BsyncItemState.Rejected)
                     {
                         <button type="button" data-testid="retry" disabled="@(!RendererInfo.IsInteractive)" @onclick="() => RetryAsync(note.Id)">Retry</button>
                         <button type="button" data-testid="revert" disabled="@(!RendererInfo.IsInteractive)" @onclick="() => RevertAsync(note.Id)">Discard my change</button>
@@ -77,8 +77,8 @@
 
 @code {
     private IReadOnlyList<Note> _notes = [];
-    private IReadOnlyDictionary<string, SyncItemStatus> _itemStatus = new Dictionary<string, SyncItemStatus>();
-    private IReadOnlyList<SyncDocumentConflict<Note>> _conflicts = [];
+    private IReadOnlyDictionary<string, BsyncItemStatus> _itemStatus = new Dictionary<string, BsyncItemStatus>();
+    private IReadOnlyList<BsyncDocumentConflict<Note>> _conflicts = [];
     private IDisposable? _subscription;
     private string? _text;
     private string? _lastResult;
@@ -87,13 +87,13 @@
 
     private string StatusText => Notes.Status.State switch
     {
-        SyncState.Starting => "Starting",
-        SyncState.Synced => Notes.Capabilities.WritesConfirmedByServer ? "Connected to the server" : "Synced",
-        SyncState.Syncing => "Syncing",
-        SyncState.Offline => "Offline - changes are saved on this device",
-        SyncState.Follower => "Another tab is syncing",
-        SyncState.AttentionRequired => $"Needs attention: {Notes.Status.Detail}",
-        SyncState.Paused => "Paused",
+        BsyncState.Starting => "Starting",
+        BsyncState.Synced => Notes.Capabilities.WritesConfirmedByServer ? "Connected to the server" : "Synced",
+        BsyncState.Syncing => "Syncing",
+        BsyncState.Offline => "Offline - changes are saved on this device",
+        BsyncState.Follower => "Another tab is syncing",
+        BsyncState.AttentionRequired => $"Needs attention: {Notes.Status.Detail}",
+        BsyncState.Paused => "Paused",
         _ => "Stopped",
     };
 
@@ -105,8 +105,8 @@
 
     private async Task ReloadAsync()
     {
-        var notes = await Notes.QueryAsync(new SyncQuery<Note> { Order = (a, b) => b.UpdatedAt.CompareTo(a.UpdatedAt), Limit = 200 });
-        var status = new Dictionary<string, SyncItemStatus>();
+        var notes = await Notes.QueryAsync(new BsyncQuery<Note> { Order = (a, b) => b.UpdatedAt.CompareTo(a.UpdatedAt), Limit = 200 });
+        var status = new Dictionary<string, BsyncItemStatus>();
         if (Notes.Capabilities.DurableOfflineWrites)
         {
             foreach (var note in notes)
@@ -149,7 +149,7 @@
         await ReloadAsync();
     }
 
-    private async Task KeepMineAsync(SyncDocumentConflict<Note> conflict)
+    private async Task KeepMineAsync(BsyncDocumentConflict<Note> conflict)
     {
         _lastResult = (await Notes.ResolveConflictAsync(conflict.Id, conflict.Local)).Confirmation.ToString();
         await ReloadAsync();

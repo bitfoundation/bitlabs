@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 
-namespace Bsync.Tests.Browser;
+namespace Bit.Bsync.Tests.Browser;
 
 /// <summary>Runs a published sample server as a separate process on a free localhost port.</summary>
 public sealed class SampleServer : IAsyncDisposable
