@@ -26,6 +26,8 @@ User-visible changes per release. Pre-1.0: a minor release may break, a patch re
 - **Browser modules** are TypeScript compiled to `_content/Bsync.Blazor/bit-bsync-*.js` (minified in Release).
 - **Generator:** built against Roslyn 4.8, with analyzer release tracking for BSYNC001 to BSYNC005.
 - **Tests:** MSTest replaces xunit.
+- **Fix (macOS, iOS, Mac Catalyst):** reclaiming a retired blob file that a reader still holds is deferred to the next
+  collection, as on Windows and Linux, instead of failing the import, repair or collection with an `IOException`.
 - **Hardening (CodeQL path injection):** `BsyncFileSystemBlobStore` accepts only lowercase hexadecimal SHA-256 hashes and
   upload keys of letters, digits, `-` and `_`, and refuses any path that would leave its directory (`ArgumentException`).
   The blob routes already refused malformed hashes with `400`; they now pass only the checked hash on.

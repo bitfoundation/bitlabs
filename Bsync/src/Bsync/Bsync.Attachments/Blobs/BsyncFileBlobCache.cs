@@ -139,7 +139,9 @@ public sealed class BsyncFileBlobCache : IBsyncBlobCacheReplacement, IBsyncBlobC
             return exclusive.Length;
         }
         catch (FileNotFoundException) { return 0; }
-        catch (IOException error) when ((error.HResult & 0xffff) is 32 or 33 or 11) { return 0; }
+        // Busy: a reader still holds the file. Windows reports a sharing or lock violation (32, 33); on Unix .NET's FileShare.None
+        // is an advisory lock that fails with EWOULDBLOCK, 11 on Linux and 35 on macOS, iOS and Mac Catalyst.
+        catch (IOException error) when ((error.HResult & 0xffff) is 32 or 33 or 11 or 35) { return 0; }
     }
 
     /// <inheritdoc />

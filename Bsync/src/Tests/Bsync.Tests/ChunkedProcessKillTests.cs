@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Bit.Bsync.Tests.TestSupport;
 
 namespace Bit.Bsync.Tests;
 
@@ -25,7 +26,7 @@ public sealed class ChunkedProcessKillTests
             var line = await process.StandardOutput.ReadLineAsync(timeout.Token);
             if (line is null) Assert.Fail("Crash host exited early: " + await process.StandardError.ReadToEndAsync(timeout.Token));
             Assert.AreEqual("chunk-publication", line);
-            process.Kill(entireProcessTree: true); await process.WaitForExitAsync(timeout.Token);
+            await CrashedProcess.KillAsync(process, timeout.Token, path);
             var account = new BsyncAccountScope("crash", "test", "account");
             await using var metadata = await BsyncSqliteOrchestrationStore.OpenAsync(path, account);
             var cache = new BsyncChunkedEncryptedBlobCache(new BsyncBlobCacheChunkStore(new BsyncFileBlobCache(path + ".chunks")), metadata,

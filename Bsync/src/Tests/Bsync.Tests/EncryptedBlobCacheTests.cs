@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Bit.Bsync.Tests.TestSupport;
 
 namespace Bit.Bsync.Tests;
 
@@ -246,7 +247,7 @@ public sealed class EncryptedBlobCacheTests {
             var line = await process.StandardOutput.ReadLineAsync(timeout.Token);
             if (line is null) Assert.Fail("Crash host exited: " + await process.StandardError.ReadToEndAsync(timeout.Token));
             Assert.AreEqual("rotation-boundary", line);
-            process.Kill(entireProcessTree: true); await process.WaitForExitAsync(timeout.Token);
+            await CrashedProcess.KillAsync(process, timeout.Token, database);
             await using var metadata = await BsyncSqliteOrchestrationStore.OpenAsync(database, _account);
             var hash = Hash([1, 2, 3, 4]);
             var record = (await metadata.ReadAsync("encrypted-blob/v1/" + hash))!;

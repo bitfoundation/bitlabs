@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Bit.Bsync.Tests.TestSupport;
 
 namespace Bit.Bsync.Tests;
 
@@ -27,7 +28,7 @@ public sealed class ReadModelProcessKillTests
             Assert.AreEqual(1, protectedPage.ProtectedGenerations);
             Assert.AreEqual(0, protectedPage.RemovedRows);
             Assert.IsTrue(await store.TryWriteAsync([new BsyncOrchestrationMutation("foreground/local-work", null, "pending")], cancellationToken: timeout.Token));
-            process.Kill(entireProcessTree: true); await process.WaitForExitAsync(timeout.Token);
+            await CrashedProcess.KillAsync(process, timeout.Token, path);
             var removed = 0;
             while (removed < 130)
             {

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Bit.Bsync.Tests.TestSupport;
 
 namespace Bit.Bsync.Tests;
 
@@ -57,7 +58,7 @@ public sealed class MaintenanceProcessKillTests
                 Assert.IsTrue((await engine.GetAsync("foreground", token))!.IsDirty);
             }
             else await Assert.ThrowsExactlyAsync<BsyncAccountResourcesInUseException>(() => accounts.OpenWorkAsync(account, token));
-            process.Kill(entireProcessTree: true); await process.WaitForExitAsync(token);
+            await CrashedProcess.KillAsync(process, token, path);
             BsyncAccountMaintenanceResult result;
             do
             {

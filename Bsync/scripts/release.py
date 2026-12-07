@@ -105,15 +105,20 @@ def manifest(root, directory, version, tag=None):
 
     # Preserve the SDK-generated Source Link maps alongside artifact identity. This checks the
     # maps, not remote source availability or the contents of the portable PDB debug records.
+    # A package builds once per target framework (net10.0, net11.0), so it has one map per framework folder.
     source_link = {}
     for name in PACKAGES:
-        maps = list((root / "src/Bsync" / name / "obj/Release").rglob("*.sourcelink.json"))
-        require(len(maps) == 1, f"{name}: expected one Release Source Link map; clean build first.")
-        data = json.loads(maps[0].read_text(encoding="utf-8"))
-        urls = list(data.get("documents", {}).values())
-        require(urls and all(f"/{state['commit']}/" in url for url in urls),
-                f"{name}: Source Link map does not identify HEAD.")
-        source_link[name] = data
+        maps = sorted((root / "src/Bsync" / name / "obj/Release").rglob("*.sourcelink.json"))
+        frameworks = [m.parent.name for m in maps]
+        require(maps and len(set(frameworks)) == len(maps),
+                f"{name}: expected one Release Source Link map per target framework; clean build first.")
+        source_link[name] = {}
+        for framework, path in zip(frameworks, maps):
+            data = json.loads(path.read_text(encoding="utf-8"))
+            urls = list(data.get("documents", {}).values())
+            require(urls and all(f"/{state['commit']}/" in url for url in urls),
+                    f"{name}: Source Link map does not identify HEAD.")
+            source_link[name][framework] = data
     return {
         "schemaVersion": 1, "createdUtc": datetime.now(timezone.utc).isoformat(),
         "source": state, "packageVersion": version,

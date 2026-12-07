@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Microsoft.Data.Sqlite;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Bit.Bsync.Tests.TestSupport;
 
 namespace Bit.Bsync.Tests.Sqlite;
 
@@ -98,8 +99,7 @@ public sealed class ProcessKillTests(TestContext output) : IDisposable
             lines.Add(line);
         }
 
-        process.Kill(entireProcessTree: true);
-        await process.WaitForExitAsync(timeout.Token);
+        await CrashedProcess.KillAsync(process, timeout.Token, _database.Path);
 
         // Lines already buffered before the kill are also acknowledged commits.
         while (await process.StandardOutput.ReadLineAsync(timeout.Token) is { } rest)

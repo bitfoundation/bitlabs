@@ -12,7 +12,7 @@ public sealed class Published040OrchestrationTests
     public async Task ActualPublishedMetadataPinsPartialsAndV1EncryptionSurviveUpgrade()
     {
         var directory = Path.Combine(Path.GetTempPath(), "bsync-upgrade040-" + Guid.NewGuid().ToString("N"));
-        ZipFile.ExtractToDirectory(Path.Combine(AppContext.BaseDirectory, "Fixtures", "published040.zip"), directory);
+        ExtractFixture(Path.Combine(AppContext.BaseDirectory, "Fixtures", "published040.zip"), directory);
         var account = new BsyncAccountScope("fixtures", "published040", "alice");
         try
         {
@@ -55,6 +55,30 @@ public sealed class Published040OrchestrationTests
         }
         finally { BsyncSqliteStorePool.Release(Path.Combine(directory, "orchestration.db")); Directory.Delete(directory, true); }
     }
+    /// <summary>
+    /// Extracts the fixture as captured. It was zipped on Windows, so its entry names use '\' as the separator, which
+    /// ZipFile keeps as part of the file name on Linux and macOS; each entry is extracted here with either separator.
+    /// </summary>
+    private static void ExtractFixture(string archive, string directory)
+    {
+        using var zip = ZipFile.OpenRead(archive);
+        var root = Path.GetFullPath(directory) + Path.DirectorySeparatorChar;
+        foreach (var entry in zip.Entries)
+        {
+            var name = entry.FullName.Replace('\\', '/');
+            var target = Path.GetFullPath(Path.Combine(directory, name));
+            Assert.IsTrue(target.StartsWith(root, StringComparison.Ordinal), entry.FullName);
+            if (name.EndsWith('/'))
+            {
+                Directory.CreateDirectory(target);
+                continue;
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            entry.ExtractToFile(target);
+        }
+    }
+
     private sealed class FixtureKeys : IBsyncLocalKeyProvider
     {
         public ValueTask<BsyncLocalKeyAccess> AcquireAsync(BsyncLocalKeyReference reference, CancellationToken cancellationToken = default) =>
