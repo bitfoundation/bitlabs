@@ -1,11 +1,12 @@
 using System.Data.Common;
-using Bsync.Server;
-using Bsync.Tests.TestSupport;
+using Bit.Bsync.Tests.TestSupport;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.SqlServer;
+namespace Bit.Bsync.Tests.SqlServer;
 
 /// <summary>D9 on SQL Server: EF Core entity sets as sync collections.</summary>
+[TestClass]
 public sealed class SqlServerEntityFrameworkTests : EntityFrameworkConformance
 {
     private SqlServerDatabase _database = null!;
@@ -14,7 +15,7 @@ public sealed class SqlServerEntityFrameworkTests : EntityFrameworkConformance
 
     protected override async Task DropDatabaseAsync() => await _database.DisposeAsync();
 
-    protected override async Task<ISyncAuthority<Note>> AuthorityAsync(ISyncWriteHandler<Note>? handler) =>
+    protected override async Task<IBsyncAuthority<Note>> AuthorityAsync(IBsyncWriteHandler<Note>? handler) =>
         await _database.AuthorityAsync(configure: o => new()
         {
             ConnectionString = o.ConnectionString,

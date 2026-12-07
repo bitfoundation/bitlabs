@@ -1,10 +1,8 @@
 using System.Diagnostics;
-using Bsync.Clocks;
 using Microsoft.Data.Sqlite;
-using Xunit;
-using Xunit.Abstractions;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.Sqlite;
+namespace Bit.Bsync.Tests.Sqlite;
 
 /// <summary>
 /// T16–T20, T51, I01, I03: a separate process writes to a SQLite replica and is terminated
@@ -12,45 +10,46 @@ namespace Bsync.Tests.Sqlite;
 /// as committed must be present, every transaction must be all-or-nothing, and the file must pass
 /// <c>PRAGMA integrity_check</c>. This covers process termination, not power loss or OS crashes.
 /// </summary>
-public sealed class ProcessKillTests(ITestOutputHelper output) : IDisposable
+[TestClass]
+public sealed class ProcessKillTests(TestContext output) : IDisposable
 {
     private readonly SqliteTestDatabase _database = new();
 
     public void Dispose() => _database.Dispose();
 
-    [Theory(DisplayName = "T16 T17 T51 I01 I12: every acknowledged local write survives a kill, with its pending intent")]
-    [InlineData(3)]
-    [InlineData(40)]
-    [InlineData(150)]
+    [TestMethod(DisplayName = "T16 T17 T51 I01 I12: every acknowledged local write survives a kill, with its pending intent")]
+    [DataRow(3)]
+    [DataRow(40)]
+    [DataRow(150)]
     public async Task LocalWritesSurviveKill(int killAfter)
     {
         var lines = await RunAndKillAsync("writes", killAfter, "100000");
-        var acknowledged = lines.Select(l => l.Split(' ')).Select(p => (Index: int.Parse(p[1]), Stamp: HlcTimestamp.Parse(p[2]))).ToList();
-        Assert.True(acknowledged.Count >= killAfter);
+        var acknowledged = lines.Select(l => l.Split(' ')).Select(p => (Index: int.Parse(p[1]), Stamp: BsyncHlcTimestamp.Parse(p[2]))).ToList();
+        Assert.IsTrue(acknowledged.Count >= killAfter);
 
         var store = await _database.OpenAsync();
         foreach (var (index, stamp) in acknowledged)
         {
             var record = await store.GetAsync($"w{index:D6}");
-            Assert.NotNull(record);
-            Assert.True(record!.IsDirty);
-            Assert.Equal(1, record.LocalRevision);
-            Assert.Equal(stamp, record.Current.UpdatedAt);
+            Assert.IsNotNull(record);
+            Assert.IsTrue(record!.IsDirty);
+            Assert.AreEqual(1, record.LocalRevision);
+            Assert.AreEqual(stamp, record.Current.UpdatedAt);
         }
 
         // Writes committed but not yet reported may also exist; they must be complete records.
         var all = await store.QueryAsync();
-        Assert.All(all, n => Assert.Equal(200, n.Title.Length));
-        Assert.Equal(all.Count, await store.CountDirtyAsync());
-        Assert.True(await store.GetClockHighWaterAsync() >= acknowledged.Max(a => a.Stamp));
+        AssertEx.All(all, n => Assert.AreEqual(200, n.Title.Length));
+        Assert.AreEqual(all.Count, await store.CountDirtyAsync());
+        Assert.IsTrue(await store.GetClockHighWaterAsync() >= acknowledged.Max(a => a.Stamp));
         await AssertIntegrityAsync();
         output.WriteLine($"acknowledged {acknowledged.Count}, found {all.Count}");
     }
 
-    [Theory(DisplayName = "T19 T20 I03: a page and its checkpoint are never split by a kill")]
-    [InlineData(2)]
-    [InlineData(25)]
-    [InlineData(80)]
+    [TestMethod(DisplayName = "T19 T20 I03: a page and its checkpoint are never split by a kill")]
+    [DataRow(2)]
+    [DataRow(25)]
+    [DataRow(80)]
     public async Task PagesAreAtomicUnderKill(int killAfter)
     {
         const int size = 20;
@@ -60,13 +59,13 @@ public sealed class ProcessKillTests(ITestOutputHelper output) : IDisposable
         var store = await _database.OpenAsync();
         var cursor = await store.GetCursorAsync();
         var committed = int.Parse(cursor.Checkpoint.Value!["cp".Length..]);
-        Assert.True(committed >= lastAcknowledged);
+        Assert.IsTrue(committed >= lastAcknowledged);
 
         var byBatch = (await store.QueryAsync())
             .GroupBy(n => int.Parse(n.Id[1..7]))
             .ToDictionary(g => g.Key, g => g.Count());
-        Assert.Equal(Enumerable.Range(0, committed + 1), byBatch.Keys.Order());
-        Assert.All(byBatch.Values, count => Assert.Equal(size, count));
+        Assert.AreSequenceEqual(Enumerable.Range(0, committed + 1), byBatch.Keys.Order());
+        AssertEx.All(byBatch.Values, count => Assert.AreEqual(size, count));
         await AssertIntegrityAsync();
         output.WriteLine($"acknowledged {lastAcknowledged}, committed {committed}");
     }
@@ -111,7 +110,7 @@ public sealed class ProcessKillTests(ITestOutputHelper output) : IDisposable
             }
         }
 
-        Bsync.Storage.Sqlite.SqliteStorePool.Release(_database.Path);
+        BsyncSqliteStorePool.Release(_database.Path);
         return lines;
     }
 
@@ -121,6 +120,6 @@ public sealed class ProcessKillTests(ITestOutputHelper output) : IDisposable
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
         command.CommandText = "PRAGMA integrity_check";
-        Assert.Equal("ok", await command.ExecuteScalarAsync());
+        Assert.AreEqual("ok", await command.ExecuteScalarAsync());
     }
 }

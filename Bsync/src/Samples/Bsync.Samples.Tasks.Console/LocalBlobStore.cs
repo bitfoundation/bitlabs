@@ -1,10 +1,9 @@
-using Bsync.Blobs;
 
-namespace Bsync.Samples.Tasks.Console;
+namespace Bit.Bsync.Samples.Tasks.Console;
 
 /// <summary>
 /// The device's attachment state next to the SQLite file (task F1): the verified content itself is a
-/// <see cref="FileBlobCache"/> (<c>objects/</c>, <c>partial/</c>); this class adds what the app decides on top of it:
+/// <see cref="BsyncFileBlobCache"/> (<c>objects/</c>, <c>partial/</c>); this class adds what the app decides on top of it:
 /// <list type="bullet">
 /// <item><c>uploaded/&lt;sha256&gt;</c>: a marker that the server holds the verified content for this user's tenant.</item>
 /// <item><c>pins/&lt;task id&gt;</c>: tasks whose attachments are prefetched and never evicted.</item>
@@ -20,7 +19,7 @@ public sealed class LocalBlobStore
     public LocalBlobStore(string root)
     {
         _root = root;
-        Content = new FileBlobCache(root);
+        Content = new BsyncFileBlobCache(root);
         foreach (var folder in new[] { "uploaded", "pins", "bundles" })
         {
             Directory.CreateDirectory(Path.Combine(root, folder));
@@ -28,32 +27,32 @@ public sealed class LocalBlobStore
     }
 
     /// <summary>The verified content.</summary>
-    public FileBlobCache Content { get; }
+    public BsyncFileBlobCache Content { get; }
 
     /// <summary>
     /// Copies <paramref name="content"/> into the store, flushed to disk, and returns its reference. The caller saves the
     /// document that names it only after this returns, so the bytes are durable before the save reports success.
     /// </summary>
-    public async Task<BlobReference> ImportAsync(Stream content, string fileName, string contentType, CancellationToken cancellationToken = default)
+    public async Task<BsyncBlobReference> ImportAsync(Stream content, string fileName, string contentType, CancellationToken cancellationToken = default)
     {
         var (sha256, size) = await Content.ImportAsync(content, cancellationToken);
-        return new BlobReference(Guid.CreateVersion7().ToString(), sha256, size, contentType, fileName);
+        return new BsyncBlobReference(Guid.CreateVersion7().ToString(), sha256, size, contentType, fileName);
     }
 
     /// <summary>Whether the verified content is on this device.</summary>
-    public bool Has(BlobReference blob) => Content.SizeAsync(blob.Sha256).GetAwaiter().GetResult() == blob.Size;
+    public bool Has(BsyncBlobReference blob) => Content.SizeAsync(blob.Sha256).GetAwaiter().GetResult() == blob.Size;
 
     /// <summary>Opens verified content, or returns <see langword="null"/> when it is not on this device (yet).</summary>
-    public Stream? TryOpenRead(BlobReference blob) => Has(blob) ? Content.OpenReadAsync(blob.Sha256).GetAwaiter().GetResult() : null;
+    public Stream? TryOpenRead(BsyncBlobReference blob) => Has(blob) ? Content.OpenReadAsync(blob.Sha256).GetAwaiter().GetResult() : null;
 
     /// <summary>Whether the server is known to hold the content.</summary>
-    public bool IsUploaded(BlobReference blob) => File.Exists(Path.Combine(_root, "uploaded", blob.Sha256));
+    public bool IsUploaded(BsyncBlobReference blob) => File.Exists(Path.Combine(_root, "uploaded", blob.Sha256));
 
     /// <summary>Records that the server holds the content.</summary>
-    public void MarkUploaded(BlobReference blob) => File.WriteAllBytes(Path.Combine(_root, "uploaded", blob.Sha256), []);
+    public void MarkUploaded(BsyncBlobReference blob) => File.WriteAllBytes(Path.Combine(_root, "uploaded", blob.Sha256), []);
 
     /// <summary>How many bytes of an interrupted download of <paramref name="blob"/> are kept.</summary>
-    public long PartialLength(BlobReference blob) => Content.PartialLengthAsync(blob.Sha256).GetAwaiter().GetResult();
+    public long PartialLength(BsyncBlobReference blob) => Content.PartialLengthAsync(blob.Sha256).GetAwaiter().GetResult();
 
     /// <summary>Pins a task: its attachments are prefetched and never evicted.</summary>
     public void Pin(string taskId) => File.WriteAllBytes(Path.Combine(_root, "pins", Uri.EscapeDataString(taskId)), []);

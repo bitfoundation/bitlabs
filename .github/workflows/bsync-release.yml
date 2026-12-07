@@ -16,6 +16,8 @@ defaults:
     working-directory: Bsync
 
 env:
+  # Bsync.Maui's platform targets need the MAUI workloads; these jobs build the platform-neutral frameworks only.
+  BsyncMauiPlatforms: false
   DOTNET_NOLOGO: true
   DOTNET_CLI_TELEMETRY_OPTOUT: true
   CI: true
@@ -29,7 +31,9 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: |
+            10.0.x
+            11.0.x
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -45,11 +49,11 @@ jobs:
       - run: python -m unittest discover -s scripts -p "test_*.py" -v
       - name: Core and encrypted SQLite qualification
         run: |
-          dotnet test src/Tests/Bsync.Tests -c Release --logger "trx;LogFileName=core.trx"
-          dotnet test src/Tests/Bsync.Tests.SqliteEncrypted -c Release --logger "trx;LogFileName=encrypted.trx"
+          dotnet test src/Tests/Bsync.Tests -c Release --logger "trx;LogFilePrefix=core"
+          dotnet test src/Tests/Bsync.Tests.SqliteEncrypted -c Release --logger "trx;LogFilePrefix=encrypted"
       - name: Pack from tagged source
         run: |
-          for p in Bsync Bsync.Attachments Bsync.Offline Bsync.Blazor Bsync.Server.AspNetCore Bsync.Server.EntityFrameworkCore Bsync.Server.PostgreSql Bsync.Server.SqlServer Bsync.Storage.Sqlite; do
+          for p in Bsync Bsync.Attachments Bsync.Offline Bsync.Blazor Bsync.Server.AspNetCore Bsync.Server.EntityFrameworkCore Bsync.Server.PostgreSql Bsync.Server.SqlServer Bsync.Storage.Sqlite Bsync.Testing; do
             dotnet pack src/Bsync/$p -c Release -o artifacts/packages || exit 1
           done
       - name: Verify all artifacts and record source, checksums and toolchain
@@ -66,7 +70,7 @@ jobs:
         run: |
           dotnet test src/Tests/PackageConsumers/Bsync.PackageConsumer.Tests -c Release -p:BsyncPackageVersion="$BSYNC_PACKAGE_VERSION" --logger "trx;LogFileName=consumer.trx"
           dotnet publish src/Tests/PackageConsumers/Bsync.PackageConsumer.Web -c Release -p:BsyncPackageVersion="$BSYNC_PACKAGE_VERSION" -o artifacts/consumer-web
-          test -f artifacts/consumer-web/wwwroot/_content/Bsync.Blazor/bsync-indexeddb.js
+          test -f artifacts/consumer-web/wwwroot/_content/Bsync.Blazor/bit-bsync-indexeddb.js
           dotnet artifacts/consumer-web/Bsync.PackageConsumer.Web.dll --smoke
       # Paths of `uses:` steps are relative to the repository root, not to the default working directory.
       - uses: actions/upload-artifact@v4

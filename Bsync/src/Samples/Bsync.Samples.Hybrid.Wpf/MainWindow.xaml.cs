@@ -1,21 +1,20 @@
 using System.IO;
 using System.Text.Json;
 using System.Windows;
-using Bsync.Client;
-using Bsync.Samples.Shared;
+using Bit.Bsync.Samples.Shared;
 using Microsoft.Extensions.DependencyInjection;
 
-namespace Bsync.Samples.Hybrid.Wpf;
+namespace Bit.Bsync.Samples.Hybrid.Wpf;
 
 public partial class MainWindow : Window
 {
-    private readonly SyncSession<Note> _session;
+    private readonly BsyncSession<Note> _session;
 
     public MainWindow()
     {
         InitializeComponent();
         WebView.Services = App.Services;
-        _session = App.Services.GetRequiredService<SyncSession<Note>>();
+        _session = App.Services.GetRequiredService<BsyncSession<Note>>();
 
         // Native lifecycle: no replication while minimized; resuming syncs at once (ADR-007).
         StateChanged += (_, _) =>

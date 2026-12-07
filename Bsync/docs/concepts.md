@@ -20,7 +20,7 @@ IndexedDB; details and evidence in [architecture.md#invariants](architecture.md#
   the server state until the app or user decides (or a policy you choose decides).
 - **Atomic, monotone pull.** A page and its checkpoint commit together; older versions never replace newer
   ones.
-- **Bounded, honest runs.** Batch and retry budgets are enforced, and `SyncResult.IsComplete` says whether
+- **Bounded, honest runs.** Batch and retry budgets are enforced, and `BsyncResult.IsComplete` says whether
   work remains.
 
 - **All-or-nothing groups.** Changes written together with `WriteGroupAsync`/`SaveAllAsync` are applied by the
@@ -31,19 +31,19 @@ server-rendered UI.
 
 ## How it works
 
-A `SyncEngine<TDocument>` replicates one collection between a local store and a server transport.
-Entities implement `ISyncEntity`:
+A `BsyncEngine<TDocument>` replicates one collection between a local store and a server transport.
+Entities implement `IBsyncEntity`:
 
 ```csharp
-public interface ISyncEntity
+public interface IBsyncEntity
 {
     string Id { get; set; }              // stable, globally unique key (e.g. GUIDv7 assigned on create)
-    HlcTimestamp UpdatedAt { get; set; } // origin timestamp: when/where the current state was authored
+    BsyncHlcTimestamp UpdatedAt { get; set; } // origin timestamp: when/where the current state was authored
     bool Deleted { get; set; }           // soft-delete flag so deletions replicate
 }
 ```
 
-Replication metadata lives in the store's `SyncRecord<T>` envelope, not on the entity:
+Replication metadata lives in the store's `BsyncRecord<T>` envelope, not on the entity:
 
 | Metadata | Meaning |
 |---|---|
@@ -57,7 +57,7 @@ Replication metadata lives in the store's `SyncRecord<T>` envelope, not on the e
 ### Local writes
 
 `WriteAsync` stores a copy of the document stamped with a fresh HLC timestamp and returns a
-`LocalWriteReceipt`. `DeleteAsync` stores a tombstone. Both are atomic compare-and-transform operations
+`BsyncLocalWriteReceipt`. `DeleteAsync` stores a tombstone. Both are atomic compare-and-transform operations
 on the store and never wait for replication.
 
 ### Pull
@@ -73,8 +73,8 @@ new id, then sends it with the base version it was made against. Each operation 
 
 - **Accepted**: the record adopts the server version, unless it was edited again meanwhile, in which case
   the later edit stays pending on the new base.
-- **Conflict**: the configured `IConflictHandler<T>` decides; by default the conflict is kept for a decision.
-- **Rejected**: the record is parked with `SyncRecord.Rejection` and does not block other records.
+- **Conflict**: the configured `IBsyncConflictHandler<T>` decides; by default the conflict is kept for a decision.
+- **Rejected**: the record is parked with `BsyncRecord.Rejection` and does not block other records.
 - **Retry later** or no outcome: the operation stays pending and is resent with the same id.
 
 `SyncAsync` runs pull then push. Replication on one engine is single-flight.
@@ -83,12 +83,12 @@ new id, then sends it with the base version it was made against. Each operation 
 
 | Handler | Behaviour |
 | --- | --- |
-| `DeferConflictHandler<T>` | **Default.** Shows the server state and keeps the local change as an unresolved conflict. Nothing is lost. |
-| `ThreeWayMergeConflictHandler<T>` | Merges changes to different fields (JSON-level, AOT-safe) and pushes the result; same-field conflicts go to a fallback (`Defer` by default). |
-| `ClientWinsConflictHandler<T>` | Local change is re-pushed over the concurrent server change (the remote edit is lost). |
-| `ServerWinsConflictHandler<T>` | Server state wins; the conflicting local change is discarded. |
-| `LastWriteWinsConflictHandler<T>` | The later *authoring* timestamp wins, independent of upload order. Depends on roughly synchronized clocks. |
-| `DelegateConflictHandler<T>` | Wraps a function for custom merges. |
+| `BsyncDeferConflictHandler<T>` | **Default.** Shows the server state and keeps the local change as an unresolved conflict. Nothing is lost. |
+| `BsyncThreeWayMergeConflictHandler<T>` | Merges changes to different fields (JSON-level, AOT-safe) and pushes the result; same-field conflicts go to a fallback (`Defer` by default). |
+| `BsyncClientWinsConflictHandler<T>` | Local change is re-pushed over the concurrent server change (the remote edit is lost). |
+| `BsyncServerWinsConflictHandler<T>` | Server state wins; the conflicting local change is discarded. |
+| `BsyncLastWriteWinsConflictHandler<T>` | The later *authoring* timestamp wins, independent of upload order. Depends on roughly synchronized clocks. |
+| `BsyncDelegateConflictHandler<T>` | Wraps a function for custom merges. |
 
 A handler receives copies of `RealMaster` (server current), `AssumedMaster` (the base of the local edit)
 and `Fork` (latest local state) and returns `AcceptMaster()`, `KeepFork()`, `Resolve(merged)` or `Defer()`.
@@ -100,7 +100,7 @@ Kept conflicts survive restarts and are decided explicitly:
 foreach (var record in await engine.GetConflictsAsync())
 {
     var (server, mine, ancestor) = (record.Conflict!.Server, record.Conflict.Local, record.Conflict.Base);
-    var merge = ancestor is null ? null : ThreeWayMerge.Merge(ancestor, mine, server, AppJsonContext.Default.Note);
+    var merge = ancestor is null ? null : BsyncThreeWayMerge.Merge(ancestor, mine, server, AppJsonContext.Default.Note);
     if (merge is { IsClean: true }) await engine.ResolveConflictAsync(record.Current.Id, merge.Merged);
     else await engine.DiscardConflictAsync(record.Current.Id);   // or show both versions to the user
 }
@@ -114,7 +114,7 @@ semantically.
 ## Groups: changes that belong together
 
 ```csharp
-await engine.WriteGroupAsync([order, line1, line2]);          // or ISyncCollection.SaveAllAsync
+await engine.WriteGroupAsync([order, line1, line2]);          // or IBsyncCollection.SaveAllAsync
 ```
 
 The group is committed locally at once, uploaded in one request, and applied all together or not at all. If one
@@ -133,9 +133,9 @@ One callback per committed transaction, after the commit. Dispatch to your UI th
 
 ## Hybrid Logical Clock
 
-`HlcTimestamp(WallTime, Counter, Node)` is validated on construction (wall time ≤ 15 digits, counter ≤
+`BsyncHlcTimestamp(WallTime, Counter, Node)` is validated on construction (wall time ≤ 15 digits, counter ≤
 999,999, ASCII node alphabet), so numeric order and the ordinal order of `Encode()` always agree.
-`HybridLogicalClock` is thread-safe and strictly monotonic; counter overflow carries into wall time.
+`BsyncHybridLogicalClock` is thread-safe and strictly monotonic; counter overflow carries into wall time.
 The engine seeds its clock from the store's high-water mark before its first write, so timestamps are not
 reused after a restart. The server validates that timestamps are not too far in the future and never
 re-stamps them.
@@ -163,7 +163,7 @@ with local changes or kept conflicts are never removed.
 Tombstones and operation receipts can be purged on the server (`PurgeTombstones`, `PurgeReceipts`). A
 replica offline for longer than the retention horizon resets (`expired`), and an edit based on a purged
 document is rejected with `base-expired` rather than resurrecting it; writing it again recreates it.
-`SyncResult.ResetPerformed`, `MissingAfterReset` and `PurgedAfterReset` report what happened. See
+`BsyncResult.ResetPerformed`, `MissingAfterReset` and `PurgedAfterReset` report what happened. See
 `docs/protocol.md` §4 and §6.1.
 
 To purge on a schedule, register the retention service; it purges what is older than the offline horizon in
@@ -173,7 +173,7 @@ every authority it is given, and refuses (at startup) a receipt horizon shorter 
 builder.Services.AddSyncRetention(options =>
 {
     options.MaxOfflineHorizon = TimeSpan.FromDays(45); // the default
-    options.Targets.Add(authority);                    // or register authorities as ISyncRetentionTarget
+    options.Targets.Add(authority);                    // or register authorities as IBsyncRetentionTarget
 });
 ```
 
@@ -185,5 +185,5 @@ tombstones do not accumulate either.
 The messages, JSON encoding (64-bit versions as digit strings, canonical HLC strings, opaque checkpoints)
 and the rules for authorities and replicas are specified in [protocol.md](protocol.md),
 with fixtures in `src/Tests/Bsync.Tests/Fixtures/protocol`. Add the protocol types for your document to a
-`JsonSerializerContext` (`PullRequest`, `PullResult<T>`, `PushRequest<T>`, `PushResult<T>`). Give
+`JsonSerializerContext` (`BsyncPullRequest`, `BsyncPullResult<T>`, `BsyncPushRequest<T>`, `BsyncPushResult<T>`). Give
 documents a `[JsonExtensionData]` member so fields unknown to older clients are not erased.

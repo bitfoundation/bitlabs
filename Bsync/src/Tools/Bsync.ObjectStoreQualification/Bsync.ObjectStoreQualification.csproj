@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <PropertyGroup>
+    <RootNamespace>Bit.Bsync.ObjectStoreQualification</RootNamespace>
     <OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><IsPackable>false</IsPackable>
     <RestoreConfigFile Condition="'$(BsyncPackageVersion)' != ''">$(MSBuildThisFileDirectory)../../Tests/PackageConsumers/nuget.config</RestoreConfigFile>

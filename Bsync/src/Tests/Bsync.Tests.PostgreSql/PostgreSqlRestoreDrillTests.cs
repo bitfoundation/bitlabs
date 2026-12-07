@@ -1,24 +1,27 @@
 using System.Diagnostics;
-using Bsync.Clocks;
-using Bsync.Protocol;
-using Bsync.Server;
-using Bsync.Server.PostgreSql;
-using Bsync.Storage;
-using Bsync.Tests.TestSupport;
+using Bit.Bsync.Tests.TestSupport;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Npgsql;
-using Xunit;
 
-namespace Bsync.Tests.PostgreSql;
+namespace Bit.Bsync.Tests.PostgreSql;
 
 /// <summary>Runs only where <c>pg_dump</c> and <c>pg_restore</c> are found (on PATH or in <c>BSYNC_PG_BIN</c>).</summary>
-public sealed class PgToolsFactAttribute : FactAttribute
+public sealed class PgToolsConditionAttribute : ConditionBaseAttribute
 {
-    public PgToolsFactAttribute()
+    public PgToolsConditionAttribute() : base(ConditionMode.Include) => IgnoreMessage = Reason();
+
+    public override bool IsConditionMet => Reason() is null;
+
+    public override string GroupName => "PgToolsCondition";
+
+    private static string? Reason()
     {
         if (PostgreSqlRestoreDrillTests.Tool("pg_dump") is null || PostgreSqlRestoreDrillTests.Tool("pg_restore") is null)
         {
-            Skip = "The restore drill needs pg_dump and pg_restore on PATH or in BSYNC_PG_BIN.";
+            return "The restore drill needs pg_dump and pg_restore on PATH or in BSYNC_PG_BIN.";
         }
+
+        return null;
     }
 }
 
@@ -27,12 +30,15 @@ public sealed class PgToolsFactAttribute : FactAttribute
 /// database, start a new epoch above everything issued. Replicas reset, keep their pending edits, and no version is
 /// reissued.
 /// </summary>
-public sealed class PostgreSqlRestoreDrillTests : IAsyncLifetime
+[TestClass]
+public sealed class PostgreSqlRestoreDrillTests
 {
     private PostgresDatabase _database = null!;
 
+    [TestInitialize]
     public async Task InitializeAsync() => _database = await PostgresDatabase.CreateAsync();
 
+    [TestCleanup]
     public async Task DisposeAsync() => await _database.DisposeAsync();
 
     internal static string? Tool(string name)
@@ -56,27 +62,28 @@ public sealed class PostgreSqlRestoreDrillTests : IAsyncLifetime
         using var process = Process.Start(start)!;
         var errors = await process.StandardError.ReadToEndAsync();
         await process.WaitForExitAsync();
-        Assert.True(process.ExitCode == 0, $"{tool} failed: {errors}");
+        Assert.IsTrue(process.ExitCode == 0, $"{tool} failed: {errors}");
     }
 
     /// <summary>Points at the authority of the moment, as a load balancer does across a restore.</summary>
-    private sealed class Routed : ISyncAuthority<Note>
+    private sealed class Routed : IBsyncAuthority<Note>
     {
-        public ISyncAuthority<Note> Target { get; set; } = null!;
+        public IBsyncAuthority<Note> Target { get; set; } = null!;
 
-        public AuthorityLimits Limits => Target.Limits;
+        public BsyncAuthorityLimits Limits => Target.Limits;
 
-        public Task<PullResult<Note>> PullAsync(SyncCallContext context, PullRequest request, CancellationToken cancellationToken = default) =>
+        public Task<BsyncPullResult<Note>> PullAsync(BsyncCallContext context, BsyncPullRequest request, CancellationToken cancellationToken = default) =>
             Target.PullAsync(context, request, cancellationToken);
 
-        public Task<PushResult<Note>> PushAsync(SyncCallContext context, PushRequest<Note> request, CancellationToken cancellationToken = default) =>
+        public Task<BsyncPushResult<Note>> PushAsync(BsyncCallContext context, BsyncPushRequest<Note> request, CancellationToken cancellationToken = default) =>
             Target.PushAsync(context, request, cancellationToken);
     }
 
-    private static TestReplica Replica(ISyncAuthority<Note> authority, string node) =>
-        new(InMemorySyncServerRef.Create(), node, physicalClock: SystemPhysicalClock.Instance, transport: _ => new InProcessTransport<Note>(authority));
+    private static TestReplica Replica(IBsyncAuthority<Note> authority, string node) =>
+        new(InMemorySyncServerRef.Create(), node, physicalClock: BsyncSystemPhysicalClock.Instance, transport: _ => new BsyncInProcessTransport<Note>(authority));
 
-    [PgToolsFact(DisplayName = "O6 T35 I14: pg_dump and pg_restore, then a new epoch with a version floor: replicas reset, keep pending edits, and no version is reissued")]
+    [TestMethod(DisplayName = "O6 T35 I14: pg_dump and pg_restore, then a new epoch with a version floor: replicas reset, keep pending edits, and no version is reissued")]
+    [PgToolsCondition]
     public async Task DumpAndRestoreDrill()
     {
         var dump = Path.Combine(Path.GetTempPath(), $"bsync-drill-{Guid.NewGuid():N}.dump");
@@ -111,12 +118,12 @@ public sealed class PostgreSqlRestoreDrillTests : IAsyncLifetime
 
                 await RunAsync("pg_restore", "-d", restoredName, dump);
                 await using var source = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(_database.ConnectionString) { Database = restoredName }.ConnectionString);
-                await using var restored = await PostgreSqlSyncAuthority<Note>.CreateAsync(new PostgreSqlSyncAuthorityOptions<Note>
+                await using var restored = await BsyncPostgreSqlSyncAuthority<Note>.CreateAsync(new BsyncPostgreSqlSyncAuthorityOptions<Note>
                 {
                     DataSource = source,
                     DocumentType = NoteJsonContext.Default.Note,
                     Collection = "notes",
-                    PhysicalClock = SystemPhysicalClock.Instance,
+                    PhysicalClock = BsyncSystemPhysicalClock.Instance,
                 });
                 await restored.BeginNewEpochAsync(floor);
                 routed.Target = restored;
@@ -124,13 +131,13 @@ public sealed class PostgreSqlRestoreDrillTests : IAsyncLifetime
                 var pulled = await reader.Engine.SyncAsync();
                 var edited = await editor.Engine.SyncAsync();
 
-                Assert.True(pulled.IsComplete && edited.IsComplete);
-                Assert.True(await reader.Engine.GetAsync("lost") is null or { MissingAfterReset: true }); // the reset hides what the restore lost
-                var kept = (await restored.GetAsync(SyncCallContext.Anonymous, "kept"))!;
-                Assert.Equal("edited offline", kept.Document.Title); // the pending edit survived the reset
-                Assert.True(kept.Version > floor); // no version is reissued
+                Assert.IsTrue(pulled.IsComplete && edited.IsComplete);
+                Assert.IsTrue(await reader.Engine.GetAsync("lost") is null or { MissingAfterReset: true }); // the reset hides what the restore lost
+                var kept = (await restored.GetAsync(BsyncCallContext.Anonymous, "kept"))!;
+                Assert.AreEqual("edited offline", kept.Document.Title); // the pending edit survived the reset
+                Assert.IsTrue(kept.Version > floor); // no version is reissued
                 await reader.Engine.SyncAsync();
-                Assert.Equal("edited offline", (await reader.Engine.GetAsync("kept"))!.Current.Title);
+                Assert.AreEqual("edited offline", (await reader.Engine.GetAsync("kept"))!.Current.Title);
             }
         }
         finally

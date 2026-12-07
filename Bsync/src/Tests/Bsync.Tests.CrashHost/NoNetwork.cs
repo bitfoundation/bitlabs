@@ -1,15 +1,11 @@
 using System.Text.Json.Serialization;
-using Bsync;
-using Bsync.Documents;
-using Bsync.Protocol;
-using Bsync.Storage.Sqlite;
-using Bsync.Transport;
+using Bit.Bsync;
 
-internal sealed class NoNetwork : ISyncTransport<CrashNote>
+internal sealed class NoNetwork : IBsyncTransport<CrashNote>
 {
-    public Task<PullResult<CrashNote>> PullAsync(PullRequest request, CancellationToken cancellationToken = default) => throw new IOException("offline");
+    public Task<BsyncPullResult<CrashNote>> PullAsync(BsyncPullRequest request, CancellationToken cancellationToken = default) => throw new IOException("offline");
 
-    public Task<PushResult<CrashNote>> PushAsync(PushRequest<CrashNote> request, CancellationToken cancellationToken = default) => throw new IOException("offline");
+    public Task<BsyncPushResult<CrashNote>> PushAsync(BsyncPushRequest<CrashNote> request, CancellationToken cancellationToken = default) => throw new IOException("offline");
 
-    public IAsyncEnumerable<StreamEvent<CrashNote>> StreamAsync(Checkpoint since, CancellationToken cancellationToken = default) => throw new IOException("offline");
+    public IAsyncEnumerable<BsyncStreamEvent<CrashNote>> StreamAsync(BsyncCheckpoint since, CancellationToken cancellationToken = default) => throw new IOException("offline");
 }

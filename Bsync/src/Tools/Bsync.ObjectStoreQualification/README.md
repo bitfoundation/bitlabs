@@ -1,6 +1,6 @@
 # Object-store qualification
 
-This opt-in runner exercises `S3BlobStore` and `HttpBlobTransfer` against a selected S3-compatible service, with
+This opt-in runner exercises `S3BlobStore` and `BsyncHttpBlobTransfer` against a selected S3-compatible service, with
 Chromium, Firefox and WebKit CORS checks. It does not need SQL Server. Its in-process ticket authority is deliberately
 synthetic: tenant authorization and SQL transaction tests remain in `Bsync.Tests.SqlServer`.
 
@@ -49,7 +49,7 @@ assemblies; preserve the selected package archives and compare their DLL hashes 
 directories must be new. Every check, including cleanup, must pass for process exit 0 and `Passed=true`.
 
 The checks cover a 6 MiB direct upload, acknowledgement loss after durable completion, replay without resending,
-service enforcement of a two-second ticket expiry, a real `HttpBlobTransfer` refresh while resuming a two-MiB partial,
+service enforcement of a two-second ticket expiry, a real `BsyncHttpBlobTransfer` refresh while resuming a two-MiB partial,
 no bearer/cookies on direct requests, browser PUT/full-hash/range/header exposure in all three engines, and orphan
 removal without deleting completed content. Multipart checks additionally cover a 10 MiB plus 17-byte upload,
 service acceptance before a lost part reply, closing/reopening both client and server SQLite stores, skipping the

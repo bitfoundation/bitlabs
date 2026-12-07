@@ -1,18 +1,17 @@
 using System.Reflection;
-using Bsync.Documents;
-using Bsync.Storage;
-using Bsync.Testing;
-using Xunit;
+using Bit.Bsync.Tests;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.PackageConsumer.Tests;
+namespace Bit.Bsync.PackageConsumer.Tests;
 
 /// <summary>The conformance suites as an out-of-repository provider would run them: only the Bsync package (namespace Bsync.Testing).</summary>
+[TestClass]
 public sealed class PackagedConformanceTests
 {
-    public static TheoryData<string> AuthorityCases()
+    public static TestRows<string> AuthorityCases()
     {
-        var data = new TheoryData<string>();
-        foreach (var conformanceCase in AuthorityConformance.Cases)
+        var data = new TestRows<string>();
+        foreach (var conformanceCase in BsyncAuthorityConformance.Cases)
         {
             data.Add(conformanceCase.Name);
         }
@@ -20,10 +19,10 @@ public sealed class PackagedConformanceTests
         return data;
     }
 
-    public static TheoryData<string> StoreCases()
+    public static TestRows<string> StoreCases()
     {
-        var data = new TheoryData<string>();
-        foreach (var conformanceCase in LocalStoreConformance.Cases)
+        var data = new TestRows<string>();
+        foreach (var conformanceCase in BsyncLocalStoreConformance.Cases)
         {
             data.Add(conformanceCase.Name);
         }
@@ -31,22 +30,22 @@ public sealed class PackagedConformanceTests
         return data;
     }
 
-    [Theory]
-    [MemberData(nameof(AuthorityCases))]
+    [TestMethod]
+    [DynamicData(nameof(AuthorityCases))]
     public Task InMemoryAuthority(string name) =>
-        AuthorityConformance.Cases.Single(c => c.Name == name).RunAsync(new InMemoryAuthorityDriver());
+        BsyncAuthorityConformance.Cases.Single(c => c.Name == name).RunAsync(new BsyncInMemoryAuthorityDriver());
 
-    [Theory]
-    [MemberData(nameof(StoreCases))]
+    [TestMethod]
+    [DynamicData(nameof(StoreCases))]
     public Task InMemoryStore(string name) =>
-        LocalStoreConformance.Cases.Single(c => c.Name == name).RunAsync(() =>
-            Task.FromResult<ILocalStore<ConformanceDocument>>(new InMemoryLocalStore<ConformanceDocument>(DocumentCloner.Json(ConformanceJsonContext.Default.ConformanceDocument))));
+        BsyncLocalStoreConformance.Cases.Single(c => c.Name == name).RunAsync(() =>
+            Task.FromResult<IBsyncLocalStore<BsyncConformanceDocument>>(new BsyncInMemoryLocalStore<BsyncConformanceDocument>(BsyncDocumentCloner.Json(BsyncConformanceJsonContext.Default.BsyncConformanceDocument))));
 
-    [Fact]
+    [TestMethod]
     public void ReferencesTheRequestedPackageVersion()
     {
         var expected = typeof(PackagedConformanceTests).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Single(a => a.Key == "BsyncPackageVersion").Value;
-        var actual = typeof(AuthorityConformance).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
+        var actual = typeof(BsyncAuthorityConformance).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
         Assert.StartsWith($"{expected}+", actual + "+", StringComparison.Ordinal);
     }
 }

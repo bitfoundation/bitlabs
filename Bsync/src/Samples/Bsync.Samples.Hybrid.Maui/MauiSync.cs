@@ -1,23 +1,22 @@
-using Bsync.Client;
 using Microsoft.Maui.Controls;
 using Microsoft.Maui.Networking;
 using Microsoft.Maui.Storage;
 
-namespace Bsync.Samples.Hybrid.Maui;
+namespace Bit.Bsync.Samples.Hybrid.Maui;
 
 /// <summary>
-/// Wires a <see cref="SyncSession{TDocument}"/> to a .NET MAUI app (task G1): it syncs when the device regains internet
+/// Wires a <see cref="BsyncSession{TDocument}"/> to a .NET MAUI app (task G1): it syncs when the device regains internet
 /// access, pauses when the app's window stops (goes to the background) and resumes, syncing at once, when it comes back.
 /// A recipe (task G1, docs/guide.md#maui-and-native-background): copy this file into a MAUI app; it uses only public Bsync API.
 /// </summary>
 public static class MauiSync
 {
     /// <summary>
-    /// Returns <paramref name="options"/> with <see cref="SyncSessionOptions{TDocument}.AttachLifecycle"/> set to
+    /// Returns <paramref name="options"/> with <see cref="BsyncSessionOptions{TDocument}.AttachLifecycle"/> set to
     /// <see cref="AttachAsync"/>, keeping a lifecycle the options already had (it runs too).
     /// </summary>
-    public static SyncSessionOptions<TDocument> UseMauiLifecycle<TDocument>(this SyncSessionOptions<TDocument> options)
-        where TDocument : class, ISyncEntity
+    public static BsyncSessionOptions<TDocument> UseMauiLifecycle<TDocument>(this BsyncSessionOptions<TDocument> options)
+        where TDocument : class, IBsyncEntity
     {
         ArgumentNullException.ThrowIfNull(options);
         var previous = options.AttachLifecycle;
@@ -36,8 +35,8 @@ public static class MauiSync
     /// Subscribes <paramref name="session"/> to connectivity changes and to the app's windows stopping and resuming.
     /// Disposing the result unsubscribes. Connectivity is a hint only: the session still reconciles on its interval (I13).
     /// </summary>
-    public static Task<IAsyncDisposable?> AttachAsync<TDocument>(SyncSession<TDocument> session, CancellationToken cancellationToken = default)
-        where TDocument : class, ISyncEntity
+    public static Task<IAsyncDisposable?> AttachAsync<TDocument>(BsyncSession<TDocument> session, CancellationToken cancellationToken = default)
+        where TDocument : class, IBsyncEntity
     {
         ArgumentNullException.ThrowIfNull(session);
 
@@ -75,11 +74,11 @@ public static class MauiSync
     /// <summary>
     /// One budgeted sync for a background task (Android <c>WorkManager</c>, iOS <c>BGTaskScheduler</c>): opens the
     /// account's replica if needed and syncs until <paramref name="budget"/> runs out, keeping everything committed so
-    /// far. Call it from the platform's background entry point and pass <see cref="SyncResult.HasRemainingWork"/> on to
+    /// far. Call it from the platform's background entry point and pass <see cref="BsyncResult.HasRemainingWork"/> on to
     /// the scheduler (for example to ask for another run).
     /// </summary>
-    public static async Task<SyncResult> RunInBackgroundAsync<TDocument>(SyncSession<TDocument> session, string account, TimeSpan budget, CancellationToken cancellationToken = default)
-        where TDocument : class, ISyncEntity
+    public static async Task<BsyncResult> RunInBackgroundAsync<TDocument>(BsyncSession<TDocument> session, string account, TimeSpan budget, CancellationToken cancellationToken = default)
+        where TDocument : class, IBsyncEntity
     {
         ArgumentNullException.ThrowIfNull(session);
         var engine = await session.GetEngineAsync(account, cancellationToken).ConfigureAwait(false);

@@ -1,13 +1,13 @@
-using Bsync.Storage;
-using Bsync.Testing;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.Conformance;
+namespace Bit.Bsync.Tests.Conformance;
 
+[TestClass]
 public sealed class InMemoryLocalStoreConformanceTests : LocalStoreConformanceTests
 {
-    protected override Task<ILocalStore<ConformanceDocument>> CreateStoreAsync() =>
-        Task.FromResult<ILocalStore<ConformanceDocument>>(new InMemoryLocalStore<ConformanceDocument>(Documents.DocumentCloner.Json(ConformanceJsonContext.Default.ConformanceDocument)));
+    protected override Task<IBsyncLocalStore<BsyncConformanceDocument>> CreateStoreAsync() =>
+        Task.FromResult<IBsyncLocalStore<BsyncConformanceDocument>>(new BsyncInMemoryLocalStore<BsyncConformanceDocument>(BsyncDocumentCloner.Json(BsyncConformanceJsonContext.Default.BsyncConformanceDocument)));
 
-    protected override Task<ILocalStore<ConformanceDocument>> CreateIndexedStoreAsync() =>
-        Task.FromResult<ILocalStore<ConformanceDocument>>(new InMemoryLocalStore<ConformanceDocument>(Documents.DocumentCloner.Json(ConformanceJsonContext.Default.ConformanceDocument), LocalStoreIndexConformance.Indexes));
+    protected override Task<IBsyncLocalStore<BsyncConformanceDocument>> CreateIndexedStoreAsync() =>
+        Task.FromResult<IBsyncLocalStore<BsyncConformanceDocument>>(new BsyncInMemoryLocalStore<BsyncConformanceDocument>(BsyncDocumentCloner.Json(BsyncConformanceJsonContext.Default.BsyncConformanceDocument), BsyncLocalStoreIndexConformance.Indexes));
 }

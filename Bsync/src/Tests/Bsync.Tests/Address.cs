@@ -1,10 +1,8 @@
 using System.Text.Json.Serialization;
-using Bsync.Clocks;
-using Bsync.Conflicts;
-using Bsync.Tests.TestSupport;
-using Xunit;
+using Bit.Bsync.Tests.TestSupport;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests;
+namespace Bit.Bsync.Tests;
 
 public sealed class Address
 {

@@ -1,27 +1,24 @@
 using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
 using System.Runtime.CompilerServices;
-using Bsync.Client;
-using Bsync.Diagnostics;
-using Bsync.Protocol;
-using Bsync.Transport;
 using Microsoft.Extensions.Time.Testing;
-using Xunit;
-using Document = Bsync.Tests.SessionExecutionTests.Document;
-using Store = Bsync.Tests.SessionExecutionTests.Store;
-using Lease = Bsync.Tests.SessionExecutionTests.Lease;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Document = Bit.Bsync.Tests.SessionExecutionTests.Document;
+using Store = Bit.Bsync.Tests.SessionExecutionTests.Store;
+using Lease = Bit.Bsync.Tests.SessionExecutionTests.Lease;
 
-namespace Bsync.Tests;
+namespace Bit.Bsync.Tests;
 
-[Collection("Execution budgets")]
+[TestClass]
+[DoNotParallelize]
 public sealed class SessionLifetimeTests
 {
     private static TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private static SyncSession<Document> Session(Store store, HintTransport transport,
+    private static BsyncSession<Document> Session(Store store, HintTransport transport,
         Func<string, CancellationToken, Task<IAsyncDisposable?>>? acquire = null,
-        SyncCoordinator? coordinator = null, TimeProvider? time = null, bool hints = false) => new(new()
+        BsyncCoordinator? coordinator = null, TimeProvider? time = null, bool hints = false) => new(new()
     {
-        OpenReplica = (_, _) => Task.FromResult(new LocalReplica<Document>(store, "node")),
+        OpenReplica = (_, _) => Task.FromResult(new BsyncLocalReplica<Document>(store, "node")),
         Cloner = d => new Document { Id = d.Id, UpdatedAt = d.UpdatedAt, Deleted = d.Deleted },
         CreateTransport = _ => transport, AcquireLease = acquire, LiveHints = hints,
         Coordination = coordinator is null ? null : new(coordinator, "documents"),
@@ -30,10 +27,10 @@ public sealed class SessionLifetimeTests
         TimeProvider = time ?? TimeProvider.System,
     });
 
-    [Theory]
-    [InlineData("granted")]
-    [InlineData("denied")]
-    [InlineData("lost")]
+    [TestMethod]
+    [DataRow("granted")]
+    [DataRow("denied")]
+    [DataRow("lost")]
     public async Task LateAcquisitionIsJoinedWithoutStartingStatusReadsOrReplication(string outcome)
     {
         using var metrics = new Stops("session_lease");
@@ -49,15 +46,15 @@ public sealed class SessionLifetimeTests
         await session.GetEngineAsync("private-account");
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var stopping = session.StopAsync();
-        try { await canceled.Task.WaitAsync(TimeSpan.FromSeconds(5)); Assert.True(callbackToken.IsCancellationRequested); Assert.False(stopping.IsCompleted); Assert.False(store.Disposed); }
+        try { await canceled.Task.WaitAsync(TimeSpan.FromSeconds(5)); Assert.IsTrue(callbackToken.IsCancellationRequested); Assert.IsFalse(stopping.IsCompleted); Assert.IsFalse(store.Disposed); }
         finally { release.TrySetResult(); }
         await stopping.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(0, store.Counts); Assert.Equal(0, store.IssueReads); Assert.Equal(0, transport.Pulls);
-        Assert.Equal(outcome != "denied", lease.Disposed); Assert.True(store.Disposed);
+        Assert.AreEqual(0, store.Counts); Assert.AreEqual(0, store.IssueReads); Assert.AreEqual(0, transport.Pulls);
+        Assert.AreEqual(outcome != "denied", lease.Disposed); Assert.IsTrue(store.Disposed);
         metrics.AssertOne("caller_canceled");
     }
 
-    [Fact]
+    [TestMethod]
     public async Task CooperativeAcquisitionCancellationReportsOneStop()
     {
         using var metrics = new Stops("session_lease"); var entered = Signal();
@@ -68,104 +65,112 @@ public sealed class SessionLifetimeTests
         metrics.AssertOne("caller_canceled");
     }
 
-    [Fact]
+    [TestMethod]
     public async Task AlreadyLostLeaseNeverStartsReplicationAndIsNotCountedAgainOnDisposal()
     {
         using var metrics = new Stops("session_lease"); var lease = new Lease(); lease.Cancellation.Cancel();
         var follower = Signal(); var transport = new HintTransport();
         await using var session = Session(new(), transport, (_, _) => Task.FromResult<IAsyncDisposable?>(lease));
-        session.Changed += () => { if (session.Status.State == SyncState.Follower) follower.TrySetResult(); };
+        session.Changed += () => { if (session.Status.State == BsyncState.Follower) follower.TrySetResult(); };
         await session.GetEngineAsync("private-account"); await follower.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await session.StopAsync();
-        Assert.Equal(0, transport.Pulls); Assert.True(lease.Disposed); metrics.AssertOne("lease_lost");
+        Assert.AreEqual(0, transport.Pulls); Assert.IsTrue(lease.Disposed); metrics.AssertOne("lease_lost");
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task OrdinaryGrantOrDenialDoesNotInventAStop(bool denied)
     {
         using var metrics = new Stops("session_lease"); var lease = new Lease(); var settled = Signal();
         await using var session = Session(new(), new(), (_, _) => Task.FromResult<IAsyncDisposable?>(denied ? null : lease));
-        session.Changed += () => { if (session.Status.State == (denied ? SyncState.Follower : SyncState.Synced)) settled.TrySetResult(); };
+        session.Changed += () => { if (session.Status.State == (denied ? BsyncState.Follower : BsyncState.Synced)) settled.TrySetResult(); };
         await session.GetEngineAsync("private-account"); await settled.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        await session.StopAsync(); Assert.Empty(metrics.Reasons); Assert.Equal(!denied, lease.Disposed);
+        await session.StopAsync(); Assert.IsEmpty(metrics.Reasons); Assert.AreEqual(!denied, lease.Disposed);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task UnrelatedAcquisitionCancellationRemainsAnErrorWithoutAStopSignal()
     {
         using var metrics = new Stops("session_lease"); var failed = Signal();
         await using var session = Session(new(), new(), (_, _) => throw new OperationCanceledException("provider error"));
-        session.Changed += () => { if (session.Status.State == SyncState.AttentionRequired) failed.TrySetResult(); };
+        session.Changed += () => { if (session.Status.State == BsyncState.AttentionRequired) failed.TrySetResult(); };
         await session.GetEngineAsync("private-account"); await failed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        await session.StopAsync(); Assert.Empty(metrics.Reasons);
+        await session.StopAsync(); Assert.IsEmpty(metrics.Reasons);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task SessionJoinsLateHintAndDisposesIteratorWithoutConsumingMoreItems()
     {
         using var metrics = new Stops("session_hints");
-        var entered = Signal(); var release = Signal(); var disposed = false; var afterYield = 0;
-        async IAsyncEnumerable<StreamEvent<Document>> Hints([EnumeratorCancellation] CancellationToken ct)
+        var entered = Signal(); var release = Signal(); var disposed = false; var afterYield = 0; var hintToken = CancellationToken.None;
+        async IAsyncEnumerable<BsyncStreamEvent<Document>> Hints([EnumeratorCancellation] CancellationToken ct)
         {
-            try { entered.SetResult(); await release.Task; yield return StreamEvent<Document>.Resync(); afterYield++; }
+            try { hintToken = ct; entered.SetResult(); await release.Task; yield return BsyncStreamEvent<Document>.Resync(); afterYield++; }
             finally { disposed = true; }
         }
         var store = new Store();
         await using var session = Session(store, new() { Hints = Hints }, hints: true);
         await session.GetEngineAsync("private-account"); await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var stopping = session.StopAsync();
-        try { Assert.False(stopping.IsCompleted); Assert.False(store.Disposed); }
+        try
+        {
+            Assert.IsFalse(stopping.IsCompleted); Assert.IsFalse(store.Disposed);
+            // StopAsync may still be waiting for the session's lifecycle lock: the hint arrives late only once the stop
+            // has been requested, which is the case this test is about.
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (!hintToken.IsCancellationRequested && DateTime.UtcNow < deadline) await Task.Delay(5);
+            Assert.IsTrue(hintToken.IsCancellationRequested);
+        }
         finally { release.TrySetResult(); }
         await stopping.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.True(disposed); Assert.True(store.Disposed); Assert.Equal(0, afterYield); metrics.AssertOne("caller_canceled");
+        Assert.IsTrue(disposed); Assert.IsTrue(store.Disposed); Assert.AreEqual(0, afterYield); metrics.AssertOne("caller_canceled");
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task HintBackoffUsesInjectedTimeAndCancellationStopsWithoutReconnecting(bool multiplexed)
     {
         using var metrics = new Stops(multiplexed ? "coordinator_hints" : "session_hints");
         var time = new TimerClock(); var attempts = 0;
         async IAsyncEnumerable<string> Hints([EnumeratorCancellation] CancellationToken ct)
         { Interlocked.Increment(ref attempts); await Task.CompletedTask; if (attempts > 0) throw new OperationCanceledException("unrelated stream error"); yield break; }
-        async IAsyncEnumerable<StreamEvent<Document>> OwnHints([EnumeratorCancellation] CancellationToken ct)
-        { await foreach (var _ in Hints(ct)) yield return StreamEvent<Document>.Resync(); }
-        await using var coordinator = new SyncCoordinator(new() { TimeProvider = time, Hints = multiplexed ? (_, _, ct) => Hints(ct) : null });
+        async IAsyncEnumerable<BsyncStreamEvent<Document>> OwnHints([EnumeratorCancellation] CancellationToken ct)
+        { await foreach (var _ in Hints(ct)) yield return BsyncStreamEvent<Document>.Resync(); }
+        await using var coordinator = new BsyncCoordinator(new() { TimeProvider = time, Hints = multiplexed ? (_, _, ct) => Hints(ct) : null });
         await using var session = Session(new(), new() { Hints = OwnHints }, coordinator: multiplexed ? coordinator : null,
             time: time, hints: true, acquire: (_, _) => Task.FromResult<IAsyncDisposable?>(null));
         // Session follower waits are one hour; only the hint retry creates a timer within one minute.
         time.Observe = delay => delay <= TimeSpan.FromMinutes(1) && Volatile.Read(ref attempts) > 0;
         await session.GetEngineAsync("private-account"); await time.TimerCreated.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(1, attempts); Assert.Empty(metrics.Reasons);
+        Assert.AreEqual(1, attempts); Assert.IsEmpty(metrics.Reasons);
         await session.StopAsync(); await coordinator.DisposeAsync();
-        time.Advance(TimeSpan.FromDays(1)); Assert.Equal(1, attempts); metrics.AssertOne("caller_canceled");
+        time.Advance(TimeSpan.FromDays(1)); Assert.AreEqual(1, attempts); metrics.AssertOne("caller_canceled");
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task UnsupportedHintsFinishWithoutInventingCancellation(bool multiplexed)
     {
         using var metrics = new Stops(multiplexed ? "coordinator_hints" : "session_hints"); var unsupported = Signal();
         async IAsyncEnumerable<string> Hints([EnumeratorCancellation] CancellationToken ct)
         { unsupported.TrySetResult(); await Task.FromException(new NotSupportedException()); yield break; }
-        async IAsyncEnumerable<StreamEvent<Document>> OwnHints([EnumeratorCancellation] CancellationToken ct)
-        { await foreach (var _ in Hints(ct)) yield return StreamEvent<Document>.Resync(); }
-        await using var coordinator = new SyncCoordinator(new() { Hints = multiplexed ? (_, _, ct) => Hints(ct) : null });
+        async IAsyncEnumerable<BsyncStreamEvent<Document>> OwnHints([EnumeratorCancellation] CancellationToken ct)
+        { await foreach (var _ in Hints(ct)) yield return BsyncStreamEvent<Document>.Resync(); }
+        await using var coordinator = new BsyncCoordinator(new() { Hints = multiplexed ? (_, _, ct) => Hints(ct) : null });
         await using var session = Session(new(), new() { Hints = OwnHints }, coordinator: multiplexed ? coordinator : null, hints: true);
         await session.GetEngineAsync("private-account"); await unsupported.Task.WaitAsync(TimeSpan.FromSeconds(5));
         // Completion of fallback is observable through the session's own iterator, after the shared catch has returned.
         await Task.Delay(50);
-        Assert.Empty(metrics.Reasons);
-        await session.StopAsync(); await coordinator.DisposeAsync(); Assert.Empty(metrics.Reasons);
+        Assert.IsEmpty(metrics.Reasons);
+        await session.StopAsync(); await coordinator.DisposeAsync(); Assert.IsEmpty(metrics.Reasons);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task ReplacementHintsJoinPredecessorAndIgnoreLateItemsOrUnsupported(bool unsupported)
     {
         // Exercise root CancelAsync racing a queued replacement's linked-token callback.
@@ -188,23 +193,23 @@ public sealed class SessionLifetimeTests
             }
             finally { disposed = true; }
         }
-        await using var coordinator = new SyncCoordinator(new() { Hints = (account, _, ct) => Hints(account, ct) });
+        await using var coordinator = new BsyncCoordinator(new() { Hints = (account, _, ct) => Hints(account, ct) });
         var transport = new HintTransport();
         await using var session = Session(new(), transport, coordinator: coordinator, hints: true);
         await session.GetEngineAsync("first-account"); await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await session.GetEngineAsync("second-account");
         var stopping = coordinator.DisposeAsync().AsTask();
-        try { Assert.False(stopping.IsCompleted); Assert.False(disposed); }
+        try { Assert.IsFalse(stopping.IsCompleted); Assert.IsFalse(disposed); }
         finally { release.TrySetResult(); }
         await stopping.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(new[] { "first-account" }, accounts.ToArray()); Assert.True(disposed);
-        Assert.Equal(0, afterYield); Assert.Equal(0, transport.Streams);
-        Assert.Equal(new[] { "caller_canceled", "caller_canceled" }, metrics.Reasons.ToArray());
+        Assert.AreSequenceEqual(new[] { "first-account" }, accounts.ToArray()); Assert.IsTrue(disposed);
+        Assert.AreEqual(0, afterYield); Assert.AreEqual(0, transport.Streams);
+        Assert.AreSequenceEqual(new[] { "caller_canceled", "caller_canceled" }, metrics.Reasons.ToArray());
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task AccountSwitchStartsReplacementOnlyAfterOldIteratorDisposal(bool unsupported)
     {
         using var metrics = new Stops("coordinator_hints");
@@ -223,30 +228,30 @@ public sealed class SessionLifetimeTests
             }
             else
             {
-                Assert.True(firstDisposed); nextEntered.TrySetResult(); await Task.Delay(Timeout.Infinite, ct);
+                Assert.IsTrue(firstDisposed); nextEntered.TrySetResult(); await Task.Delay(Timeout.Infinite, ct);
             }
         }
-        await using var coordinator = new SyncCoordinator(new() { Hints = (account, _, ct) => Hints(account, ct) });
+        await using var coordinator = new BsyncCoordinator(new() { Hints = (account, _, ct) => Hints(account, ct) });
         var transport = new HintTransport();
         await using var session = Session(new(), transport, coordinator: coordinator, hints: true);
         await session.GetEngineAsync("first"); await firstEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        try { await session.GetEngineAsync("second"); Assert.False(nextEntered.Task.IsCompleted); }
+        try { await session.GetEngineAsync("second"); Assert.IsFalse(nextEntered.Task.IsCompleted); }
         finally { release.TrySetResult(); }
         await nextEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(0, afterYield); Assert.Equal(0, transport.Streams); metrics.AssertOne("caller_canceled");
+        Assert.AreEqual(0, afterYield); Assert.AreEqual(0, transport.Streams); metrics.AssertOne("caller_canceled");
         await coordinator.DisposeAsync();
-        Assert.Equal(new[] { "caller_canceled", "caller_canceled" }, metrics.Reasons.ToArray());
+        Assert.AreSequenceEqual(new[] { "caller_canceled", "caller_canceled" }, metrics.Reasons.ToArray());
     }
 
-    private sealed class HintTransport : ISyncTransport<Document>
+    private sealed class HintTransport : IBsyncTransport<Document>
     {
         private readonly SessionExecutionTests.Transport _inner = new();
-        public Func<CancellationToken, IAsyncEnumerable<StreamEvent<Document>>>? Hints;
+        public Func<CancellationToken, IAsyncEnumerable<BsyncStreamEvent<Document>>>? Hints;
         public int Pulls => _inner.Pulls;
         public int Streams;
-        public Task<PullResult<Document>> PullAsync(PullRequest request, CancellationToken cancellationToken = default) => _inner.PullAsync(request, cancellationToken);
-        public Task<PushResult<Document>> PushAsync(PushRequest<Document> request, CancellationToken cancellationToken = default) => _inner.PushAsync(request, cancellationToken);
-        public IAsyncEnumerable<StreamEvent<Document>> StreamAsync(Checkpoint since, CancellationToken cancellationToken = default)
+        public Task<BsyncPullResult<Document>> PullAsync(BsyncPullRequest request, CancellationToken cancellationToken = default) => _inner.PullAsync(request, cancellationToken);
+        public Task<BsyncPushResult<Document>> PushAsync(BsyncPushRequest<Document> request, CancellationToken cancellationToken = default) => _inner.PushAsync(request, cancellationToken);
+        public IAsyncEnumerable<BsyncStreamEvent<Document>> StreamAsync(BsyncCheckpoint since, CancellationToken cancellationToken = default)
         { Interlocked.Increment(ref Streams); return Hints?.Invoke(cancellationToken) ?? _inner.StreamAsync(since, cancellationToken); }
     }
 
@@ -270,17 +275,17 @@ public sealed class SessionLifetimeTests
         public Stops(string operation)
         {
             _listener.InstrumentPublished = (i, l) =>
-            { if (i.Meter.Name == SyncDiagnostics.SourceName && i.Name == "bsync.execution.stops") l.EnableMeasurementEvents(i); };
+            { if (i.Meter.Name == BsyncDiagnostics.SourceName && i.Name == "bsync.execution.stops") l.EnableMeasurementEvents(i); };
             _listener.SetMeasurementEventCallback<long>((_, value, tags, _) =>
             {
                 var all = tags.ToArray();
                 if (!all.Any(t => t.Key == "bsync.operation" && Equals(t.Value, operation))) return;
-                Assert.Equal(1, value); Assert.Equal(2, all.Length);
+                Assert.AreEqual(1, value); Assert.AreEqual(2, all.Length);
                 Reasons.Enqueue((string)all.Single(t => t.Key == "bsync.reason").Value!);
             });
             _listener.Start();
         }
-        public void AssertOne(string reason) => Assert.Equal(reason, Assert.Single(Reasons));
+        public void AssertOne(string reason) => Assert.AreEqual(reason, Assert.ContainsSingle(Reasons));
         public void Dispose() => _listener.Dispose();
     }
 }

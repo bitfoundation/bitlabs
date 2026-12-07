@@ -1,29 +1,40 @@
 using Microsoft.Playwright;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.Browser;
+namespace Bit.Bsync.Tests.Browser;
 
 /// <summary>
 /// The published notes PWA sample (server process + WebAssembly client with a service worker), driven like a
 /// user: offline reload, a service-worker update, a second device and a server restart.
 /// </summary>
-[Collection(BrowserCollection.Name)]
-public sealed class NotesSampleTests(BrowserFixture fixture) : IAsyncLifetime
+[TestClass]
+// Every browser test class shares one host and one set of browsers, so they run one at a time.
+[DoNotParallelize]
+public sealed class NotesSampleTests
 {
+    private readonly BrowserFixture _fixture = BrowserFixture.Shared;
+
+    [ClassInitialize]
+    public static Task StartBrowsersAsync(TestContext context) => BrowserFixture.StartAsync();
+
     private readonly SampleServer _server = new("notes-sample", "Bsync.Samples.Notes.Server.dll");
 
     private string PublishDir => _server.PublishDir;
 
     private Uri Address => _server.Address;
 
-    public static TheoryData<string> Browsers() => new() { "chromium", "firefox", "webkit" };
+    public static TestRows<string> Browsers() => new() { "chromium", "firefox", "webkit" };
 
     // Playwright's WebKit build on Windows fails with "WebKit encountered an internal error" when a page is
     // reloaded through a service worker under emulated offline mode (seen with Playwright 1.63). The offline
     // app shell is therefore unverified in WebKit; docs/guide.md#support-matrix says so.
-    public static TheoryData<string> OfflineReloadBrowsers() => new() { "chromium", "firefox" };
+    public static TestRows<string> OfflineReloadBrowsers() => new() { "chromium", "firefox" };
+
+    [TestInitialize]
 
     public Task InitializeAsync() => _server.StartAsync();
+
+    [TestCleanup]
 
     public async Task DisposeAsync() => await _server.DisposeAsync();
 
@@ -59,11 +70,11 @@ public sealed class NotesSampleTests(BrowserFixture fixture) : IAsyncLifetime
 
     private static ILocatorAssertions Expect(ILocator locator) => Assertions.Expect(locator);
 
-    [Theory]
-    [MemberData(nameof(OfflineReloadBrowsers))]
+    [TestMethod]
+    [DynamicData(nameof(OfflineReloadBrowsers))]
     public async Task ContentLibraryKeepsPriorRevisionAcrossOfflineInterruptedUpdate(string browser)
     {
-        await using var context = await (await fixture.BrowserAsync(browser)).NewContextAsync();
+        await using var context = await (await _fixture.BrowserAsync(browser)).NewContextAsync();
         var page = await OpenControlledAppAsync(context);
         await page.GetByTestId("library-one").ClickAsync();
         await Expect(page.GetByTestId("library-status")).ToContainTextAsync("Active: 1; latest: 1; ReadyFreshnessUnknown");
@@ -83,11 +94,11 @@ public sealed class NotesSampleTests(BrowserFixture fixture) : IAsyncLifetime
         await Expect(page.GetByTestId("library-text")).ToContainTextAsync("Revision 2:");
     }
 
-    [Theory]
-    [MemberData(nameof(Browsers))]
+    [TestMethod]
+    [DynamicData(nameof(Browsers))]
     public async Task ServiceWorkerBypassesNonManifestApiBlobAndHintRequests(string browser)
     {
-        await using var context = await (await fixture.BrowserAsync(browser)).NewContextAsync();
+        await using var context = await (await _fixture.BrowserAsync(browser)).NewContextAsync();
         var page = await OpenControlledAppAsync(context);
         // Even an old/accidentally seeded shell cache must not supply data/API responses.
         var outcomes = await page.EvaluateAsync<string[]>("""
@@ -100,7 +111,7 @@ public sealed class NotesSampleTests(BrowserFixture fixture) : IAsyncLifetime
             }
             """);
         // The sample server's SPA fallback may answer 200 HTML; the worker must never return the seeded data.
-        Assert.All(outcomes, body => Assert.DoesNotContain("stale private data", body));
+        AssertEx.All(outcomes, body => Assert.DoesNotContain("stale private data", body));
         // Remove the actual server rather than depending on WebKit's unsupported offline/service-worker emulation.
         await StopServerAsync();
         var offline = await page.EvaluateAsync<bool[]>("""
@@ -113,14 +124,14 @@ public sealed class NotesSampleTests(BrowserFixture fixture) : IAsyncLifetime
                     finally { clearTimeout(deadline); }
                 }))
             """);
-        Assert.All(offline, responded => Assert.False(responded));
+        AssertEx.All(offline, responded => Assert.IsFalse(responded));
     }
 
-    [Theory]
-    [MemberData(nameof(OfflineReloadBrowsers))]
+    [TestMethod]
+    [DynamicData(nameof(OfflineReloadBrowsers))]
     public async Task RecoveryKeyUnlocksOfflineAfterReloadAndWrongKeyRetainsNotebook(string browser)
     {
-        await using var context = await (await fixture.BrowserAsync(browser)).NewContextAsync();
+        await using var context = await (await _fixture.BrowserAsync(browser)).NewContextAsync();
         var page = await OpenControlledAppAsync(context);
         var key = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
         await page.GetByText("Offline unlock example", new() { Exact = true }).ClickAsync();
@@ -145,11 +156,11 @@ public sealed class NotesSampleTests(BrowserFixture fixture) : IAsyncLifetime
         await Expect(page.GetByLabel("Recovery key")).ToHaveValueAsync("");
     }
 
-    [Theory(DisplayName = "T51 I01 I13: the published PWA reloads offline with its notes and uploads offline notes on reconnect")]
-    [MemberData(nameof(OfflineReloadBrowsers))]
+    [TestMethod(DisplayName = "T51 I01 I13: the published PWA reloads offline with its notes and uploads offline notes on reconnect")]
+    [DynamicData(nameof(OfflineReloadBrowsers))]
     public async Task WorksOfflineAfterReload(string browser)
     {
-        var context = await (await fixture.BrowserAsync(browser)).NewContextAsync();
+        var context = await (await _fixture.BrowserAsync(browser)).NewContextAsync();
         await using var _ = context;
         var page = await OpenControlledAppAsync(context);
         await AddNoteAsync(page, $"online {browser}");
@@ -165,19 +176,19 @@ public sealed class NotesSampleTests(BrowserFixture fixture) : IAsyncLifetime
         await context.SetOfflineAsync(false);
         await Expect(page.GetByTestId("pending")).ToHaveTextAsync("0", new() { Timeout = 20_000 });
 
-        var phone = await (await fixture.BrowserAsync(browser)).NewContextAsync();
+        var phone = await (await _fixture.BrowserAsync(browser)).NewContextAsync();
         await using var __ = phone;
         var other = await OpenAppAsync(phone);
         await Expect(other.GetByTestId("note-text").Filter(new() { HasText = $"offline {browser}" })).ToBeVisibleAsync(new() { Timeout = 20_000 });
         await Expect(other.GetByTestId("note-text").Filter(new() { HasText = $"online {browser}" })).ToBeVisibleAsync();
     }
 
-    [Theory(DisplayName = "I11 I16: concurrent edits on two devices are kept as a conflict in the UI and the user's choice wins everywhere")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "I11 I16: concurrent edits on two devices are kept as a conflict in the UI and the user's choice wins everywhere")]
+    [DynamicData(nameof(Browsers))]
     public async Task ConflictIsShownAndResolved(string browser)
     {
-        var laptop = await (await fixture.BrowserAsync(browser)).NewContextAsync();
-        var phone = await (await fixture.BrowserAsync(browser)).NewContextAsync();
+        var laptop = await (await _fixture.BrowserAsync(browser)).NewContextAsync();
+        var phone = await (await _fixture.BrowserAsync(browser)).NewContextAsync();
         await using var _ = laptop;
         await using var __ = phone;
         var onLaptop = await OpenAppAsync(laptop);
@@ -218,11 +229,11 @@ public sealed class NotesSampleTests(BrowserFixture fixture) : IAsyncLifetime
         await Expect(page.GetByTestId("note-text").Filter(new() { HasText = replacement })).ToBeVisibleAsync();
     }
 
-    [Theory(DisplayName = "T54 I17: a service-worker update waits for the user and keeps the notes")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "T54 I17: a service-worker update waits for the user and keeps the notes")]
+    [DynamicData(nameof(Browsers))]
     public async Task UpdateKeepsNotes(string browser)
     {
-        var context = await (await fixture.BrowserAsync(browser)).NewContextAsync();
+        var context = await (await _fixture.BrowserAsync(browser)).NewContextAsync();
         await using var _ = context;
         var page = await OpenControlledAppAsync(context);
         await AddNoteAsync(page, $"before update {browser}");
@@ -246,11 +257,11 @@ public sealed class NotesSampleTests(BrowserFixture fixture) : IAsyncLifetime
         }
     }
 
-    [Theory(DisplayName = "T12 T35 I10 I14: after a server restart that lost its data, unsynced notes are kept and uploaded; lost synced notes are hidden, not resurrected")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "T12 T35 I10 I14: after a server restart that lost its data, unsynced notes are kept and uploaded; lost synced notes are hidden, not resurrected")]
+    [DynamicData(nameof(Browsers))]
     public async Task ServerRestart(string browser)
     {
-        var context = await (await fixture.BrowserAsync(browser)).NewContextAsync();
+        var context = await (await _fixture.BrowserAsync(browser)).NewContextAsync();
         await using var _ = context;
         var page = await OpenAppAsync(context);
         await AddNoteAsync(page, $"synced {browser}");

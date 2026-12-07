@@ -1,18 +1,19 @@
 using System.Reflection;
 using System.Text;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests;
+namespace Bit.Bsync.Tests;
 
 /// <summary>
 /// Phase 10: the public API of every package is recorded in <c>Tests/api/{assembly}.txt</c> (ADR-011, ADR-012). A change to
 /// the public surface fails this test until the baseline is updated on purpose: run the tests with
 /// <c>BSYNC_UPDATE_API=1</c>, review the diff, and add breaking changes to docs/guide.md#upgrading-between-versions.
 /// </summary>
+[TestClass]
 public sealed class PublicApiTests
 {
-    public static TheoryData<string> Packages() =>
-    [
+    public static TestRows<string> Packages() => new()
+    {
         "Bsync",
         "Bsync.Attachments",
         "Bsync.Blazor",
@@ -23,10 +24,11 @@ public sealed class PublicApiTests
         "Bsync.Server.PostgreSql",
         "Bsync.Server.SqlServer",
         "Bsync.Storage.Sqlite",
-    ];
+        "Bsync.Testing",
+    };
 
-    [Theory(DisplayName = "The public API matches the reviewed baseline")]
-    [MemberData(nameof(Packages))]
+    [TestMethod(DisplayName = "The public API matches the reviewed baseline")]
+    [DynamicData(nameof(Packages))]
     public void MatchesBaseline(string assemblyName)
     {
         var actual = Describe(Assembly.Load(assemblyName));
@@ -37,7 +39,7 @@ public sealed class PublicApiTests
             File.WriteAllText(path, actual);
         }
 
-        Assert.True(File.Exists(path), $"No API baseline at {path}; run the tests with BSYNC_UPDATE_API=1.");
+        Assert.IsTrue(File.Exists(path), $"No API baseline at {path}; run the tests with BSYNC_UPDATE_API=1.");
         var expected = File.ReadAllText(path).ReplaceLineEndings("\n");
         if (expected != actual)
         {

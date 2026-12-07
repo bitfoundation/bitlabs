@@ -1,25 +1,23 @@
-using Bsync.Protocol;
-using Bsync.Server;
 using Microsoft.EntityFrameworkCore;
 
-namespace Bsync.Samples.Tasks.Server;
+namespace Bit.Bsync.Samples.Tasks.Server;
 
 /// <summary>
 /// Runs in the sync authority's transaction for every replicated write that would be accepted (ADR-014): enforces
 /// <see cref="TaskRules"/>, recomputes <see cref="TaskDocument.Slug"/>, and saves the row through EF Core, so the
 /// application's table and the replication feed commit together or not at all.
 /// </summary>
-public sealed class TaskWriteHandler : ISyncWriteHandler<TaskDocument>
+public sealed class TaskWriteHandler : IBsyncWriteHandler<TaskDocument>
 {
     /// <summary>Optional dependency, registered before serving writes. Also forward committed hints from the task authority.</summary>
     public TaskAudienceProjection? AudienceProjection { get; init; }
 
-    public async ValueTask<SyncWriteDecision<TaskDocument>> HandleAsync(SyncWriteContext<TaskDocument> write, CancellationToken cancellationToken)
+    public async ValueTask<BsyncWriteDecision<TaskDocument>> HandleAsync(BsyncWriteContext<TaskDocument> write, CancellationToken cancellationToken)
     {
         var task = write.Submitted;
         if (!task.Deleted && string.IsNullOrWhiteSpace(task.Title))
         {
-            return SyncWriteDecision<TaskDocument>.Reject(TaskRules.TitleRequired, "A task needs a title.");
+            return BsyncWriteDecision<TaskDocument>.Reject(TaskRules.TitleRequired, "A task needs a title.");
         }
 
         task.Slug = TaskRules.Slug(task.Title);
@@ -36,7 +34,7 @@ public sealed class TaskWriteHandler : ISyncWriteHandler<TaskDocument>
         var held = await db.TenantBlobs.Where(b => b.Tenant == tenant && hashes.Contains(b.Sha256)).ToDictionaryAsync(b => b.Sha256, b => b.Size, cancellationToken);
         if (task.Attachments.Any(a => !held.TryGetValue(a.Sha256, out var size) || size != a.Size) && !task.Deleted)
         {
-            return SyncWriteDecision<TaskDocument>.RetryLater(PushErrorCodes.DependencyMissing, "An attachment has not been uploaded yet.");
+            return BsyncWriteDecision<TaskDocument>.RetryLater(BsyncPushErrorCodes.DependencyMissing, "An attachment has not been uploaded yet.");
         }
         var row = await db.Tasks.SingleOrDefaultAsync(t => t.Tenant == tenant && t.Id == task.Id, cancellationToken);
         if (row is null)
@@ -64,6 +62,6 @@ public sealed class TaskWriteHandler : ISyncWriteHandler<TaskDocument>
         if (AudienceProjection is not null)
             await AudienceProjection.PublishAsync(write.Connection!, write.Transaction!, tenant, task.Id, cancellationToken);
 
-        return SyncWriteDecision<TaskDocument>.Accept(task);
+        return BsyncWriteDecision<TaskDocument>.Accept(task);
     }
 }

@@ -1,16 +1,16 @@
 # Getting started
 
-Each host needs about twenty lines: a document type with a source-generated JSON context, one `AddBsync` call in the
-client and one `AddBsyncServer` plus `MapBsync` in the server (D2, D3). The sections after the quick starts show the
+Each host needs about twenty lines: a document type with a source-generated JSON context, one `AddBitBsyncServices` call in the
+client and one `AddBitBsyncServerServices` plus `MapBitBsync` in the server (D2, D3). The sections after the quick starts show the
 same pieces without the builders, for custom hosts and tests.
 
 ## The document and its JSON
 
 ```csharp
-public sealed class Note : ISyncEntity
+public sealed class Note : IBsyncEntity
 {
     public string Id { get; set; } = Guid.CreateVersion7().ToString();
-    public HlcTimestamp UpdatedAt { get; set; }
+    public BsyncHlcTimestamp UpdatedAt { get; set; }
     public bool Deleted { get; set; }
 
     public string Title { get; set; } = string.Empty;
@@ -18,24 +18,24 @@ public sealed class Note : ISyncEntity
 
 // The document and the four protocol messages, source-generated (trim and AOT safe).
 [JsonSerializable(typeof(Note))]
-[JsonSerializable(typeof(PullRequest))]
-[JsonSerializable(typeof(PullResult<Note>))]
-[JsonSerializable(typeof(PushRequest<Note>))]
-[JsonSerializable(typeof(PushResult<Note>))]
+[JsonSerializable(typeof(BsyncPullRequest))]
+[JsonSerializable(typeof(BsyncPullResult<Note>))]
+[JsonSerializable(typeof(BsyncPushRequest<Note>))]
+[JsonSerializable(typeof(BsyncPushResult<Note>))]
 public sealed partial class NotesJson : JsonSerializerContext;
 ```
 
 ### Or let the generator write the plumbing
 
-The `Bsync` package includes a source generator (D4). Mark a `partial` class with `[SyncDocument]`, derive it from
-`SyncEntity` (or declare `Id`, `UpdatedAt` and `Deleted` yourself), and keep the one JSON context above:
+The `Bsync` package includes a source generator (D4). Mark a `partial` class with `[BsyncDocument]`, derive it from
+`BsyncEntity` (or declare `Id`, `UpdatedAt` and `Deleted` yourself), and keep the one JSON context above:
 
 ```csharp
-[SyncDocument("notes")]
-public partial class Note : SyncEntity
+[BsyncDocument("notes")]
+public partial class Note : BsyncEntity
 {
-    [SyncIndexed] public string Title { get; set; } = string.Empty;   // a local index: Note.SyncIndexes.Title
-    [SyncMergeAsSet] public List<string> Tags { get; set; } = [];      // merged as a set: Note.SyncMergeOptions
+    [BsyncIndexed] public string Title { get; set; } = string.Empty;   // a local index: Note.SyncIndexes.Title
+    [BsyncMergeAsSet] public List<string> Tags { get; set; } = [];      // merged as a set: Note.SyncMergeOptions
 }
 ```
 
@@ -49,7 +49,7 @@ explains why it skipped the cloner (`BSYNC003`) when a member has a type it does
 
 ```csharp
 var builder = WebApplication.CreateBuilder(args);
-builder.Services.AddBsyncServer(bsync => bsync
+builder.Services.AddBitBsyncServerServices(bsync => bsync
     .UsePostgreSql(NpgsqlDataSource.Create(builder.Configuration["Bsync:PostgreSql"]!))   // or .UseSqlServer(connectionString)
     .AddCollection<Note>("notes", NotesJson.Default));
 builder.Services.AddAuthentication().AddJwtBearer();
@@ -58,7 +58,7 @@ builder.Services.AddAuthorization();
 var app = builder.Build();
 app.UseAuthentication();
 app.UseAuthorization();
-app.MapBsync(http => http.User.FindFirst("tenant")?.Value);   // the caller's scope; anonymous callers get 401
+app.MapBitBsync(http => http.User.FindFirst("tenant")?.Value);   // the caller's scope; anonymous callers get 401
 app.Run();
 ```
 
@@ -68,19 +68,19 @@ app.Run();
 ## Blazor WebAssembly
 
 ```csharp
-builder.Services.AddBsync(bsync => bsync
+builder.Services.AddBitBsyncServices(bsync => bsync
     .UseHttp(new Uri(builder.HostEnvironment.BaseAddress))
     .UseIndexedDb()
     .AddCollection<Note>("notes", NotesJson.Default));
 ```
 
-Components inject `ISyncCollection<Note>` to read and write and `SyncSession<Note>` for the status. One tab replicates
+Components inject `IBsyncCollection<Note>` to read and write and `BsyncSession<Note>` for the status. One tab replicates
 for all tabs of the browser profile; the others follow and hand over when shown.
 
 ## .NET MAUI (Blazor Hybrid) and WPF, WinForms, Avalonia, console
 
 ```csharp
-builder.Services.AddBsync(bsync => bsync
+builder.Services.AddBitBsyncServices(bsync => bsync
     .UseHttp(new Uri("https://example.com/"), _ => authenticatedHttpClient)
     .UseSqlite(FileSystem.AppDataDirectory)          // WPF: Environment.GetFolderPath(SpecialFolder.LocalApplicationData)
     .UseAccount((services, _) => Task.FromResult(signedInUserId))
@@ -93,14 +93,14 @@ lifecycle and background recipes from the [guide](guide.md#maui-and-native-backg
 ## Blazor Server and the Auto render mode
 
 The server project registers a server-connected collection that reads and writes the authority as the signed-in user;
-the WebAssembly project registers the local one with `AddBsync` as above. Components are the same in every render
+the WebAssembly project registers the local one with `AddBitBsyncServices` as above. Components are the same in every render
 mode:
 
 ```csharp
-builder.Services.AddBsyncServer(bsync => bsync.UsePostgreSql(dataSource).AddCollection<Note>("notes", NotesJson.Default));
+builder.Services.AddBitBsyncServerServices(bsync => bsync.UsePostgreSql(dataSource).AddCollection<Note>("notes", NotesJson.Default));
 builder.Services.AddServerSyncCollection<Note>(
-    sp => sp.GetRequiredService<ISyncAuthority<Note>>(),
-    DocumentCloner.Json(NotesJson.Default.Note),
+    sp => sp.GetRequiredService<IBsyncAuthority<Note>>(),
+    BsyncDocumentCloner.Json(NotesJson.Default.Note),
     user => user.FindFirst("tenant")?.Value);
 ```
 
@@ -115,29 +115,28 @@ The rest of this page shows the same pieces one by one.
 ## Without dependency injection
 
 ```csharp
-using Bsync;
-using Bsync.Clocks;
-using Bsync.Conflicts;
-using Bsync.Server;
-using Bsync.Storage;
-
+using Bit.Bsync;
+using Bit.Bsync;
+using Bit.Bsync;
+using Bit.Bsync;
+using Bit.Bsync;
 // 1. A clock with a stable, persisted, per-replica node id ([A-Za-z0-9._~-], up to 64 chars).
-var clock = new HybridLogicalClock(node: "device-a");
+var clock = new BsyncHybridLogicalClock(node: "device-a");
 
 // 2. Local store + a transport to the server (in-memory reference implementations).
-var store = new InMemoryLocalStore<Note>();
-var server = new InMemorySyncServer<Note>();
-var transport = new InProcessTransport<Note>(server);
+var store = new BsyncInMemoryLocalStore<Note>();
+var server = new BsyncInMemorySyncServer<Note>();
+var transport = new BsyncInProcessTransport<Note>(server);
 
 // 3. The engine.
-var engine = new SyncEngine<Note>(store, transport, clock,
-    conflictHandler: new LastWriteWinsConflictHandler<Note>());
+var engine = new BsyncEngine<Note>(store, transport, clock,
+    conflictHandler: new BsyncLastWriteWinsConflictHandler<Note>());
 
 // 4. Local-first writes (committed locally, queued for upload).
-LocalWriteReceipt receipt = await engine.WriteAsync(new Note { Title = "Hello", Body = "world" });
+BsyncLocalWriteReceipt receipt = await engine.WriteAsync(new Note { Title = "Hello", Body = "world" });
 
 // 5. Sync when connectivity allows, and check whether everything was done.
-SyncResult result = await engine.SyncAsync();
+BsyncResult result = await engine.SyncAsync();
 if (!result.IsComplete) { /* work remains: deferred, rejected or over budget */ }
 
 // 6. Read what the app sees.
@@ -145,10 +144,10 @@ IReadOnlyList<Note> notes = await engine.QueryAsync();
 ```
 
 ```csharp
-public sealed class Note : ISyncEntity
+public sealed class Note : IBsyncEntity
 {
     public string Id { get; set; } = Guid.CreateVersion7().ToString();
-    public HlcTimestamp UpdatedAt { get; set; }
+    public BsyncHlcTimestamp UpdatedAt { get; set; }
     public bool Deleted { get; set; }
 
     public string Title { get; set; } = string.Empty;
@@ -159,7 +158,7 @@ public sealed class Note : ISyncEntity
 ## Trimming and AOT (Blazor WebAssembly)
 
 The library is marked `IsAotCompatible`. Constructors that fall back to reflection-based JSON
-(`SyncEngine` without a cloner, `new InMemoryLocalStore<T>()`, `new InMemorySyncServer<T>()`) are annotated
+(`BsyncEngine` without a cloner, `new BsyncInMemoryLocalStore<T>()`, `new BsyncInMemorySyncServer<T>()`) are annotated
 with `[RequiresUnreferencedCode]`, so the trimming analyzer flags them. In trimmed or AOT builds use the
 overloads that take delegates, for example with source-generated JSON:
 
@@ -167,14 +166,14 @@ overloads that take delegates, for example with source-generated JSON:
 [JsonSerializable(typeof(Note))]
 partial class AppJsonContext : JsonSerializerContext;
 
-var clone = DocumentCloner.Json(AppJsonContext.Default.Note);   // or a hand-written n => n.Clone()
-var store = new InMemoryLocalStore<Note>(clone);
-var engine = new SyncEngine<Note>(store, transport, clock, clone);
+var clone = BsyncDocumentCloner.Json(AppJsonContext.Default.Note);   // or a hand-written n => n.Clone()
+var store = new BsyncInMemoryLocalStore<Note>(clone);
+var engine = new BsyncEngine<Note>(store, transport, clock, clone);
 
-var server = new InMemorySyncServer<Note>(new InMemorySyncServerOptions<Note>
+var server = new BsyncInMemorySyncServer<Note>(new BsyncInMemorySyncServerOptions<Note>
 {
     Cloner = clone,
-    Fingerprint = DocumentCloner.JsonFingerprint(AppJsonContext.Default.Note),
+    Fingerprint = BsyncDocumentCloner.JsonFingerprint(AppJsonContext.Default.Note),
 });
 ```
 
@@ -186,13 +185,13 @@ already have it), or `SQLitePCLRaw.bundle_e_sqlcipher` for [encryption at rest](
 Without either, opening a store throws an `InvalidOperationException` that names them.
 
 ```csharp
-var store = await SqliteLocalStore<Note>.OpenAsync(
-    new SqliteLocalStoreOptions { DataSource = Path.Combine(appData, "replica.db"), Collection = "notes" },
+var store = await BsyncSqliteLocalStore<Note>.OpenAsync(
+    new BsyncSqliteLocalStoreOptions { DataSource = Path.Combine(appData, "replica.db"), Collection = "notes" },
     AppJsonContext.Default.Note);
 
 var identity = await store.GetReplicaIdentityAsync();          // stable replica id + incarnation
-var clock = new HybridLogicalClock(identity.Incarnation);      // a copied database gets a new incarnation
-var engine = new SyncEngine<Note>(store, transport, clock, DocumentCloner.Json(AppJsonContext.Default.Note));
+var clock = new BsyncHybridLogicalClock(identity.Incarnation);      // a copied database gets a new incarnation
+var engine = new BsyncEngine<Note>(store, transport, clock, BsyncDocumentCloner.Json(AppJsonContext.Default.Note));
 ```
 
 Every store update is one SQLite transaction (WAL, `synchronous=FULL` by default). Acknowledged local
@@ -204,10 +203,10 @@ modified.
 
 ## Blazor: one component, every render mode
 
-Components inject `ISyncCollection<T>` and never depend on the render mode:
+Components inject `IBsyncCollection<T>` and never depend on the render mode:
 
 ```razor
-@inject ISyncCollection<Note> Notes
+@inject IBsyncCollection<Note> Notes
 ...
 var result = await Notes.SaveAsync(note);   // SavedLocally (WebAssembly/native) or AcceptedByServer (server)
 using var subscription = Notes.Subscribe(() => InvokeAsync(ReloadAsync));
@@ -217,12 +216,12 @@ Each runtime registers the implementation that fits it:
 
 ```csharp
 // Server project (Interactive Server, prerendering, static SSR): calls the authority in-process as the user.
-builder.Services.AddServerSyncCollection<Note>(_ => authority, DocumentCloner.Json(AppJson.Default.Note),
+builder.Services.AddServerSyncCollection<Note>(_ => authority, BsyncDocumentCloner.Json(AppJson.Default.Note),
     user => user.FindFirst("tenant")?.Value);
 
 // WebAssembly client project: an IndexedDB replica per account, synced over HTTP by one tab.
 builder.Services.AddBrowserSyncCollection<Note>("notes", AppJson.Default.Note,
-    (sp, account) => new HttpSyncTransport<Note>(http, transportOptions, SyncJsonTypes<Note>.From(AppJson.Default)),
+    (sp, account) => new BsyncHttpSyncTransport<Note>(http, transportOptions, BsyncJsonTypes<Note>.From(AppJson.Default)),
     resolveAccount: (sp, ct) => /* signed-in user id */);
 ```
 
@@ -233,14 +232,14 @@ builder.Services.AddBrowserSyncCollection<Note>("notes", AppJson.Default.Note,
 (the samples' `NotesPanel` offers "Keep mine" / "Keep theirs"). See `src/Samples/Bsync.Samples.WebApp` for all
 four render modes side by side.
 
-Apps with many collections give each session a `Coordination` on one `SyncCoordinator`: it limits how many sync at
-once, syncs parents before children (`DependsOn`), shares one hint stream (`HttpSyncHints.Multiplexed`, served by
-`MapSyncCollections`), and reports one aggregate `Status`. To wait for sync, call `SyncAsync` with a goal:
+Apps with many collections give each session a `Coordination` on one `BsyncCoordinator`: it limits how many sync at
+once, syncs parents before children (`DependsOn`), shares one hint stream (`BsyncHttpSyncHints.Multiplexed`, served by
+`MapBitBsyncCollections`), and reports one aggregate `Status`. To wait for sync, call `SyncAsync` with a goal:
 
 ```csharp
-var result = await notes.SyncAsync(SyncGoal.Complete, TimeSpan.FromSeconds(10));    // everything uploaded and pulled
+var result = await notes.SyncAsync(BsyncGoal.Complete, TimeSpan.FromSeconds(10));    // everything uploaded and pulled
 var receipt = await engine.WriteAsync(order);
-await coordinator.SyncAsync(SyncGoal.Accepted(order.Id, receipt.LocalRevision), TimeSpan.FromSeconds(5), ["orders"]);
+await coordinator.SyncAsync(BsyncGoal.Accepted(order.Id, receipt.LocalRevision), TimeSpan.FromSeconds(5), ["orders"]);
 hub.On<string>("changed", coordinator.Hint);                                        // your own real-time hub as hints
 ```
 
@@ -252,21 +251,21 @@ let it proxy `/sync/` requests; a proxied hint stream blocks service-worker upda
 ## Durable storage in the browser (IndexedDB)
 
 ```csharp
-var store = await IndexedDbLocalStore<Note>.OpenAsync(jsRuntime,
-    new IndexedDbStoreOptions { DatabaseName = $"bsync-{userId}", Collection = "notes" },
+var store = await BsyncIndexedDbLocalStore<Note>.OpenAsync(jsRuntime,
+    new BsyncIndexedDbStoreOptions { DatabaseName = $"bsync-{userId}", Collection = "notes" },
     AppJsonContext.Default.Note);
 
 // Only one tab should run the sync loop; others read and write locally.
-await using var lease = await IndexedDbReplicaLease.TryAcquireAsync(jsRuntime, $"bsync-{userId}");
+await using var lease = await BsyncIndexedDbReplicaLease.TryAcquireAsync(jsRuntime, $"bsync-{userId}");
 ```
 
 Open it only once the WebAssembly runtime is interactive (never during prerendering). Writes from several
 tabs are safe: every update commits in one IndexedDB transaction and only if no other tab changed the same
 records first. Failures (IndexedDB missing, quota, an upgrade from another tab) surface as
-`LocalStoreUnavailableException`. See `src/Samples/Bsync.Samples.Notes.Client` for a complete offline PWA.
+`BsyncLocalStoreUnavailableException`. See `src/Samples/Bsync.Samples.Notes.Client` for a complete offline PWA.
 
 The browser recipe asks for persistent storage when it opens a replica and reports the answer in
-`SyncStatus.PersistentStorage`; without it, a browser may delete the replica under storage pressure.
+`BsyncStatus.PersistentStorage`; without it, a browser may delete the replica under storage pressure.
 
 ### Signing out on a shared device
 
@@ -275,19 +274,19 @@ if (session.Status.Pending > 0) { /* warn: unsynced changes will be lost */ }
 await coordinator.DeleteReplicasAsync(account);   // or session.DeleteReplicaAsync(account) for one collection
 ```
 
-Replication of the account stops, its replicas are closed, and `SyncSessionOptions.DeleteReplica` removes the files
-(the browser recipe deletes the account's IndexedDB database; native apps call `SqliteStorePool.DeleteDatabaseAsync`
+Replication of the account stops, its replicas are closed, and `BsyncSessionOptions.DeleteReplica` removes the files
+(the browser recipe deletes the account's IndexedDB database; native apps call `BsyncSqliteStorePool.DeleteDatabaseAsync`
 and delete their own blob files). Nothing is deleted on the server.
 
 ### Encryption at rest
 
 Native apps reference `SQLitePCLRaw.bundle_e_sqlcipher` instead of `SQLitePCLRaw.bundle_e_sqlite3` (never both) next
-to `Bsync.Storage.Sqlite` and pass a 32-byte key kept in the platform's protected store; browser apps pass a key to `IndexedDbStoreOptions.EncryptionKey`:
+to `Bsync.Storage.Sqlite` and pass a 32-byte key kept in the platform's protected store; browser apps pass a key to `BsyncIndexedDbStoreOptions.EncryptionKey`:
 
 ```csharp
-var store = await SqliteLocalStore<Note>.OpenAsync(new SqliteLocalStoreOptions
+var store = await BsyncSqliteLocalStore<Note>.OpenAsync(new BsyncSqliteLocalStoreOptions
 {
-    DataSource = path, Collection = "notes", EncryptionKey = keyFromSecureStorage,   // SqliteEncryption.NewKey() once
+    DataSource = path, Collection = "notes", EncryptionKey = keyFromSecureStorage,   // BsyncSqliteEncryption.NewKey() once
 }, AppJson.Default.Note);
 ```
 
@@ -298,11 +297,11 @@ A wrong or missing key fails explicitly; it never opens an empty replica. See
 
 ```csharp
 var dataSource = NpgsqlDataSource.Create(connectionString);
-var authority = await PostgreSqlSyncAuthority<Note>.CreateAsync(new()
+var authority = await BsyncPostgreSqlSyncAuthority<Note>.CreateAsync(new()
 {
     DataSource = dataSource, DocumentType = AppJson.Default.Note, Collection = "notes",
 });
-app.MapSyncCollection("notes", authority, json, endpointOptions).RequireAuthorization();
+app.MapBitBsyncCollection("notes", authority, json, endpointOptions).RequireAuthorization();
 ```
 
 - One instance serves every tenant: the caller's scope selects its feed.
@@ -318,12 +317,12 @@ The authority keeps its tables in a `bsync` schema of the application's own data
 and the replication feed commit together (ADR-014):
 
 ```csharp
-var authority = await SqlServerSyncAuthority<Note>.CreateAsync(new()
+var authority = await BsyncSqlServerSyncAuthority<Note>.CreateAsync(new()
 {
     ConnectionString = connectionString, DocumentType = AppJson.Default.Note, Collection = "notes",
     WriteHandler = new NoteRules(),            // optional: runs in the authority's transaction
 });
-app.MapSyncCollection("notes", authority, json, endpointOptions).RequireAuthorization();
+app.MapBitBsyncCollection("notes", authority, json, endpointOptions).RequireAuthorization();
 ```
 
 A write handler sees each replicated write that would be accepted, with the open connection and transaction. It
@@ -331,14 +330,14 @@ can write the application's tables, return a canonical document (for example wit
 answer conflict, reject (a stable error code the replica keeps) or retry later:
 
 ```csharp
-sealed class NoteRules : ISyncWriteHandler<Note>
+sealed class NoteRules : IBsyncWriteHandler<Note>
 {
-    public async ValueTask<SyncWriteDecision<Note>> HandleAsync(SyncWriteContext<Note> write, CancellationToken ct)
+    public async ValueTask<BsyncWriteDecision<Note>> HandleAsync(BsyncWriteContext<Note> write, CancellationToken ct)
     {
-        if (write.Submitted.Title.Length > 200) return SyncWriteDecision<Note>.Reject("title-too-long");
+        if (write.Submitted.Title.Length > 200) return BsyncWriteDecision<Note>.Reject("title-too-long");
         await SaveToDomainTableAsync((SqlConnection)write.Connection!, (SqlTransaction)write.Transaction!, write.Submitted, ct);
         write.Submitted.WordCount = Count(write.Submitted.Body);   // reaches every replica
-        return SyncWriteDecision<Note>.Accept(write.Submitted);
+        return BsyncWriteDecision<Note>.Accept(write.Submitted);
     }
 }
 ```
@@ -351,7 +350,7 @@ db.Prices.Add(price);
 await db.SaveChangesAsync();
 await authority.UpsertAsync(tenant, new PriceDocument { Id = price.Id, Amount = price.Amount }, transaction.GetDbTransaction());
 await transaction.CommitAsync();
-authority.NotifyCommitted(new AuthorityCommit(tenant, [price.Id]));   // optional: prompt hint
+authority.NotifyCommitted(new BsyncAuthorityCommit(tenant, [price.Id]));   // optional: prompt hint
 ```
 
 `ReplaceScopeAsync(scope, documents)` rebuilds a projection: unchanged documents keep their version (a rebuild of
@@ -376,7 +375,7 @@ MAUI apps can copy the `MauiSync` recipe from the MAUI sample
 it uses only public `Bsync` API:
 
 ```csharp
-builder.Services.AddLocalSyncCollection<Note>(_ => new SyncSessionOptions<Note> { /* ... */ }.UseMauiLifecycle());
+builder.Services.AddLocalSyncCollection<Note>(_ => new BsyncSessionOptions<Note> { /* ... */ }.UseMauiLifecycle());
 var key = await SecureReplicaKeys.GetOrCreateAsync(account);          // for an encrypted SQLite replica
 var result = await MauiSync.RunInBackgroundAsync(session, account, TimeSpan.FromSeconds(25));   // from a background task
 ```
@@ -390,12 +389,12 @@ those tasks is platform code in the app, and it has not been verified here.
 Server (ASP.NET Core):
 
 ```csharp
-var json = SyncJsonTypes<Note>.From(AppJsonContext.Default);   // context declares the 4 protocol types
-var authority = new ScopedAuthority<Note>(
-    scope => new InMemorySyncServer<Note>(serverOptions),         // one isolated authority per tenant
-    new AuthorityLimits(MaxOperationsPerPush: 1000, MaxPageSize: 1000));
+var json = BsyncJsonTypes<Note>.From(AppJsonContext.Default);   // context declares the 4 protocol types
+var authority = new BsyncScopedAuthority<Note>(
+    scope => new BsyncInMemorySyncServer<Note>(serverOptions),         // one isolated authority per tenant
+    new BsyncAuthorityLimits(MaxOperationsPerPush: 1000, MaxPageSize: 1000));
 
-app.MapSyncCollection("notes", authority, json, new SyncEndpointOptions
+app.MapBitBsyncCollection("notes", authority, json, new BsyncEndpointOptions
 {
     SupportedSchemas = new HashSet<string> { "notes-v1" },
     ResolveScope = http => http.User.FindFirst("tenant")?.Value, // from authenticated claims only
@@ -405,13 +404,13 @@ app.MapSyncCollection("notes", authority, json, new SyncEndpointOptions
 Client (WebAssembly or native):
 
 ```csharp
-var transport = new HttpSyncTransport<Note>(httpClient,
-    new HttpSyncTransportOptions { Collection = "notes", SchemaId = "notes-v1" }, json);
+var transport = new BsyncHttpSyncTransport<Note>(httpClient,
+    new BsyncHttpSyncTransportOptions { Collection = "notes", SchemaId = "notes-v1" }, json);
 ```
 
-Errors surface as `SyncResetRequiredException` (handled by the engine), `SyncProtocolException`, or
-`SyncTransportException` with `ErrorCode`, `IsTransient` and `RetryAfter`. Server-rendered code calls the
-same authority in-process with `new InProcessTransport<Note>(authority, new SyncCallContext(user, scope))`,
+Errors surface as `BsyncResetRequiredException` (handled by the engine), `BsyncProtocolException`, or
+`BsyncTransportException` with `ErrorCode`, `IsTransient` and `RetryAfter`. Server-rendered code calls the
+same authority in-process with `new BsyncInProcessTransport<Note>(authority, new BsyncCallContext(user, scope))`,
 so authorization is identical. `CanRead`/`CanWrite` hooks on the reference authority filter and authorize
 per document. For a durable authority see [A durable server: PostgreSQL](#a-durable-server-postgresql).
 
@@ -419,10 +418,10 @@ per document. For a durable authority see [A durable server: PostgreSQL](#a-dura
 
 - A rejected change stays parked: list it with `GetRejectedAsync`, fix the cause, then `RetryRejectedAsync`
   (a new operation), or `RevertAsync` to go back to the server state. Components use
-  `ISyncCollection.RetryAsync`/`RevertAsync`.
+  `IBsyncCollection.RetryAsync`/`RevertAsync`.
 - `ExportLocalChangesAsync`/`ImportLocalChangesAsync` move unsynchronized work, with its operation ids, to
   another store.
-- A damaged SQLite file: `SqliteStoreRecovery.CheckAsync(path)`, then `RebuildAsync(path)`. The rebuild moves
+- A damaged SQLite file: `BsyncSqliteStoreRecovery.CheckAsync(path)`, then `RebuildAsync(path)`. The rebuild moves
   the file aside (never deletes it), keeps every readable record with local work, and resyncs the rest.
 
 See [guide.md#disaster-recovery-and-stuck-replicas](guide.md#disaster-recovery-and-stuck-replicas) for server restores,
@@ -436,8 +435,8 @@ contents or ids.
 
 ```csharp
 builder.Services.AddOpenTelemetry()
-    .WithTracing(t => t.AddSource(SyncDiagnostics.SourceName))
-    .WithMetrics(m => m.AddMeter(SyncDiagnostics.SourceName, SyncEndpoints.MeterName));
+    .WithTracing(t => t.AddSource(BsyncDiagnostics.SourceName))
+    .WithMetrics(m => m.AddMeter(BsyncDiagnostics.SourceName, BsyncEndpoints.MeterName));
 ```
 
 Instruments, tags and alert suggestions: [guide.md#observability](guide.md#observability).
@@ -449,20 +448,20 @@ The `Bsync` package carries, in namespace `Bsync.Testing`, the conformance suite
 no test-framework dependency; wrap each case in your framework's test:
 
 ```csharp
-// An authority: implement IAuthorityConformanceDriver (create an empty authority from AuthorityConformanceOptions,
+// An authority: implement IBsyncAuthorityConformanceDriver (create an empty authority from BsyncAuthorityConformanceOptions,
 // and optionally purge/new-epoch operations), then run every case its capabilities allow.
-foreach (var conformanceCase in AuthorityConformance.CasesFor(driver.Capabilities))
+foreach (var conformanceCase in BsyncAuthorityConformance.CasesFor(driver.Capabilities))
     await conformanceCase.RunAsync(driver);
 
-// The same cases over HTTP: serve each authority with MapSyncCollection and let the driver connect to it.
-var overHttp = new HttpAuthorityDriver(driver, (authority, ct) => StartMyServerAsync(authority, ct));
+// The same cases over HTTP: serve each authority with MapBitBsyncCollection and let the driver connect to it.
+var overHttp = new BsyncHttpAuthorityDriver(driver, (authority, ct) => StartMyServerAsync(authority, ct));
 
 // A local store.
-foreach (var conformanceCase in LocalStoreConformance.Cases)
+foreach (var conformanceCase in BsyncLocalStoreConformance.Cases)
     await conformanceCase.RunAsync(() => OpenEmptyStoreAsync());
 ```
 
-`InMemoryAuthorityDriver` is the reference driver. Provider-specific drills (delayed commits, several processes,
+`BsyncInMemoryAuthorityDriver` is the reference driver. Provider-specific drills (delayed commits, several processes,
 crashes, restores from a real backup) are not part of the public suites; see `src/Tests/Bsync.Tests.PostgreSql` for
 the PostgreSQL ones.
 
@@ -533,12 +532,12 @@ src/Bsync.slnx                          Solution
 src/Bsync/                              Library projects (the packages)
 src/Bsync/Bsync/                        Core: engine, clock, conflicts, storage/transport contracts, in-memory
                                         reference store and authority, HTTP client transport (Bsync.Transport),
-                                        and the UI-independent client (Bsync.Client: ISyncCollection, local session
+                                        and the UI-independent client (Bsync.Client: IBsyncCollection, local session
                                         loop, AddLocalSyncCollection) for Blazor WebAssembly/Hybrid, MAUI, WPF,
                                         WinForms, Avalonia and console hosts
 src/Bsync/Bsync.Storage.Sqlite/         Durable SQLite store for native hosts (MAUI, WPF, WinForms, console),
                                         plain or encrypted (SQLCipher) depending on the app's native bundle
-src/Bsync/Bsync.Server.AspNetCore/      ASP.NET Core endpoints for the protocol over any ISyncAuthority
+src/Bsync/Bsync.Server.AspNetCore/      ASP.NET Core endpoints for the protocol over any IBsyncAuthority
 src/Bsync/Bsync.Server.PostgreSql/      Durable PostgreSQL authority (Npgsql)
 src/Bsync/Bsync.Server.SqlServer/       Durable SQL Server authority on the application's database (Microsoft.Data.SqlClient)
 src/Bsync/Bsync/Testing/                Public conformance suites for stores and authorities (namespace
@@ -557,7 +556,7 @@ src/Samples/Bsync.Samples.Hybrid.Wpf/   WPF Blazor Hybrid app: SQLite replica, s
 src/Samples/Bsync.Samples.Hybrid.Maui/  .NET MAUI Blazor Hybrid app (Windows target; needs the maui-windows workload)
 src/Samples/Bsync.Demo/                 Blazor WebAssembly playground simulating several devices in one tab
 src/Tests/                              Tests, test hosts and benchmarks
-src/Tests/Bsync.Tests/                  xUnit tests: unit, regression, provider conformance, wire fixtures,
+src/Tests/Bsync.Tests/                  MSTest tests: unit, regression, provider conformance, wire fixtures,
                                         fault injection, process-kill, seeded randomized convergence
 src/Tests/Bsync.Tests.PostgreSql/       Authority conformance and PostgreSQL-specific tests (needs BSYNC_POSTGRES)
 src/Tests/Bsync.Tests.SqlServer/        Authority conformance and SQL Server-specific tests (needs BSYNC_SQLSERVER)

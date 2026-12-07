@@ -1,6 +1,3 @@
-using Bsync.Protocol;
-using Bsync.Server.AspNetCore;
-using Bsync.Testing;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -8,19 +5,27 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Playwright;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.Browser;
+namespace Bit.Bsync.Tests.Browser;
 
 /// <summary>
 /// Serves the published WebAssembly harness and the sync endpoints from one Kestrel host on localhost, and
-/// owns the Playwright browsers. The authority behind the endpoints can be replaced (restore) or slowed.
+/// owns the Playwright browsers. The authority behind the endpoints can be replaced (restore) or slowed. One instance
+/// serves every browser test class: each starts it with <see cref="StartAsync"/> in [ClassInitialize], and
+/// <see cref="BrowserAssembly"/> stops it after the run.
 /// </summary>
-public sealed class BrowserFixture : IAsyncLifetime
+public sealed class BrowserFixture
 {
+    private static readonly SemaphoreSlim Gate = new(1, 1);
+    private static BrowserFixture? _shared;
+
     private readonly Dictionary<string, IBrowser> _browsers = new(StringComparer.Ordinal);
     private WebApplication? _app;
     private IPlaywright? _playwright;
+
+    /// <summary>The started fixture; call <see cref="StartAsync"/> first.</summary>
+    public static BrowserFixture Shared => _shared ?? throw new InvalidOperationException("Call BrowserFixture.StartAsync in [ClassInitialize] first.");
 
     public Uri BaseAddress { get; private set; } = null!;
 
@@ -47,10 +52,10 @@ public sealed class BrowserFixture : IAsyncLifetime
         var app = builder.Build();
         app.UseDefaultFiles();
         app.UseStaticFiles(new StaticFileOptions { ServeUnknownFileTypes = true });
-        app.MapSyncCollection("notes", Authority, SyncJsonTypes<ConformanceDocument>.From(ConformanceJsonContext.Default), new SyncEndpointOptions
+        app.MapBitBsyncCollection("notes", Authority, BsyncJsonTypes<BsyncConformanceDocument>.From(BsyncConformanceJsonContext.Default), new BsyncEndpointOptions
         {
             SupportedSchemas = new HashSet<string>(StringComparer.Ordinal) { "notes-v1" },
-            ResolveScope = SyncEndpointOptions.SharedScope(),
+            ResolveScope = BsyncEndpointOptions.SharedScope(),
             AllowAnonymous = true,
         });
         await app.StartAsync();
@@ -89,6 +94,34 @@ public sealed class BrowserFixture : IAsyncLifetime
         if (_app is not null)
         {
             await _app.DisposeAsync();
+        }
+    }
+
+    /// <summary>Starts the shared fixture once; later calls return immediately.</summary>
+    public static async Task StartAsync()
+    {
+        await Gate.WaitAsync();
+        try
+        {
+            if (_shared is null)
+            {
+                var fixture = new BrowserFixture();
+                await fixture.InitializeAsync();
+                _shared = fixture;
+            }
+        }
+        finally
+        {
+            Gate.Release();
+        }
+    }
+
+    /// <summary>Stops the shared fixture if a test class started it.</summary>
+    public static async Task StopAsync()
+    {
+        if (Interlocked.Exchange(ref _shared, null) is { } fixture)
+        {
+            await fixture.DisposeAsync();
         }
     }
 }

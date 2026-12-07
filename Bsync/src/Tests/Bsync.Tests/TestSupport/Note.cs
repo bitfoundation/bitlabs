@@ -1,14 +1,12 @@
-using Bsync;
-using Bsync.Clocks;
 
-namespace Bsync.Tests.TestSupport;
+namespace Bit.Bsync.Tests.TestSupport;
 
 /// <summary>A simple sync entity used across the test suite.</summary>
-public sealed class Note : ISyncEntity
+public sealed class Note : IBsyncEntity
 {
     public string Id { get; set; } = Guid.CreateVersion7().ToString();
 
-    public HlcTimestamp UpdatedAt { get; set; }
+    public BsyncHlcTimestamp UpdatedAt { get; set; }
 
     public bool Deleted { get; set; }
 

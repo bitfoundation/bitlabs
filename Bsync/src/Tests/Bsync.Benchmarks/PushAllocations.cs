@@ -1,7 +1,5 @@
 using System.Diagnostics.Tracing;
-using Bsync;
-using Bsync.Clocks;
-using Bsync.Server;
+using Bit.Bsync;
 
 /// <summary>
 /// Task D9: "push-alloc &lt;store&gt; [top]" pushes 10,000 queued writes (the <see cref="Reconnect"/> workload) after a warm-up
@@ -30,19 +28,19 @@ public static class PushAllocations
         {
             var counts = new int[4];
             Func<BenchDocument, BenchDocument> Counted(int slot) => d => { Interlocked.Increment(ref counts[slot]); return Workload.Clone(d); };
-            var fingerprint = Bsync.Documents.DocumentCloner.JsonFingerprint(BenchJson.Default.BenchDocument);
-            var store = kind == "memory" ? new Bsync.Storage.InMemoryLocalStore<BenchDocument>(Counted(0)) : await Workload.StoreAsync(kind, directory);
+            var fingerprint = BsyncDocumentCloner.JsonFingerprint(BenchJson.Default.BenchDocument);
+            var store = kind == "memory" ? new BsyncInMemoryLocalStore<BenchDocument>(Counted(0)) : await Workload.StoreAsync(kind, directory);
             await Workload.SeedPendingAsync(store, 10_000, "device");
             Array.Clear(counts);
-            var server = new InMemorySyncServer<BenchDocument>(new InMemorySyncServerOptions<BenchDocument>
+            var server = new BsyncInMemorySyncServer<BenchDocument>(new BsyncInMemorySyncServerOptions<BenchDocument>
             {
                 Cloner = Counted(2),
-                Fingerprint = fingerprint, // not wrapped: the server hashes JsonFingerprint's bytes directly
+                Fingerprint = fingerprint, // not wrapped: the server hashes BsyncJsonFingerprint's bytes directly
                 MaxOperationsPerPush = 1000,
                 MaxPageSize = 1000,
             });
-            var engine = new SyncEngine<BenchDocument>(store, new InProcessTransport<BenchDocument>(server), new HybridLogicalClock("device"), Counted(1),
-                options: new SyncOptions<BenchDocument> { PushBatchSize = 500, MaxPushBatches = 100 });
+            var engine = new BsyncEngine<BenchDocument>(store, new BsyncInProcessTransport<BenchDocument>(server), new BsyncHybridLogicalClock("device"), Counted(1),
+                options: new BsyncOptions<BenchDocument> { PushBatchSize = 500, MaxPushBatches = 100 });
             measure?.Ticks.Start();
             var before = GC.GetTotalAllocatedBytes(precise: true);
             var result = await engine.SyncAsync();

@@ -1,11 +1,8 @@
 using System.Security.Claims;
-using Bsync.Blobs;
-using Bsync.Server;
-using Bsync.Server.SqlServer;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 
-namespace Bsync.Samples.Tasks.Server;
+namespace Bit.Bsync.Samples.Tasks.Server;
 
 /// <summary>
 /// Publishing bundles (task F2): an ordinary API endpoint records the new revision and its items in the application's
@@ -13,12 +10,12 @@ namespace Bsync.Samples.Tasks.Server;
 /// </summary>
 public static class BundleEndpoints
 {
-    public static void Map(WebApplication app, string connectionString, SqlServerSyncAuthority<BundleManifest> bundles)
+    public static void Map(WebApplication app, string connectionString, BsyncSqlServerSyncAuthority<BundleManifest> bundles)
     {
         app.MapPost("/api/bundles", async (PublishBundle request, ClaimsPrincipal user, CancellationToken cancellationToken) =>
         {
             var tenant = user.FindFirst("tenant")?.Value;
-            if (tenant is null || !SyncIds.IsValid(request.Id) || request.Items.Count == 0
+            if (tenant is null || !BsyncIds.IsValid(request.Id) || request.Items.Count == 0
                 || request.Items.Select(i => i.FileName).Distinct(StringComparer.Ordinal).Count() != request.Items.Count)
             {
                 return Results.BadRequest();
@@ -50,16 +47,16 @@ public static class BundleEndpoints
             var manifest = new BundleManifest { Id = request.Id, Revision = bundle.Revision, Items = [.. request.Items] };
             await bundles.UpsertAsync(tenant, manifest, transaction.GetDbTransaction(), cancellationToken);
             await transaction.CommitAsync(cancellationToken);
-            bundles.NotifyCommitted(new AuthorityCommit(tenant, [manifest.Id]));
+            bundles.NotifyCommitted(new BsyncAuthorityCommit(tenant, [manifest.Id]));
             return Results.Ok(manifest);
         }).RequireAuthorization();
     }
 }
 
 /// <summary>Replicas read bundles; only the server publishes them.</summary>
-public sealed class ReadOnlyWriteHandler<TDocument> : ISyncWriteHandler<TDocument>
-    where TDocument : class, ISyncEntity
+public sealed class ReadOnlyWriteHandler<TDocument> : IBsyncWriteHandler<TDocument>
+    where TDocument : class, IBsyncEntity
 {
-    public ValueTask<SyncWriteDecision<TDocument>> HandleAsync(SyncWriteContext<TDocument> write, CancellationToken cancellationToken) =>
-        ValueTask.FromResult(SyncWriteDecision<TDocument>.Reject("read-only", "This collection is published by the server."));
+    public ValueTask<BsyncWriteDecision<TDocument>> HandleAsync(BsyncWriteContext<TDocument> write, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(BsyncWriteDecision<TDocument>.Reject("read-only", "This collection is published by the server."));
 }

@@ -1,34 +1,32 @@
-using Bsync.Server;
-using Bsync.Testing;
-using Bsync.Tests.TestSupport;
-using Bsync.Transport;
-using Xunit;
+using Bit.Bsync.Tests.TestSupport;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.Conformance;
+namespace Bit.Bsync.Tests.Conformance;
 
 /// <summary>The same suite with every message crossing the JSON wire encoding.</summary>
+[TestClass]
 public sealed class InMemoryAuthorityOverJsonConformanceTests : AuthorityConformanceTests
 {
-    protected override IAuthorityConformanceDriver Driver { get; } = new JsonWireDriver(new InMemoryAuthorityDriver());
+    protected override IBsyncAuthorityConformanceDriver Driver { get; } = new JsonWireDriver(new BsyncInMemoryAuthorityDriver());
 
-    [Theory]
-    [MemberData(nameof(CaseNames))]
+    [TestMethod]
+    [DynamicData(nameof(CaseNames))]
     public Task Conformance(string name) => RunAsync(name);
 
-    private sealed class JsonWireDriver(IAuthorityConformanceDriver inner) : IAuthorityConformanceDriver
+    private sealed class JsonWireDriver(IBsyncAuthorityConformanceDriver inner) : IBsyncAuthorityConformanceDriver
     {
-        public AuthorityCapabilities Capabilities => inner.Capabilities;
+        public BsyncAuthorityCapabilities Capabilities => inner.Capabilities;
 
-        public async Task<AuthorityUnderTest> CreateAsync(AuthorityConformanceOptions options, CancellationToken cancellationToken = default) =>
+        public async Task<BsyncAuthorityUnderTest> CreateAsync(BsyncAuthorityConformanceOptions options, CancellationToken cancellationToken = default) =>
             new OverJson(await inner.CreateAsync(options, cancellationToken));
     }
 
-    private sealed class OverJson(AuthorityUnderTest target) : AuthorityUnderTest
+    private sealed class OverJson(BsyncAuthorityUnderTest target) : BsyncAuthorityUnderTest
     {
-        public override ISyncAuthority<ConformanceDocument> Authority => target.Authority;
+        public override IBsyncAuthority<BsyncConformanceDocument> Authority => target.Authority;
 
-        public override ISyncTransport<ConformanceDocument> Connect(SyncCallContext caller) =>
-            new JsonWireTransport<ConformanceDocument>(target.Connect(caller), ConformanceJsonContext.Default);
+        public override IBsyncTransport<BsyncConformanceDocument> Connect(BsyncCallContext caller) =>
+            new JsonWireTransport<BsyncConformanceDocument>(target.Connect(caller), BsyncConformanceJsonContext.Default);
 
         public override Task PurgeTombstonesAsync(string scope, long throughVersion, CancellationToken cancellationToken = default) =>
             target.PurgeTombstonesAsync(scope, throughVersion, cancellationToken);

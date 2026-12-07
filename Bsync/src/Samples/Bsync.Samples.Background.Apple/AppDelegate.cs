@@ -1,17 +1,16 @@
-using Bsync.Maui;
-using Bsync.Samples.NativeBackground;
+using Bit.Bsync.Samples.NativeBackground;
 using Foundation;
 using UIKit;
 
-namespace Bsync.Samples.Background.Apple;
+namespace Bit.Bsync.Samples.Background.Apple;
 
 [Register("AppDelegate")]
 public sealed class AppDelegate : UIApplicationDelegate
 {
     private HeadlessSampleHost _host = null!;
-    private ProcessingTaskScheduler _scheduler = null!;
+    private BsyncProcessingTaskScheduler _scheduler = null!;
     private SampleDownloadRegistration? _downloadRegistration;
-    private UrlSessionBackgroundDownloads? _downloads;
+    private BsyncUrlSessionBackgroundDownloads? _downloads;
     private readonly SemaphoreSlim _downloadSetup = new(1, 1), _imports = new(1, 1);
     private bool _deleting;
     private Action? _pendingDownloadCompletion;
@@ -42,7 +41,7 @@ public sealed class AppDelegate : UIApplicationDelegate
         try
         {
             await EnsureDownloadsAsync(); await ImportDownloadsAsync();
-            if (BackgroundSyncRuntime.Current is { } runtime) await runtime.ReconcileAsync(TimeSpan.FromSeconds(10), CancellationToken.None);
+            if (BsyncBackgroundSyncRuntime.Current is { } runtime) await runtime.ReconcileAsync(TimeSpan.FromSeconds(10), CancellationToken.None);
         }
         catch (Exception) { /* Foreground fallback retries retained work on the next activation. */ }
     }
@@ -139,7 +138,7 @@ public sealed class AppDelegate : UIApplicationDelegate
         finally { _downloadSetup.Release(); }
     }
 
-    public async Task<IReadOnlyList<BackgroundDownloadReceipt>> GetDownloadsAsync()
+    public async Task<IReadOnlyList<BsyncBackgroundDownloadReceipt>> GetDownloadsAsync()
     {
         await EnsureDownloadsAsync(); await _downloadSetup.WaitAsync();
         try { return _deleting || _downloadRegistration is null ? [] : await _downloadRegistration.Inbox.ListAsync(); }

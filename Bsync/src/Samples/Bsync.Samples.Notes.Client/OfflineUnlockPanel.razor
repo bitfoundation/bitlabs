@@ -1,7 +1,4 @@
-@using Bsync.Client
-@using Bsync.Blazor.IndexedDb
-@using Bsync.Documents
-@using Bsync.Storage
+@using Bit.Bsync
 @using System.Security.Cryptography
 @using Microsoft.JSInterop
 @inject IJSRuntime JS
@@ -27,9 +24,9 @@
 </details>
 
 @code {
-    private static readonly LocalKeyReference Reference = new(new("notes-unlock-sample", "demo", "local-user"), "notebook", 1);
+    private static readonly BsyncLocalKeyReference Reference = new(new("notes-unlock-sample", "demo", "local-user"), "notebook", 1);
     private readonly OfflineUnlockKeys _keys = new(Reference);
-    private SyncSession<Note>? _session;
+    private BsyncSession<Note>? _session;
     private string _enteredKey = "", _text = "", _status = "Locked";
     private bool _busy;
 
@@ -41,10 +38,10 @@
         {
             entered = Convert.FromBase64String(_enteredKey);
             _keys.Unlock(entered);
-            _session = new SyncSession<Note>(new()
+            _session = new BsyncSession<Note>(new()
             {
                 StartReplication = false,
-                Cloner = DocumentCloner.Json(NotesJson.Default.Note),
+                Cloner = BsyncDocumentCloner.Json(NotesJson.Default.Note),
                 CreateTransport = _ => throw new InvalidOperationException("This isolated unlock example has no network transport."),
                 OpenReplica = async (_, token) =>
                 {
@@ -52,14 +49,14 @@
                     var copy = access.Key.ToArray();
                     try
                     {
-                        var store = await IndexedDbLocalStore<Note>.OpenAsync(JS, new()
+                        var store = await BsyncIndexedDbLocalStore<Note>.OpenAsync(JS, new()
                         {
                             DatabaseName = "unlock-" + Reference.Account.StorageKey, Collection = "notes", EncryptionKey = copy,
                         }, NotesJson.Default.Note, token);
                         try
                         {
                             var identity = await store.GetReplicaIdentityAsync(token);
-                            return new LocalReplica<Note>(store, identity.Incarnation);
+                            return new BsyncLocalReplica<Note>(store, identity.Incarnation);
                         }
                         catch { await store.DisposeAsync(); throw; }
                     }
@@ -70,7 +67,7 @@
             _text = (await engine.GetAsync("local-note"))?.Current.Text ?? "";
             _status = "Unlocked locally. Changes remain pending on this device.";
         }
-        catch (Exception error) when (error is FormatException or ArgumentException or LocalStoreUnavailableException or ReplicaKeyUnavailableException)
+        catch (Exception error) when (error is FormatException or ArgumentException or BsyncLocalStoreUnavailableException or BsyncReplicaKeyUnavailableException)
         {
             await CloseAsync();
             _status = "Unable to unlock. Check the original 32-byte base64 key; stored data was retained.";
@@ -91,7 +88,7 @@
             await (await _session!.GetEngineAsync(Reference.Account.StorageKey)).WriteAsync(new Note { Id = "local-note", Text = _text });
             _status = "Saved locally; no server acceptance or execution is implied.";
         }
-        catch (LocalStoreUnavailableException) { _status = "Local storage is unavailable. The edit was not confirmed saved."; }
+        catch (BsyncLocalStoreUnavailableException) { _status = "Local storage is unavailable. The edit was not confirmed saved."; }
         finally { _busy = false; }
     }
 

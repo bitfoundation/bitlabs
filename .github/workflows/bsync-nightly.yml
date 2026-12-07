@@ -16,6 +16,8 @@ defaults:
     working-directory: Bsync
 
 env:
+  # Bsync.Maui's platform targets need the MAUI workloads; these jobs build the platform-neutral frameworks only.
+  BsyncMauiPlatforms: false
   DOTNET_NOLOGO: true
   DOTNET_CLI_TELEMETRY_OPTOUT: true
   CI: true
@@ -30,11 +32,13 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: |
+            10.0.x
+            11.0.x
       - name: Pack with a dated preview suffix
         run: |
           suffix="preview.$(date -u +%Y%m%d).${{ github.run_id }}.${{ github.run_attempt }}"
-          for p in Bsync Bsync.Attachments Bsync.Offline Bsync.Blazor Bsync.Server.AspNetCore Bsync.Server.EntityFrameworkCore Bsync.Server.PostgreSql Bsync.Server.SqlServer Bsync.Storage.Sqlite; do
+          for p in Bsync Bsync.Attachments Bsync.Offline Bsync.Blazor Bsync.Server.AspNetCore Bsync.Server.EntityFrameworkCore Bsync.Server.PostgreSql Bsync.Server.SqlServer Bsync.Storage.Sqlite Bsync.Testing; do
             dotnet pack src/Bsync/$p -c Release -o artifacts/packages -p:VersionSuffix=$suffix || exit 1
           done
       - uses: actions/setup-python@v5

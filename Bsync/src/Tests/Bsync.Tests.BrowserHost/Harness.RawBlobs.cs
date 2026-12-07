@@ -1,21 +1,20 @@
-using Bsync.Blazor.Blobs;
 using Microsoft.JSInterop;
 
-namespace Bsync.Tests.BrowserHost;
+namespace Bit.Bsync.Tests.BrowserHost;
 
 public static partial class Harness
 {
     [JSInvokable(nameof(RawStreamingBlob))]
     public static async Task<string> RawStreamingBlob(string name, string expectedHash)
     {
-        var store = await BrowserBlobStore.OpenAsync(_js, name);
+        var store = await BsyncBrowserBlobStore.OpenAsync(_js, name);
         try
         {
             const int size = 17 * 1024 * 1024 + 11;
             using var source = new RepeatedRawStream(size);
             (string Sha256, long Size) imported;
             try { imported = await store.ImportAsync(source); }
-            catch (Bsync.Storage.LocalStoreUnavailableException error) when (error.Message.Contains("refuses Blob persistence", StringComparison.Ordinal))
+            catch (BsyncLocalStoreUnavailableException error) when (error.Message.Contains("refuses Blob persistence", StringComparison.Ordinal))
             {
                 if (await store.PartialLengthAsync(expectedHash) != size || await store.SizeAsync(expectedHash) is not null)
                     throw new Exception("Unsupported persistence lost partial bytes or published an incomplete object.");
@@ -29,7 +28,7 @@ public static partial class Harness
             if (tail.Any(b => b != 42)) throw new Exception("Raw snapshot changed after deletion.");
             return "ok";
         }
-        finally { await BrowserBlobStore.DeleteAllAsync(_js, name); }
+        finally { await BsyncBrowserBlobStore.DeleteAllAsync(_js, name); }
     }
 
     private sealed class RepeatedRawStream(long length) : Stream

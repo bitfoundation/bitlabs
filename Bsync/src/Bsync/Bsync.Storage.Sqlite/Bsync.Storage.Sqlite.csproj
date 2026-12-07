@@ -1,19 +1,21 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Bit.Bsync</RootNamespace>
+    <TargetFrameworks>net11.0;net10.0</TargetFrameworks>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <IsAotCompatible>true</IsAotCompatible>
-    <Description>Durable SQLite local store for Bsync on native hosts (MAUI, WPF, WinForms, console), with optional encryption at rest (SQLCipher, ADR-016). The application chooses the native library: add SQLitePCLRaw.bundle_e_sqlite3 for plain databases or SQLitePCLRaw.bundle_e_sqlcipher for encrypted ones. Not for Blazor WebAssembly.</Description>
+    <Description>Durable SQLite local store for Bsync on native hosts (MAUI, WPF, WinForms, console), with optional encryption at rest (SQLCipher). The application chooses the native library: add SQLitePCLRaw.bundle_e_sqlite3 for plain databases or SQLitePCLRaw.bundle_e_sqlcipher for encrypted ones. Not for Blazor WebAssembly.</Description>
   </PropertyGroup>
 
   <ItemGroup>
     <!-- No native bundle: the application adds bundle_e_sqlite3 or bundle_e_sqlcipher (they cannot be combined). -->
-    <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.12" />
+    <PackageReference Condition="'$(TargetFramework)' == 'net10.0'" Include="Microsoft.Data.Sqlite.Core" Version="[10.0.12,11.0.0)" />
+    <PackageReference Condition="'$(TargetFramework)' == 'net11.0'" Include="Microsoft.Data.Sqlite.Core" Version="[11.0.0,12.0.0)" />
     <InternalsVisibleTo Include="Bsync.Tests.SqliteEncrypted" />
     <InternalsVisibleTo Include="Bsync.Tests.SqliteEncrypted.CrashHost" />
   </ItemGroup>

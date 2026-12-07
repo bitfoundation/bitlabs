@@ -1,9 +1,5 @@
-using Bsync.Maui;
-using Bsync.Blobs;
-using Bsync.Client;
-using Bsync.Storage.Sqlite;
 
-namespace Bsync.Samples.NativeBackground;
+namespace Bit.Bsync.Samples.NativeBackground;
 
 public sealed partial class HeadlessSampleHost
 {
@@ -21,11 +17,11 @@ public sealed partial class HeadlessSampleHost
             if (await catalog.ReadAsync("registered/" + DemoAccount.StorageKey, cancellationToken).ConfigureAwait(false) is not { Payload: "1" }
                 || await catalog.ReadAsync("deleting/" + DemoAccount.StorageKey, cancellationToken).ConfigureAwait(false) is not null) return null;
             Directory.CreateDirectory(DownloadDirectory);
-            var store = await SqliteOrchestrationStore.OpenAsync(Path.Combine(DownloadDirectory, "receipts.db"), DemoAccount, cancellationToken: cancellationToken).ConfigureAwait(false);
+            var store = await BsyncSqliteOrchestrationStore.OpenAsync(Path.Combine(DownloadDirectory, "receipts.db"), DemoAccount, cancellationToken: cancellationToken).ConfigureAwait(false);
             try
             {
                 var registration = new SampleDownloadRegistration(store,
-                    new(DemoAccount, store, new FileBlobCacheLock(Path.Combine(DownloadDirectory, "receipt-locks")), Path.Combine(DownloadDirectory, "spool")), access);
+                    new(DemoAccount, store, new BsyncFileBlobCacheLock(Path.Combine(DownloadDirectory, "receipt-locks")), Path.Combine(DownloadDirectory, "spool")), access);
                 transferred = true; return registration;
             }
             catch { await store.DisposeAsync().ConfigureAwait(false); throw; }
@@ -34,11 +30,11 @@ public sealed partial class HeadlessSampleHost
     }
 
     /// <summary>Fresh verified-cache lifetime for receipt import; a deleted registration always returns null.</summary>
-    public async Task<IBackgroundDownloadScope?> OpenDownloadScopeAsync(string storageKey, CancellationToken cancellationToken)
+    public async Task<IBsyncBackgroundDownloadScope?> OpenDownloadScopeAsync(string storageKey, CancellationToken cancellationToken)
     {
         if (storageKey != DemoAccount.StorageKey) return null;
         var catalog = await Catalog(cancellationToken).ConfigureAwait(false);
-        IAsyncDisposable? access = null; SqliteOrchestrationStore? metadata = null;
+        IAsyncDisposable? access = null; BsyncSqliteOrchestrationStore? metadata = null;
         try
         {
             access = await Locks.TryAcquireAsync(DemoAccount, false, cancellationToken).ConfigureAwait(false);
@@ -46,9 +42,9 @@ public sealed partial class HeadlessSampleHost
                 || await catalog.ReadAsync("deleting/" + storageKey, cancellationToken).ConfigureAwait(false) is not null)
             { await catalog.DisposeAsync().ConfigureAwait(false); if (access is not null) await access.DisposeAsync().ConfigureAwait(false); return null; }
             Directory.CreateDirectory(DownloadDirectory);
-            metadata = await SqliteOrchestrationStore.OpenAsync(Path.Combine(DownloadDirectory, "cache.db"), DemoAccount, cancellationToken: cancellationToken).ConfigureAwait(false);
-            var cache = new ManagedBlobCache(new FileBlobCache(Path.Combine(DownloadDirectory, "cache")), metadata,
-                new FileBlobCacheLock(Path.Combine(DownloadDirectory, "cache-locks")), 512L * 1024 * 1024, 512L * 1024 * 1024);
+            metadata = await BsyncSqliteOrchestrationStore.OpenAsync(Path.Combine(DownloadDirectory, "cache.db"), DemoAccount, cancellationToken: cancellationToken).ConfigureAwait(false);
+            var cache = new BsyncManagedBlobCache(new BsyncFileBlobCache(Path.Combine(DownloadDirectory, "cache")), metadata,
+                new BsyncFileBlobCacheLock(Path.Combine(DownloadDirectory, "cache-locks")), 512L * 1024 * 1024, 512L * 1024 * 1024);
             return new DownloadScope(cache, metadata, catalog, access);
         }
         catch
@@ -71,23 +67,23 @@ public sealed partial class HeadlessSampleHost
         if (existing is null && !await catalog.TryWriteAsync([new(tombstone, null, "1")], cancellationToken: cancellationToken).ConfigureAwait(false))
             throw new IOException("Deletion ownership changed; retry.");
         await cancelAndJoin().ConfigureAwait(false);
-        await using var access = await Locks.TryAcquireAsync(DemoAccount, true, cancellationToken).ConfigureAwait(false) ?? throw new AccountResourcesInUseException();
+        await using var access = await Locks.TryAcquireAsync(DemoAccount, true, cancellationToken).ConfigureAwait(false) ?? throw new BsyncAccountResourcesInUseException();
         var registration = await catalog.ReadAsync("registered/" + DemoAccount.StorageKey, cancellationToken).ConfigureAwait(false);
         if (registration is not null && !await catalog.TryWriteAsync([new(registration.Key, registration.Revision, null)], cancellationToken: cancellationToken).ConfigureAwait(false))
             throw new IOException("Registration changed; deletion retained for retry.");
         if (Directory.Exists(DownloadDirectory))
         {
-            await SqliteStorePool.DeleteDatabaseAsync(Path.Combine(DownloadDirectory, "receipts.db"), cancellationToken).ConfigureAwait(false);
-            await SqliteStorePool.DeleteDatabaseAsync(Path.Combine(DownloadDirectory, "cache.db"), cancellationToken).ConfigureAwait(false);
+            await BsyncSqliteStorePool.DeleteDatabaseAsync(Path.Combine(DownloadDirectory, "receipts.db"), cancellationToken).ConfigureAwait(false);
+            await BsyncSqliteStorePool.DeleteDatabaseAsync(Path.Combine(DownloadDirectory, "cache.db"), cancellationToken).ConfigureAwait(false);
             Directory.Delete(DownloadDirectory, recursive: true);
         }
     }
 
-    private sealed class DownloadScope(ManagedBlobCache cache, SqliteOrchestrationStore metadata,
-        SqliteOrchestrationStore catalog, IAsyncDisposable access) : IBackgroundDownloadScope
+    private sealed class DownloadScope(BsyncManagedBlobCache cache, BsyncSqliteOrchestrationStore metadata,
+        BsyncSqliteOrchestrationStore catalog, IAsyncDisposable access) : IBsyncBackgroundDownloadScope
     {
-        public AccountScope Account => DemoAccount;
-        public ManagedBlobCache Cache => cache;
+        public BsyncAccountScope Account => DemoAccount;
+        public BsyncManagedBlobCache Cache => cache;
         public async ValueTask DisposeAsync()
         {
             try { await metadata.DisposeAsync().ConfigureAwait(false); await catalog.DisposeAsync().ConfigureAwait(false); }
@@ -96,10 +92,10 @@ public sealed partial class HeadlessSampleHost
     }
 }
 
-public sealed class SampleDownloadRegistration(SqliteOrchestrationStore store, BackgroundDownloadInbox inbox, IAsyncDisposable accountAccess) : IAsyncDisposable
+public sealed class SampleDownloadRegistration(BsyncSqliteOrchestrationStore store, BsyncBackgroundDownloadInbox inbox, IAsyncDisposable accountAccess) : IAsyncDisposable
 {
     private bool _disposed;
-    public BackgroundDownloadInbox Inbox { get; } = inbox;
+    public BsyncBackgroundDownloadInbox Inbox { get; } = inbox;
     public async ValueTask DisposeAsync()
     {
         if (_disposed) return;

@@ -1,12 +1,10 @@
 using System.Runtime.CompilerServices;
-using Bsync.Server;
-using Bsync.Server.SqlServer;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 
 [assembly: InternalsVisibleTo("Bsync.Tests.SqlServer")]
 
-namespace Bsync.Samples.Tasks.Server;
+namespace Bit.Bsync.Samples.Tasks.Server;
 
 public sealed class TaskCreationConflictException() : InvalidOperationException("The task identity is already used by a different or revised creation.");
 
@@ -14,7 +12,7 @@ public sealed class TaskCreationConflictException() : InvalidOperationException(
 /// Retryable create-and-publish recipe. The caller supplies a stable task ID; repeat after a lost commit response returns
 /// the same unchanged creation. A conflicting/revised/deleted ID is refused, never recreated or republished over newer state.
 /// </summary>
-public sealed class TaskApiPublication(string connectionString, SqlServerSyncAuthority<TaskDocument> authority)
+public sealed class TaskApiPublication(string connectionString, BsyncSqlServerSyncAuthority<TaskDocument> authority)
 {
     /// <summary>Optional dependency, registered before serving writes. Forward task authority commit hints to it once per host.</summary>
     public TaskAudienceProjection? AudienceProjection { get; init; }
@@ -25,7 +23,7 @@ public sealed class TaskApiPublication(string connectionString, SqlServerSyncAut
     public async Task<TaskDocument> CreateAsync(string tenant, string actor, NewTask request, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant); ArgumentException.ThrowIfNullOrWhiteSpace(actor);
-        if (!SyncIds.IsValid(request.Id) || string.IsNullOrWhiteSpace(request.Title)) throw new ArgumentException("Invalid task request.", nameof(request));
+        if (!BsyncIds.IsValid(request.Id) || string.IsNullOrWhiteSpace(request.Title)) throw new ArgumentException("Invalid task request.", nameof(request));
         await using var strategyContext = new TasksDb(new DbContextOptionsBuilder<TasksDb>()
             .UseSqlServer(connectionString, sql => sql.EnableRetryOnFailure()).Options);
         var strategy = StrategyFactory?.Invoke(strategyContext) ?? strategyContext.Database.CreateExecutionStrategy();
@@ -57,7 +55,7 @@ public sealed class TaskApiPublication(string connectionString, SqlServerSyncAut
             return projection;
         });
         // Also notify after a verified replay of a committed creation. Hints may be repeated or lost without affecting correctness.
-        authority.NotifyCommitted(new AuthorityCommit(tenant, [document.Id]));
+        authority.NotifyCommitted(new BsyncAuthorityCommit(tenant, [document.Id]));
         return document;
     }
 }

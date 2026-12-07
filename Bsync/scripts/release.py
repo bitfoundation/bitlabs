@@ -14,7 +14,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = (
     "Bsync", "Bsync.Attachments", "Bsync.Offline", "Bsync.Blazor", "Bsync.Server.AspNetCore", "Bsync.Server.EntityFrameworkCore", "Bsync.Server.PostgreSql",
-    "Bsync.Server.SqlServer", "Bsync.Storage.Sqlite",
+    "Bsync.Server.SqlServer", "Bsync.Storage.Sqlite", "Bsync.Testing",
 )
 REPOSITORY = "https://github.com/bitfoundation/bitlabs"
 # bitlabs hosts several projects, so release tags name the project: v-<version>-bsync.

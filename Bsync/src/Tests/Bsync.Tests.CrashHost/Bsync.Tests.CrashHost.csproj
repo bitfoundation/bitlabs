@@ -1,8 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
+    <RootNamespace>Bit.Bsync.Tests.CrashHost</RootNamespace>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFrameworks>net11.0;net10.0</TargetFrameworks>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
@@ -14,7 +15,8 @@
     <ProjectReference Include="..\..\Bsync\Bsync.Offline\Bsync.Offline.csproj" />
     <ProjectReference Include="..\..\Bsync\Bsync.Storage.Sqlite\Bsync.Storage.Sqlite.csproj" />
     <!-- The store leaves the native SQLite build to the application. -->
-    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.12" />
+    <PackageReference Condition="'$(TargetFramework)' == 'net10.0'" Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.12" />
+    <PackageReference Condition="'$(TargetFramework)' == 'net11.0'" Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.5" />
   </ItemGroup>
 
   <ItemGroup><ProjectReference Include="../../Bsync/Bsync.Server.SqlServer/Bsync.Server.SqlServer.csproj" /></ItemGroup>

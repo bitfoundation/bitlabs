@@ -1,17 +1,16 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Bsync.Clocks;
-using Bsync.Tests.TestSupport;
-using Xunit;
+using Bit.Bsync.Tests.TestSupport;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests;
+namespace Bit.Bsync.Tests;
 
 /// <summary>A document type exercising the JSON rules of docs/protocol.md.</summary>
-public sealed class FixtureDoc : ISyncEntity
+public sealed class FixtureDoc : IBsyncEntity
 {
     public string Id { get; set; } = string.Empty;
 
-    public HlcTimestamp UpdatedAt { get; set; }
+    public BsyncHlcTimestamp UpdatedAt { get; set; }
 
     public bool Deleted { get; set; }
 

@@ -1,12 +1,13 @@
-using Bsync.Tests.TestSupport;
-using Xunit;
+using Bit.Bsync.Tests.TestSupport;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests;
+namespace Bit.Bsync.Tests;
 
 /// <summary>Task D4: a replica drops clean tombstones the server has purged, so their number stays bounded.</summary>
+[TestClass]
 public sealed class TombstoneCompactionTests
 {
-    [Fact(DisplayName = "D4 F10 I10: over a 30-day soak with a 7-day server retention, local tombstones stay bounded")]
+    [TestMethod(DisplayName = "D4 F10 I10: over a 30-day soak with a 7-day server retention, local tombstones stay bounded")]
     public async Task TombstonesStayBounded()
     {
         var server = InMemorySyncServerRef.Create();
@@ -35,14 +36,14 @@ public sealed class TombstoneCompactionTests
             }
 
             var result = await reader.Engine.SyncAsync();
-            Assert.False(result.ResetPerformed); // a replica that syncs daily never falls behind the horizon
+            Assert.IsFalse(result.ResetPerformed); // a replica that syncs daily never falls behind the horizon
             compacted += result.Compacted;
             counts.Add((await reader.Store.QueryAsync(includeDeleted: true)).Count(n => n.Deleted));
         }
 
-        Assert.True(compacted > 0);
-        Assert.True(counts.Max() <= 8 * 20, $"tombstones peaked at {counts.Max()}");
-        Assert.True(counts[^1] <= 8 * 20, $"{counts[^1]} tombstones after 30 days");
-        Assert.Equal(20, (await reader.Engine.QueryAsync()).Count); // live notes untouched
+        Assert.IsTrue(compacted > 0);
+        Assert.IsTrue(counts.Max() <= 8 * 20, $"tombstones peaked at {counts.Max()}");
+        Assert.IsTrue(counts[^1] <= 8 * 20, $"{counts[^1]} tombstones after 30 days");
+        Assert.AreEqual(20, (await reader.Engine.QueryAsync()).Count); // live notes untouched
     }
 }

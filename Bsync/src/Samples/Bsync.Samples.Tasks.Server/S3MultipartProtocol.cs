@@ -5,10 +5,8 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Amazon.S3;
 using Amazon.S3.Model;
-using Bsync.Blobs;
-using Bsync.Storage;
 
-namespace Bsync.Samples.Tasks.Server;
+namespace Bit.Bsync.Samples.Tasks.Server;
 
 /// <summary>
 /// Experimental S3 multipart authority recipe. Construct only after authenticating and authorizing the current account.
@@ -17,8 +15,8 @@ namespace Bsync.Samples.Tasks.Server;
 /// incomplete multipart uploads; retain metadata tombstones. SDK dependencies remain outside the portable library.
 /// </summary>
 public sealed class S3MultipartProtocol(IAmazonS3 s3, string bucket, string prefix, string scopeGeneration,
-    IOrchestrationStore metadata, IBlobCacheLock locks, Uri endpoint,
-    Func<string, long, CancellationToken, Task> grantVerifiedAccess) : IMultipartUploadProtocol
+    IBsyncOrchestrationStore metadata, IBsyncBlobCacheLock locks, Uri endpoint,
+    Func<string, long, CancellationToken, Task> grantVerifiedAccess) : IBsyncMultipartUploadProtocol
 {
     public Uri Endpoint => endpoint;
     public bool AllowHttp { get; init; }
@@ -56,7 +54,7 @@ public sealed class S3MultipartProtocol(IAmazonS3 s3, string bucket, string pref
         if (!await metadata.TryWriteAsync([new(key, record?.Revision, JsonSerializer.Serialize(state, S3MultipartJson.Default.S3MultipartState))], cancellationToken: CancellationToken.None))
             throw new IOException("Multipart ownership changed.");
     }
-    private static MultipartUploadSession View(S3MultipartState state) => new(1, state.Id, state.Hash, state.Size, PartSize, state.Parts, state.Verified);
+    private static BsyncMultipartUploadSession View(S3MultipartState state) => new(1, state.Id, state.Hash, state.Size, PartSize, state.Parts, state.Verified);
     private async Task Grant(S3MultipartState state, CancellationToken ct)
     {
         var stored = await s3.GetObjectMetadataAsync(bucket, prefix + "objects/" + state.Hash[..2] + "/" + state.Hash, ct);
@@ -71,7 +69,7 @@ public sealed class S3MultipartProtocol(IAmazonS3 s3, string bucket, string pref
     private async Task<S3MultipartState> Reconcile(S3MultipartState state, CancellationToken ct)
     {
         if (state.Verified || state.UploadId is null) return state;
-        var parts = new List<MultipartPartReceipt>();
+        var parts = new List<BsyncMultipartPartReceipt>();
         try
         {
             var request = new ListPartsRequest { BucketName = bucket, Key = ObjectKey(state.Id), UploadId = state.UploadId, MaxParts = 1000 };
@@ -96,7 +94,7 @@ public sealed class S3MultipartProtocol(IAmazonS3 s3, string bucket, string pref
         state = state with { Parts = parts.OrderBy(p => p.Number).ToArray() };
         await Save(state); return state;
     }
-    public async Task<MultipartUploadSession?> StartAsync(string operationId, string sha256, long size, CancellationToken cancellationToken)
+    public async Task<BsyncMultipartUploadSession?> StartAsync(string operationId, string sha256, long size, CancellationToken cancellationToken)
     {
         if (size == 0) return null; // Legacy upload verifies the empty object.
         if (size is < 0 or > MaximumSize || sha256.Length != 64 || sha256.Any(c => !char.IsAsciiHexDigit(c) || char.IsUpper(c))) throw new ArgumentException("Invalid multipart content bounds.");
@@ -129,7 +127,7 @@ public sealed class S3MultipartProtocol(IAmazonS3 s3, string bucket, string pref
         }
         return View(state);
     }
-    public async Task<MultipartPartTicket> AuthorizePartAsync(string sessionId, string sha256, int number, CancellationToken cancellationToken)
+    public async Task<BsyncMultipartPartTicket> AuthorizePartAsync(string sessionId, string sha256, int number, CancellationToken cancellationToken)
     {
         await using var held = await locks.AcquireAsync(Hash(StateKey(sessionId)), cancellationToken);
         var state = await Load(sessionId, sha256, cancellationToken);
@@ -141,7 +139,7 @@ public sealed class S3MultipartProtocol(IAmazonS3 s3, string bucket, string pref
             PartNumber = number, Verb = HttpVerb.PUT, Expires = expires.UtcDateTime, Protocol = AllowHttp ? Amazon.S3.Protocol.HTTP : Amazon.S3.Protocol.HTTPS });
         return new(new Uri(url), number, offset, (int)Math.Min(PartSize, state.Size - offset));
     }
-    public async Task<MultipartUploadSession> CompleteAsync(string sessionId, string sha256, CancellationToken cancellationToken)
+    public async Task<BsyncMultipartUploadSession> CompleteAsync(string sessionId, string sha256, CancellationToken cancellationToken)
     {
         await using var held = await locks.AcquireAsync(Hash(StateKey(sessionId)), cancellationToken);
         var state = await Reconcile(await Load(sessionId, sha256, cancellationToken), cancellationToken);
@@ -253,7 +251,7 @@ public sealed class S3MultipartProtocol(IAmazonS3 s3, string bucket, string pref
 
 /// <summary>One bounded cleanup page. Retained includes live, legacy and unknown state; failures retain retry evidence.</summary>
 public sealed record S3MultipartSweepResult(int Inspected, int Aborted, int Retained, int Failed, string? Continuation);
-internal sealed record S3MultipartState(int Version, string Id, string Hash, long Size, string? UploadId, MultipartPartReceipt[] Parts, bool Verified, bool Aborted,
+internal sealed record S3MultipartState(int Version, string Id, string Hash, long Size, string? UploadId, BsyncMultipartPartReceipt[] Parts, bool Verified, bool Aborted,
     DateTimeOffset? LastActivityUtc = null, bool CleanupComplete = false);
 [JsonSerializable(typeof(S3MultipartState))]
 internal partial class S3MultipartJson : JsonSerializerContext;

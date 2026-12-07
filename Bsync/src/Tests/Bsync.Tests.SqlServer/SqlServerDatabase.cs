@@ -1,8 +1,7 @@
-using Bsync.Server.SqlServer;
-using Bsync.Tests.TestSupport;
+using Bit.Bsync.Tests.TestSupport;
 using Microsoft.Data.SqlClient;
 
-namespace Bsync.Tests.SqlServer;
+namespace Bit.Bsync.Tests.SqlServer;
 
 /// <summary>A fresh database on the server named by <c>BSYNC_SQLSERVER</c>, dropped on dispose.</summary>
 public sealed class SqlServerDatabase : IAsyncDisposable
@@ -52,19 +51,19 @@ public sealed class SqlServerDatabase : IAsyncDisposable
     /// <summary>The connection string with its own pool, as a second server process would have.</summary>
     public string SecondProcessConnectionString => new SqlConnectionStringBuilder(ConnectionString) { ApplicationName = "bsync-second" }.ConnectionString;
 
-    public Task<SqlServerSyncAuthority<Note>> AuthorityAsync(
+    public Task<BsyncSqlServerSyncAuthority<Note>> AuthorityAsync(
         string collection = "notes",
         string? connectionString = null,
-        Func<SqlServerSyncAuthorityOptions<Note>, SqlServerSyncAuthorityOptions<Note>>? configure = null)
+        Func<BsyncSqlServerSyncAuthorityOptions<Note>, BsyncSqlServerSyncAuthorityOptions<Note>>? configure = null)
     {
-        var options = new SqlServerSyncAuthorityOptions<Note>
+        var options = new BsyncSqlServerSyncAuthorityOptions<Note>
         {
             ConnectionString = connectionString ?? ConnectionString,
             DocumentType = NoteJsonContext.Default.Note,
             Collection = collection,
-            PhysicalClock = Clocks.SystemPhysicalClock.Instance,
+            PhysicalClock = BsyncSystemPhysicalClock.Instance,
         };
-        return SqlServerSyncAuthority<Note>.CreateAsync(configure is null ? options : configure(options));
+        return BsyncSqlServerSyncAuthority<Note>.CreateAsync(configure is null ? options : configure(options));
     }
 
     public async Task<SqlConnection> OpenAsync()
@@ -102,8 +101,8 @@ public sealed class SqlServerDatabase : IAsyncDisposable
     }
 }
 
-/// <summary>One database per test class.</summary>
-public sealed class SqlServerFixture : Xunit.IAsyncLifetime
+/// <summary>One database per test class, created in [ClassInitialize] and dropped in [ClassCleanup].</summary>
+public sealed class SqlServerFixture
 {
     public SqlServerDatabase Database { get; private set; } = null!;
 

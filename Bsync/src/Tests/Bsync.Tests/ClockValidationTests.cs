@@ -1,128 +1,128 @@
-using Bsync.Clocks;
-using Bsync.Tests.TestSupport;
-using Xunit;
+using Bit.Bsync.Tests.TestSupport;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests;
+namespace Bit.Bsync.Tests;
 
 /// <summary>HLC field validation, canonical encoding, overflow and restart behaviour (I12).</summary>
+[TestClass]
 public sealed class ClockValidationTests
 {
-    [Theory(DisplayName = "T22 I12: malformed encodings are rejected")]
-    [InlineData("")]
-    [InlineData("1:2:3")]
-    [InlineData("00000000000100:000001:node")]      // 14-digit wall
-    [InlineData("000000000001000:00001:node")]      // 5-digit counter
-    [InlineData("+00000000001000:000001:node")]
-    [InlineData(" 00000000001000:000001:node")]
-    [InlineData("000000000001000:000001:no de")]
-    [InlineData("000000000001000:000001:nöde")]
-    [InlineData("000000000001000:-00001:node")]
+    [TestMethod(DisplayName = "T22 I12: malformed encodings are rejected")]
+    [DataRow("")]
+    [DataRow("1:2:3")]
+    [DataRow("00000000000100:000001:node")]      // 14-digit wall
+    [DataRow("000000000001000:00001:node")]      // 5-digit counter
+    [DataRow("+00000000001000:000001:node")]
+    [DataRow(" 00000000001000:000001:node")]
+    [DataRow("000000000001000:000001:no de")]
+    [DataRow("000000000001000:000001:nöde")]
+    [DataRow("000000000001000:-00001:node")]
     public void MalformedEncodingsRejected(string encoded)
     {
-        Assert.False(HlcTimestamp.TryParse(encoded, out _));
-        Assert.Throws<FormatException>(() => HlcTimestamp.Parse(encoded));
+        Assert.IsFalse(BsyncHlcTimestamp.TryParse(encoded, out _));
+        Assert.ThrowsExactly<FormatException>(() => BsyncHlcTimestamp.Parse(encoded));
     }
 
-    [Theory(DisplayName = "T22 I12: out-of-range fields are rejected")]
-    [InlineData(-1L, 0, "n")]
-    [InlineData(HlcTimestamp.MaxWallTime + 1, 0, "n")]
-    [InlineData(0L, -1, "n")]
-    [InlineData(0L, HlcTimestamp.MaxCounter + 1, "n")]
+    [TestMethod(DisplayName = "T22 I12: out-of-range fields are rejected")]
+    [DataRow(-1L, 0, "n")]
+    [DataRow(BsyncHlcTimestamp.MaxWallTime + 1, 0, "n")]
+    [DataRow(0L, -1, "n")]
+    [DataRow(0L, BsyncHlcTimestamp.MaxCounter + 1, "n")]
     public void OutOfRangeFieldsRejected(long wall, int counter, string node)
     {
-        Assert.Throws<ArgumentOutOfRangeException>(() => new HlcTimestamp(wall, counter, node));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => new BsyncHlcTimestamp(wall, counter, node));
     }
 
-    [Theory(DisplayName = "T22 I12: invalid node ids are rejected")]
-    [InlineData("has space")]
-    [InlineData("colon:node")]
-    [InlineData("ünïcode")]
+    [TestMethod(DisplayName = "T22 I12: invalid node ids are rejected")]
+    [DataRow("has space")]
+    [DataRow("colon:node")]
+    [DataRow("ünïcode")]
     public void InvalidNodesRejected(string node)
     {
-        Assert.Throws<ArgumentException>(() => new HlcTimestamp(1, 0, node));
-        Assert.Throws<ArgumentException>(() => new HybridLogicalClock(node));
+        Assert.ThrowsExactly<ArgumentException>(() => new BsyncHlcTimestamp(1, 0, node));
+        Assert.ThrowsExactly<ArgumentException>(() => new BsyncHybridLogicalClock(node));
     }
 
-    [Fact(DisplayName = "I12: an empty node is valid only for timestamps, and default equals MinValue")]
+    [TestMethod(DisplayName = "I12: an empty node is valid only for timestamps, and default equals MinValue")]
     public void DefaultEqualsMinValue()
     {
-        Assert.Equal(HlcTimestamp.MinValue, default);
-        Assert.Equal(HlcTimestamp.MinValue, new HlcTimestamp(0, 0, string.Empty));
-        Assert.Equal(HlcTimestamp.MinValue, HlcTimestamp.Parse(default(HlcTimestamp).Encode()));
-        Assert.Throws<ArgumentException>(() => new HybridLogicalClock(string.Empty));
+        Assert.AreEqual(BsyncHlcTimestamp.MinValue, default);
+        Assert.AreEqual(BsyncHlcTimestamp.MinValue, new BsyncHlcTimestamp(0, 0, string.Empty));
+        Assert.AreEqual(BsyncHlcTimestamp.MinValue, BsyncHlcTimestamp.Parse(default(BsyncHlcTimestamp).Encode()));
+        Assert.ThrowsExactly<ArgumentException>(() => new BsyncHybridLogicalClock(string.Empty));
     }
 
-    [Theory(DisplayName = "T24 I12: encoded ordinal order equals numeric order (seeded property)")]
-    [InlineData(1)]
-    [InlineData(2)]
-    [InlineData(3)]
+    [TestMethod(DisplayName = "T24 I12: encoded ordinal order equals numeric order (seeded property)")]
+    [DataRow(1)]
+    [DataRow(2)]
+    [DataRow(3)]
     public void EncodedOrderMatchesCompareTo(int seed)
     {
         var random = new Random(seed);
         string[] nodes = ["a", "a-b", "a.b", "A", "z", "0", "~", "node-01", "node-1"];
-        var stamps = Enumerable.Range(0, 400).Select(_ => new HlcTimestamp(
-            random.Next(3) == 0 ? random.NextInt64(0, HlcTimestamp.MaxWallTime + 1) : random.Next(1_000, 1_004),
-            random.Next(3) == 0 ? random.Next(0, HlcTimestamp.MaxCounter + 1) : random.Next(0, 3),
+        var stamps = Enumerable.Range(0, 400).Select(_ => new BsyncHlcTimestamp(
+            random.Next(3) == 0 ? random.NextInt64(0, BsyncHlcTimestamp.MaxWallTime + 1) : random.Next(1_000, 1_004),
+            random.Next(3) == 0 ? random.Next(0, BsyncHlcTimestamp.MaxCounter + 1) : random.Next(0, 3),
             nodes[random.Next(nodes.Length)])).ToList();
 
         foreach (var x in stamps)
         {
-            Assert.Equal(x, HlcTimestamp.Parse(x.Encode()));
+            Assert.AreEqual(x, BsyncHlcTimestamp.Parse(x.Encode()));
             foreach (var y in stamps.Take(40))
             {
-                Assert.Equal(Math.Sign(x.CompareTo(y)), Math.Sign(string.CompareOrdinal(x.Encode(), y.Encode())));
+                Assert.AreEqual(Math.Sign(x.CompareTo(y)), Math.Sign(string.CompareOrdinal(x.Encode(), y.Encode())));
             }
         }
     }
 
-    [Fact(DisplayName = "T21 I12: Now stays monotonic across counter overflow with a frozen physical clock")]
+    [TestMethod(DisplayName = "T21 I12: Now stays monotonic across counter overflow with a frozen physical clock")]
     public void NowCarriesOverflowIntoWallTime()
     {
-        var clock = new HybridLogicalClock("a", new ManualClock(1_000), highWaterMark: new HlcTimestamp(1_000, HlcTimestamp.MaxCounter - 1, "a"));
+        var clock = new BsyncHybridLogicalClock("a", new ManualClock(1_000), highWaterMark: new BsyncHlcTimestamp(1_000, BsyncHlcTimestamp.MaxCounter - 1, "a"));
 
         var a = clock.Now();
         var b = clock.Now();
 
-        Assert.Equal(new HlcTimestamp(1_000, HlcTimestamp.MaxCounter, "a"), a);
-        Assert.Equal(new HlcTimestamp(1_001, 0, "a"), b);
+        Assert.AreEqual(new BsyncHlcTimestamp(1_000, BsyncHlcTimestamp.MaxCounter, "a"), a);
+        Assert.AreEqual(new BsyncHlcTimestamp(1_001, 0, "a"), b);
     }
 
-    [Fact(DisplayName = "T23 I12: a seeded clock issues timestamps above its high-water mark")]
+    [TestMethod(DisplayName = "T23 I12: a seeded clock issues timestamps above its high-water mark")]
     public void SeededClockIsAboveHighWater()
     {
-        var seed = new HlcTimestamp(5_000, 7, "a");
-        var clock = new HybridLogicalClock("a", new ManualClock(1_000), highWaterMark: seed);
-        Assert.True(clock.Now() > seed);
-        Assert.True(clock.Last > seed);
+        var seed = new BsyncHlcTimestamp(5_000, 7, "a");
+        var clock = new BsyncHybridLogicalClock("a", new ManualClock(1_000), highWaterMark: seed);
+        Assert.IsTrue(clock.Now() > seed);
+        Assert.IsTrue(clock.Last > seed);
     }
 
-    [Fact(DisplayName = "T21 I12: a configured drift bound rejects far-future remote timestamps")]
+    [TestMethod(DisplayName = "T21 I12: a configured drift bound rejects far-future remote timestamps")]
     public void DriftBound()
     {
-        var clock = new HybridLogicalClock("a", new ManualClock(1_000), maxForwardDrift: TimeSpan.FromSeconds(1));
+        var clock = new BsyncHybridLogicalClock("a", new ManualClock(1_000), maxForwardDrift: TimeSpan.FromSeconds(1));
 
-        Assert.Throws<ClockDriftException>(() => clock.Update(new HlcTimestamp(10_000, 0, "b")));
-        Assert.Equal(0, clock.Last.WallTime); // state unchanged
-        Assert.Equal(1_500, clock.Update(new HlcTimestamp(1_500, 0, "b")).WallTime);
+        Assert.ThrowsExactly<BsyncClockDriftException>(() => clock.Update(new BsyncHlcTimestamp(10_000, 0, "b")));
+        Assert.AreEqual(0, clock.Last.WallTime); // state unchanged
+        Assert.AreEqual(1_500, clock.Update(new BsyncHlcTimestamp(1_500, 0, "b")).WallTime);
     }
 
-    [Fact(DisplayName = "T21 I12: a backward physical jump does not regress")]
+    [TestMethod(DisplayName = "T21 I12: a backward physical jump does not regress")]
     public void BackwardJump()
     {
         var physical = new ManualClock(5_000);
-        var clock = new HybridLogicalClock("a", physical);
+        var clock = new BsyncHybridLogicalClock("a", physical);
         var first = clock.Now();
         physical.Set(1);
-        Assert.True(clock.Now() > first);
+        Assert.IsTrue(clock.Now() > first);
     }
 
-    [Fact(DisplayName = "I12: timestamps round-trip through the default JSON cloner")]
+    [TestMethod(DisplayName = "I12: timestamps round-trip through the default JSON cloner")]
     public void JsonRoundTrip()
     {
-        var note = new Note { Id = "n", UpdatedAt = new HlcTimestamp(123, 4, "node-x") };
+        var note = new Note { Id = "n", UpdatedAt = new BsyncHlcTimestamp(123, 4, "node-x") };
 #pragma warning disable IL2026, IL3050
-        var copy = Documents.DocumentCloner.JsonClone(note);
+        var copy = BsyncDocumentCloner.JsonClone(note);
 #pragma warning restore IL2026, IL3050
-        Assert.Equal(note.UpdatedAt, copy.UpdatedAt);
+        Assert.AreEqual(note.UpdatedAt, copy.UpdatedAt);
     }
 }

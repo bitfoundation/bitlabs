@@ -1,32 +1,31 @@
 using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
-using Bsync.Client;
-using Bsync.Diagnostics;
 using Microsoft.Extensions.Time.Testing;
-using Xunit;
-using Document = Bsync.Tests.SessionExecutionTests.Document;
-using Store = Bsync.Tests.SessionExecutionTests.Store;
-using Lease = Bsync.Tests.SessionExecutionTests.Lease;
-using TestTransport = Bsync.Tests.SessionExecutionTests.Transport;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Document = Bit.Bsync.Tests.SessionExecutionTests.Document;
+using Store = Bit.Bsync.Tests.SessionExecutionTests.Store;
+using Lease = Bit.Bsync.Tests.SessionExecutionTests.Lease;
+using TestTransport = Bit.Bsync.Tests.SessionExecutionTests.Transport;
 
-namespace Bsync.Tests;
+namespace Bit.Bsync.Tests;
 
-[Collection("Execution budgets")]
+[TestClass]
+[DoNotParallelize]
 public sealed class SessionOwnershipTests
 {
     private static TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private static SyncSession<Document> Session(Store store, TestTransport transport,
+    private static BsyncSession<Document> Session(Store store, TestTransport transport,
         Func<string, CancellationToken, Task<IAsyncDisposable?>> acquire, TimeProvider? time = null) => new(new()
     {
-        OpenReplica = (_, _) => Task.FromResult(new LocalReplica<Document>(store, "node")),
+        OpenReplica = (_, _) => Task.FromResult(new BsyncLocalReplica<Document>(store, "node")),
         CreateTransport = _ => transport, AcquireLease = acquire,
         Cloner = d => new Document { Id = d.Id, UpdatedAt = d.UpdatedAt, Deleted = d.Deleted },
         TimeProvider = time ?? TimeProvider.System, Interval = TimeSpan.FromHours(1), FollowerRefresh = TimeSpan.FromHours(1),
     });
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task IdleLossWakesWithoutAdvancingTimeAndReleasesBeforeReacquiring(bool denied)
     {
         using var metrics = new Stops(); var first = new Lease(); var next = new Lease(); var acquisitions = 0;
@@ -34,19 +33,19 @@ public sealed class SessionOwnershipTests
         await using var session = Session(new(), new(), (_, _) =>
         {
             if (Interlocked.Increment(ref acquisitions) == 1) return Task.FromResult<IAsyncDisposable?>(first);
-            Assert.True(first.Disposed); replaced.TrySetResult();
+            Assert.IsTrue(first.Disposed); replaced.TrySetResult();
             return Task.FromResult<IAsyncDisposable?>(denied ? null : next);
         }, time);
-        session.Changed += () => { if (session.Status.State == SyncState.Synced) settled.TrySetResult(); };
+        session.Changed += () => { if (session.Status.State == BsyncState.Synced) settled.TrySetResult(); };
         await session.GetEngineAsync("private-account"); await settled.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await first.Cancellation.CancelAsync();
         await replaced.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await session.StopAsync();
-        Assert.Equal(2, acquisitions); Assert.Equal(!denied, next.Disposed);
-        Assert.Equal("lease_lost", Assert.Single(metrics.Reasons));
+        Assert.AreEqual(2, acquisitions); Assert.AreEqual(!denied, next.Disposed);
+        Assert.AreEqual("lease_lost", Assert.ContainsSingle(metrics.Reasons));
     }
 
-    [Fact]
+    [TestMethod]
     public async Task PausedLossIsObservedOnceWithoutResumingOrPolling()
     {
         using var metrics = new Stops(); var first = new Lease(); var next = new Lease(); var acquisitions = 0;
@@ -60,8 +59,8 @@ public sealed class SessionOwnershipTests
         }, new FakeTimeProvider());
         session.Changed += () =>
         {
-            if (session.Status.State == SyncState.Synced) synced.TrySetResult();
-            if (session.Status.State == SyncState.Paused) paused.TrySetResult();
+            if (session.Status.State == BsyncState.Synced) synced.TrySetResult();
+            if (session.Status.State == BsyncState.Paused) paused.TrySetResult();
         };
         await session.GetEngineAsync("private-account"); await synced.Task.WaitAsync(TimeSpan.FromSeconds(5));
         session.Pause(); session.RequestSync(); await paused.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -69,19 +68,19 @@ public sealed class SessionOwnershipTests
         await lossRead.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var counts = Volatile.Read(ref store.Counts);
         await Task.Delay(100); // An incorrect repeated loss notification would spin while paused.
-        Assert.Equal(counts, Volatile.Read(ref store.Counts)); Assert.Equal(pulls, transport.Pulls); Assert.Equal(1, acquisitions);
-        Assert.Equal(SyncState.Paused, session.Status.State); Assert.Equal("lease_lost", Assert.Single(metrics.Reasons));
+        Assert.AreEqual(counts, Volatile.Read(ref store.Counts)); Assert.AreEqual(pulls, transport.Pulls); Assert.AreEqual(1, acquisitions);
+        Assert.AreEqual(BsyncState.Paused, session.Status.State); Assert.AreEqual("lease_lost", Assert.ContainsSingle(metrics.Reasons));
         session.Resume(); await resumed.Task.WaitAsync(TimeSpan.FromSeconds(5)); await session.StopAsync();
-        Assert.True(first.Disposed); Assert.True(next.Disposed); Assert.Single(metrics.Reasons);
+        Assert.IsTrue(first.Disposed); Assert.IsTrue(next.Disposed); Assert.ContainsSingle(metrics.Reasons);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task OwnershipLossCannotBypassServerRetryAfter()
     {
         using var metrics = new Stops(); var lease = new Lease(); var time = new TimerClock(); var acquisitions = 0;
         var retried = Signal(); var retry = TimeSpan.FromMinutes(10);
         time.Observe = delay => delay == retry;
-        var transport = new TestTransport { OnPull = _ => throw new SyncTransportException("unavailable", "retry later", true, retry) };
+        var transport = new TestTransport { OnPull = _ => throw new BsyncTransportException("unavailable", "retry later", true, retry) };
         await using var session = Session(new(), transport, (_, _) =>
         {
             if (Interlocked.Increment(ref acquisitions) == 1) return Task.FromResult<IAsyncDisposable?>(lease);
@@ -89,25 +88,25 @@ public sealed class SessionOwnershipTests
         }, time);
         await session.GetEngineAsync("private-account"); await time.TimerCreated.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await lease.Cancellation.CancelAsync(); time.Advance(TimeSpan.FromMinutes(9));
-        Assert.False(retried.Task.IsCompleted); Assert.Equal(1, acquisitions); Assert.Equal(1, transport.Pulls);
+        Assert.IsFalse(retried.Task.IsCompleted); Assert.AreEqual(1, acquisitions); Assert.AreEqual(1, transport.Pulls);
         time.Advance(TimeSpan.FromMinutes(1)); await retried.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        await session.StopAsync(); Assert.True(lease.Disposed); Assert.Equal("lease_lost", Assert.Single(metrics.Reasons));
+        await session.StopAsync(); Assert.IsTrue(lease.Disposed); Assert.AreEqual("lease_lost", Assert.ContainsSingle(metrics.Reasons));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task NormalShutdownOrSuspensionDetachesBeforeLeaseDisposal(bool suspend)
     {
         using var metrics = new Stops(); var lease = new Lease(); var synced = Signal();
         await using var session = Session(new(), new(), (_, _) => Task.FromResult<IAsyncDisposable?>(lease));
-        session.Changed += () => { if (session.Status.State == SyncState.Synced) synced.TrySetResult(); };
+        session.Changed += () => { if (session.Status.State == BsyncState.Synced) synced.TrySetResult(); };
         await session.GetEngineAsync("private-account"); await synced.Task.WaitAsync(TimeSpan.FromSeconds(5));
         if (suspend) await session.SetReplicationEnabledAsync(false); else await session.StopAsync();
-        Assert.True(lease.Disposed); Assert.True(lease.Lost.IsCancellationRequested); Assert.Empty(metrics.Reasons);
+        Assert.IsTrue(lease.Disposed); Assert.IsTrue(lease.Lost.IsCancellationRequested); Assert.IsEmpty(metrics.Reasons);
     }
 
-    [Fact]
+    [TestMethod]
     public async Task ActiveRunLossHasSeparateOwnershipAndRunObservations()
     {
         using var metrics = new Stops(); var lease = new Lease(); var entered = Signal();
@@ -117,17 +116,17 @@ public sealed class SessionOwnershipTests
         await session.GetEngineAsync("private-account"); await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await lease.Cancellation.CancelAsync(); await metrics.RunObserved.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await session.StopAsync();
-        Assert.Equal("lease_lost", Assert.Single(metrics.Reasons)); Assert.Equal("lease_lost", Assert.Single(metrics.RunReasons));
+        Assert.AreEqual("lease_lost", Assert.ContainsSingle(metrics.Reasons)); Assert.AreEqual("lease_lost", Assert.ContainsSingle(metrics.RunReasons));
     }
 
-    [Fact]
+    [TestMethod]
     public async Task AlreadyLostAcquisitionIsNotAnAdmittedOwnershipLifetime()
     {
         using var metrics = new Stops(); var lease = new Lease(); lease.Cancellation.Cancel(); var follower = Signal();
         await using var session = Session(new(), new(), (_, _) => Task.FromResult<IAsyncDisposable?>(lease));
-        session.Changed += () => { if (session.Status.State == SyncState.Follower) follower.TrySetResult(); };
+        session.Changed += () => { if (session.Status.State == BsyncState.Follower) follower.TrySetResult(); };
         await session.GetEngineAsync("private-account"); await follower.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        await session.StopAsync(); Assert.Empty(metrics.Reasons); Assert.True(lease.Disposed);
+        await session.StopAsync(); Assert.IsEmpty(metrics.Reasons); Assert.IsTrue(lease.Disposed);
     }
 
     private sealed class TimerClock : TimeProvider
@@ -152,13 +151,13 @@ public sealed class SessionOwnershipTests
         public Stops()
         {
             _listener.InstrumentPublished = (i, l) =>
-            { if (i.Meter.Name == SyncDiagnostics.SourceName && i.Name == "bsync.execution.stops") l.EnableMeasurementEvents(i); };
+            { if (i.Meter.Name == BsyncDiagnostics.SourceName && i.Name == "bsync.execution.stops") l.EnableMeasurementEvents(i); };
             _listener.SetMeasurementEventCallback<long>((_, value, tags, _) =>
             {
                 var all = tags.ToArray();
                 var operation = all.Single(t => t.Key == "bsync.operation").Value;
                 if (operation is not ("session_ownership" or "session_run")) return;
-                Assert.Equal(1, value); Assert.Equal(2, all.Length);
+                Assert.AreEqual(1, value); Assert.AreEqual(2, all.Length);
                 var reason = (string)all.Single(t => t.Key == "bsync.reason").Value!;
                 if (Equals(operation, "session_ownership")) Reasons.Enqueue(reason);
                 else { RunReasons.Enqueue(reason); RunObserved.TrySetResult(); }

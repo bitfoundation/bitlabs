@@ -1,14 +1,14 @@
 using System.Net;
 using System.Security.Cryptography;
-using Bsync.Blobs;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests;
+namespace Bit.Bsync.Tests;
 
 /// <summary>
-/// Plan item B1: a download appends whole chunks of <see cref="HttpBlobTransferOptions.ChunkSize"/>, not whatever one
+/// Plan item B1: a download appends whole chunks of <see cref="BsyncHttpBlobTransferOptions.ChunkSize"/>, not whatever one
 /// socket read returns, and bytes received before a connection drops are still kept for resuming.
 /// </summary>
+[TestClass]
 public sealed class HttpBlobDownloadChunkingTests : IDisposable
 {
     private readonly string _root = Directory.CreateTempSubdirectory("bsync-b1-").FullName;
@@ -79,7 +79,7 @@ public sealed class HttpBlobDownloadChunkingTests : IDisposable
     }
 
     /// <summary>Counts appended pieces.</summary>
-    private sealed class Counting(IBlobCache inner) : IBlobCache
+    private sealed class Counting(IBsyncBlobCache inner) : IBsyncBlobCache
     {
         public List<int> Appends { get; } = [];
 
@@ -107,7 +107,7 @@ public sealed class HttpBlobDownloadChunkingTests : IDisposable
     }
 
     /// <summary>Reports a size for content whose bytes are gone, as a store whose size record outlived its bytes does.</summary>
-    private sealed class StaleSize(IBlobCache inner, long size) : IBlobCache
+    private sealed class StaleSize(IBsyncBlobCache inner, long size) : IBsyncBlobCache
     {
         public async Task<long?> SizeAsync(string sha256, CancellationToken cancellationToken = default) => await inner.SizeAsync(sha256, cancellationToken) ?? size;
 
@@ -128,52 +128,52 @@ public sealed class HttpBlobDownloadChunkingTests : IDisposable
         public Task<IReadOnlyList<string>> ListAsync(CancellationToken cancellationToken = default) => inner.ListAsync(cancellationToken);
     }
 
-    private static HttpBlobTransfer Transfer(HttpMessageHandler server, int chunkSize) =>
-        new(new HttpClient(server) { BaseAddress = new Uri("http://localhost/") }, new HttpBlobTransferOptions { ChunkSize = chunkSize, DirectUploads = false });
+    private static BsyncHttpBlobTransfer Transfer(HttpMessageHandler server, int chunkSize) =>
+        new(new HttpClient(server) { BaseAddress = new Uri("http://localhost/") }, new BsyncHttpBlobTransferOptions { ChunkSize = chunkSize, DirectUploads = false });
 
-    [Fact(DisplayName = "B1: a download that arrives in small reads is appended in whole chunks")]
+    [TestMethod(DisplayName = "B1: a download that arrives in small reads is appended in whole chunks")]
     public async Task AppendsWholeChunks()
     {
         var content = RandomNumberGenerator.GetBytes(100_000);
         var sha256 = Convert.ToHexStringLower(SHA256.HashData(content));
-        var cache = new Counting(new FileBlobCache(Path.Combine(_root, "cache")));
+        var cache = new Counting(new BsyncFileBlobCache(Path.Combine(_root, "cache")));
 
         var received = await Transfer(new Server(content, perRead: 1_000), chunkSize: 32_768).DownloadAsync(cache, sha256, content.Length);
 
-        Assert.Equal(content.Length, received);
-        Assert.Equal([32_768, 32_768, 32_768, 1_696], cache.Appends);
+        Assert.AreEqual(content.Length, received);
+        Assert.AreSequenceEqual([32_768, 32_768, 32_768, 1_696], cache.Appends);
     }
 
-    [Fact(DisplayName = "B1: bytes received before the connection drops are kept, and the download resumes from them")]
+    [TestMethod(DisplayName = "B1: bytes received before the connection drops are kept, and the download resumes from them")]
     public async Task KeepsBytesBeforeADrop()
     {
         var content = RandomNumberGenerator.GetBytes(100_000);
         var sha256 = Convert.ToHexStringLower(SHA256.HashData(content));
-        var cache = new Counting(new FileBlobCache(Path.Combine(_root, "cache")));
+        var cache = new Counting(new BsyncFileBlobCache(Path.Combine(_root, "cache")));
 
-        await Assert.ThrowsAnyAsync<IOException>(() => Transfer(new Server(content, perRead: 1_000, failAfter: 50_000), chunkSize: 32_768).DownloadAsync(cache, sha256, content.Length));
+        await Assert.ThrowsAsync<IOException>(() => Transfer(new Server(content, perRead: 1_000, failAfter: 50_000), chunkSize: 32_768).DownloadAsync(cache, sha256, content.Length));
         var kept = await cache.PartialLengthAsync(sha256);
         var resumed = await Transfer(new Server(content, perRead: 1_000), chunkSize: 32_768).DownloadAsync(cache, sha256, content.Length);
 
-        Assert.Equal(50_000, kept);
-        Assert.Equal(50_000, resumed);
+        Assert.AreEqual(50_000, kept);
+        Assert.AreEqual(50_000, resumed);
         await using var read = (await cache.OpenReadAsync(sha256))!;
         var copy = new MemoryStream();
         await read.CopyToAsync(copy);
-        Assert.Equal(content, copy.ToArray());
+        Assert.AreSequenceEqual(content, copy.ToArray());
     }
 
-    [Fact(DisplayName = "B4: content whose size is still recorded but whose bytes are gone is downloaded again")]
+    [TestMethod(DisplayName = "B4: content whose size is still recorded but whose bytes are gone is downloaded again")]
     public async Task RecordedSizeWithoutBytesDownloads()
     {
         var content = RandomNumberGenerator.GetBytes(10_000);
         var sha256 = Convert.ToHexStringLower(SHA256.HashData(content));
-        var cache = new StaleSize(new FileBlobCache(Path.Combine(_root, "cache")), content.Length);
+        var cache = new StaleSize(new BsyncFileBlobCache(Path.Combine(_root, "cache")), content.Length);
 
         var received = await Transfer(new Server(content, perRead: 4_096), chunkSize: 32_768).DownloadAsync(cache, sha256, content.Length);
 
-        Assert.Equal(content.Length, received);
+        Assert.AreEqual(content.Length, received);
         await using var read = (await cache.OpenReadAsync(sha256))!;
-        Assert.Equal(content.Length, read.Length);
+        Assert.AreEqual(content.Length, read.Length);
     }
 }

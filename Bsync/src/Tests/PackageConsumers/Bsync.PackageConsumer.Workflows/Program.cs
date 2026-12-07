@@ -1,5 +1,4 @@
-using Bsync.Server.SqlServer.Workflows;
-using Bsync.Server.AspNetCore;
+using Bit.Bsync;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -17,15 +16,15 @@ try
     await connection.OpenAsync();
     async Task Sql(string sql) => await new SqlCommand(sql, connection).ExecuteNonQueryAsync();
     await Sql($"ALTER DATABASE [{database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [{database}] SET CHANGE_TRACKING=ON (CHANGE_RETENTION=2 DAYS,AUTO_CLEANUP=ON);");
-    await Sql(SqlServerCommandLedger.MigrationSql);
-    await Sql(SqlServerProjectionOutbox.MigrationSql);
-    await Sql(SqlServerChangeTrackingCapture.MigrationSql);
-    await new ExternalEffectOutbox(configured).InitializeAsync();
+    await Sql(BsyncSqlServerCommandLedger.MigrationSql);
+    await Sql(BsyncSqlServerProjectionOutbox.MigrationSql);
+    await Sql(BsyncSqlServerChangeTrackingCapture.MigrationSql);
+    await new BsyncExternalEffectOutbox(configured).InitializeAsync();
     await Sql("CREATE TABLE dbo.Notes(Id int NOT NULL PRIMARY KEY, Body nvarchar(256) NOT NULL); ALTER TABLE dbo.Notes ENABLE CHANGE_TRACKING; CREATE TABLE dbo.ReadModel(Id int NOT NULL PRIMARY KEY, Body nvarchar(256) NOT NULL);");
-    var projections = new SqlServerProjectionOutbox(configured, "notes-v1");
+    var projections = new BsyncSqlServerProjectionOutbox(configured, "notes-v1");
     await using (var transaction = connection.BeginTransaction())
     {
-        var result = await SqlServerCommandLedger.ExecuteAsync(connection, transaction, "team", "create-note", "authorized-actor", "{\"id\":1}", DateTimeOffset.UtcNow.AddDays(1), async ct =>
+        var result = await BsyncSqlServerCommandLedger.ExecuteAsync(connection, transaction, "team", "create-note", "authorized-actor", "{\"id\":1}", DateTimeOffset.UtcNow.AddDays(1), async ct =>
         {
             await new SqlCommand("INSERT dbo.Notes VALUES(1,N'hello')", connection, transaction).ExecuteNonQueryAsync(ct);
             await projections.RequestAsync(connection, transaction, "team", "1", ct);
@@ -36,14 +35,14 @@ try
     }
     await using (var transaction = connection.BeginTransaction())
     {
-        var replay = await SqlServerCommandLedger.ExecuteAsync(connection, transaction, "team", "create-note", "authorized-actor", "{\"id\":1}", DateTimeOffset.UtcNow.AddDays(1), _ => throw new InvalidOperationException("Replay executed domain code."));
+        var replay = await BsyncSqlServerCommandLedger.ExecuteAsync(connection, transaction, "team", "create-note", "authorized-actor", "{\"id\":1}", DateTimeOffset.UtcNow.AddDays(1), _ => throw new InvalidOperationException("Replay executed domain code."));
         if (!replay.Replayed || replay.Result != "created") throw new InvalidOperationException("Lost durable result.");
         await transaction.CommitAsync();
     }
     // This neutral read model has no Bsync feed. A feed publisher calls AcquirePublicationLockAsync here, first.
     await projections.DrainAsync((_, _, _, _) => Task.CompletedTask, async (c, tx, _, _, ct) =>
         await new SqlCommand("DELETE dbo.ReadModel; INSERT dbo.ReadModel SELECT * FROM dbo.Notes", c, tx).ExecuteNonQueryAsync(ct));
-    var capture = new SqlServerChangeTrackingCapture(configured, "notes", "external-restore-epoch-1", "projection-v1", [new("dbo", "Notes", "Id")]);
+    var capture = new BsyncSqlServerChangeTrackingCapture(configured, "notes", "external-restore-epoch-1", "projection-v1", [new("dbo", "Notes", "Id")]);
     await capture.StageAsync();
     await capture.PublishAsync(async (c, tx, batch, ct) =>
     {
@@ -53,7 +52,7 @@ try
     if ((int)(await new SqlCommand("SELECT COUNT(*) FROM dbo.ReadModel", connection).ExecuteScalarAsync())! != 1) throw new InvalidOperationException("Publication missing.");
     // Large resnapshots keep host-owned rows isolated by generation until one complete-scope activation.
     await Sql("CREATE TABLE dbo.GenerationNotes(Generation uniqueidentifier NOT NULL, Id int NOT NULL, Body nvarchar(256) NOT NULL, PRIMARY KEY(Generation,Id))");
-    async Task BuildGeneration(SqlConnection c, SqlTransaction tx, Guid id, IReadOnlyList<ChangeTrackingSourceKey> keys, CancellationToken ct)
+    async Task BuildGeneration(SqlConnection c, SqlTransaction tx, Guid id, IReadOnlyList<BsyncChangeTrackingSourceKey> keys, CancellationToken ct)
     {
         foreach (var key in keys)
         {
@@ -75,9 +74,9 @@ try
     var observed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     var builder = Host.CreateApplicationBuilder();
     builder.Services.AddSingleton(capture);
-    builder.Services.AddBsyncWorkflowWorker("capture-health", async (services, ct) =>
+    builder.Services.AddBitBsyncWorkflowWorker("capture-health", async (services, ct) =>
     {
-        var health = await services.GetRequiredService<SqlServerChangeTrackingCapture>().GetHealthAsync(ct);
+        var health = await services.GetRequiredService<BsyncSqlServerChangeTrackingCapture>().GetHealthAsync(ct);
         if (health.PublishedVersion is null || health.PendingBatchId is not null || health.RequiresResnapshot)
             throw new InvalidOperationException("Unexpected capture health.");
         observed.TrySetResult();

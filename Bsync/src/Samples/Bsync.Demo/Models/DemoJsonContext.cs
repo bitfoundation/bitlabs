@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace Bsync.Demo.Models;
+namespace Bit.Bsync.Demo.Models;
 
 /// <summary>
 /// Source-generated JSON metadata for <see cref="DemoNote"/>, so the demo never relies on

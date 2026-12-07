@@ -1,19 +1,17 @@
-using Bsync.Storage;
-using Bsync.Testing;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.Conformance;
+namespace Bit.Bsync.Tests.Conformance;
 
 /// <summary>
-/// Runs the shared <see cref="LocalStoreConformance"/> cases (also run in browsers for IndexedDB) against a
+/// Runs the shared <see cref="BsyncLocalStoreConformance"/> cases (also run in browsers for IndexedDB) against a
 /// provider. A provider is not supported until every case passes.
 /// </summary>
 public abstract class LocalStoreConformanceTests
 {
-    public static TheoryData<string> CaseNames()
+    public static TestRows<string> CaseNames()
     {
-        var data = new TheoryData<string>();
-        foreach (var conformanceCase in LocalStoreConformance.Cases)
+        var data = new TestRows<string>();
+        foreach (var conformanceCase in BsyncLocalStoreConformance.Cases)
         {
             data.Add(conformanceCase.Name);
         }
@@ -21,10 +19,10 @@ public abstract class LocalStoreConformanceTests
         return data;
     }
 
-    public static TheoryData<string> IndexCaseNames()
+    public static TestRows<string> IndexCaseNames()
     {
-        var data = new TheoryData<string>();
-        foreach (var conformanceCase in LocalStoreIndexConformance.Cases)
+        var data = new TestRows<string>();
+        foreach (var conformanceCase in BsyncLocalStoreIndexConformance.Cases)
         {
             data.Add(conformanceCase.Name);
         }
@@ -33,18 +31,18 @@ public abstract class LocalStoreConformanceTests
     }
 
     /// <summary>Creates an empty store.</summary>
-    protected abstract Task<ILocalStore<ConformanceDocument>> CreateStoreAsync();
+    protected abstract Task<IBsyncLocalStore<BsyncConformanceDocument>> CreateStoreAsync();
 
-    /// <summary>Creates an empty store that maintains <see cref="LocalStoreIndexConformance.Indexes"/>.</summary>
-    protected abstract Task<ILocalStore<ConformanceDocument>> CreateIndexedStoreAsync();
+    /// <summary>Creates an empty store that maintains <see cref="BsyncLocalStoreIndexConformance.Indexes"/>.</summary>
+    protected abstract Task<IBsyncLocalStore<BsyncConformanceDocument>> CreateIndexedStoreAsync();
 
-    [Theory]
-    [MemberData(nameof(CaseNames))]
+    [TestMethod]
+    [DynamicData(nameof(CaseNames))]
     public Task Conformance(string name) =>
-        LocalStoreConformance.Cases.Single(c => c.Name == name).RunAsync(CreateStoreAsync);
+        BsyncLocalStoreConformance.Cases.Single(c => c.Name == name).RunAsync(CreateStoreAsync);
 
-    [Theory]
-    [MemberData(nameof(IndexCaseNames))]
+    [TestMethod]
+    [DynamicData(nameof(IndexCaseNames))]
     public Task IndexConformance(string name) =>
-        LocalStoreIndexConformance.Cases.Single(c => c.Name == name).RunAsync(CreateIndexedStoreAsync);
+        BsyncLocalStoreIndexConformance.Cases.Single(c => c.Name == name).RunAsync(CreateIndexedStoreAsync);
 }

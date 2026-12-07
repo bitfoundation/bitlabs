@@ -27,7 +27,7 @@ Set `ConnectionStrings__Tasks` for another SQL Server. The automated test is
 
 ## Give the sync client its own HttpClient
 
-Both clients create a dedicated `HttpClient` for `HttpSyncTransport`. Do not route sync requests through a general
+Both clients create a dedicated `HttpClient` for `BsyncHttpSyncTransport`. Do not route sync requests through a general
 purpose HTTP pipeline that retries, rewrites error bodies or converts failures to exceptions of its own: the transport
 reads `Retry-After` and the protocol's problem codes (`reset-required`, `upgrade-required`, `payload-too-large`, ...)
 from the original response, and a pipeline that hides them turns recoverable conditions into opaque failures. Adding a
@@ -45,7 +45,7 @@ the task authority with the registered handler:
 ```csharp
 var audience = await TaskAudiencePublication.CreateAuthorityAsync(connectionString);
 var dependent = new TaskAudienceProjection(audience);
-var tasks = await SqlServerSyncAuthority<TaskDocument>.CreateAsync(new()
+var tasks = await BsyncSqlServerSyncAuthority<TaskDocument>.CreateAsync(new()
 {
     ConnectionString = connectionString,
     Collection = TasksJson.Collection,
@@ -87,7 +87,7 @@ the application still owns lock ordering and authorization. No generic intercept
 
 Forward hints only after commit. The `tasks.Committed` subscription above covers standalone task pushes and the API.
 Enlisted intent pushes do not emit a task commit event; after the **outer intent** commit a host can send a scope-only
-hint (`new AuthorityCommit(commit.Scope, [])`) to Tasks and audience. Do not forward intent IDs as task IDs. Remove
+hint (`new BsyncAuthorityCommit(commit.Scope, [])`) to Tasks and audience. Do not forward intent IDs as task IDs. Remove
 subscriptions and dispose authorities on shutdown. Poll/catch-up remains required because hints can be lost.
 
 Replay of an unchanged API creation sends a hint without republishing; enabling a new dependent projection requires

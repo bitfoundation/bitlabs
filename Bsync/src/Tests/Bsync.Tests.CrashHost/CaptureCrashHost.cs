@@ -1,4 +1,4 @@
-using Bsync.Server.SqlServer.Workflows;
+using Bit.Bsync;
 using Microsoft.Data.SqlClient;
 
 internal static class CaptureCrashHost
@@ -6,7 +6,7 @@ internal static class CaptureCrashHost
     internal static async Task RunAsync(string phase)
     {
         var connection = Environment.GetEnvironmentVariable("BSYNC_CAPTURE_TEST_CONNECTION") ?? throw new InvalidOperationException("Missing private test database.");
-        var capture = new SqlServerChangeTrackingCapture(connection, "notes", "epoch", "v1", [new("dbo", "Source", "Id")]);
+        var capture = new BsyncSqlServerChangeTrackingCapture(connection, "notes", "epoch", "v1", [new("dbo", "Source", "Id")]);
         Console.WriteLine("starting");
         await capture.StageAsync();
         if (phase == "stage") { Console.WriteLine("staged"); await Task.Delay(Timeout.Infinite); }

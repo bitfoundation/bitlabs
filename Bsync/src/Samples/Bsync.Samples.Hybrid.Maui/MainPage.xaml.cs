@@ -1,7 +1,7 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Components.WebView;
 
-namespace Bsync.Samples.Hybrid.Maui;
+namespace Bit.Bsync.Samples.Hybrid.Maui;
 
 public partial class MainPage : ContentPage
 {

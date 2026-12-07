@@ -4,7 +4,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
-namespace Bsync.Tests.Http;
+namespace Bit.Bsync.Tests.Http;
 
 /// <summary>Authenticates from test headers; absent headers mean an anonymous caller.</summary>
 public sealed class TestAuthHandler(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)

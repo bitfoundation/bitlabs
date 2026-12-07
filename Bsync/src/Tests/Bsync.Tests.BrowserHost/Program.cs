@@ -1,4 +1,4 @@
-using Bsync.Tests.BrowserHost;
+using Bit.Bsync.Tests.BrowserHost;
 using Microsoft.AspNetCore.Components.WebAssembly.Hosting;
 using Microsoft.JSInterop;
 

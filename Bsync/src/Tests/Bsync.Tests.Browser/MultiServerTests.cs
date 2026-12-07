@@ -1,22 +1,30 @@
 using Microsoft.Playwright;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Npgsql;
-using Xunit;
 
-namespace Bsync.Tests.Browser;
+namespace Bit.Bsync.Tests.Browser;
 
 /// <summary>
 /// T24 I05 I06 I13: two server processes share one PostgreSQL database; browsers connected to different processes see
 /// each other's notes (commit hints cross processes through LISTEN/NOTIFY), and data survives a server restart.
 /// </summary>
-[Collection(BrowserCollection.Name)]
-public sealed class MultiServerTests(BrowserFixture fixture) : IAsyncLifetime
+[TestClass]
+// Every browser test class shares one host and one set of browsers, so they run one at a time.
+[DoNotParallelize]
+public sealed class MultiServerTests
 {
+    private readonly BrowserFixture _fixture = BrowserFixture.Shared;
+
+    [ClassInitialize]
+    public static Task StartBrowsersAsync(TestContext context) => BrowserFixture.StartAsync();
+
     private string _database = string.Empty;
     private SampleServer _one = null!;
     private SampleServer _two = null!;
 
-    public static TheoryData<string> Browsers() => new() { "chromium", "firefox", "webkit" };
+    public static TestRows<string> Browsers() => new() { "chromium", "firefox", "webkit" };
 
+    [TestInitialize]
     public async Task InitializeAsync()
     {
         if (Environment.GetEnvironmentVariable("BSYNC_POSTGRES") is not { Length: > 0 } admin)
@@ -42,6 +50,7 @@ public sealed class MultiServerTests(BrowserFixture fixture) : IAsyncLifetime
         await _two.StartAsync();
     }
 
+    [TestCleanup]
     public async Task DisposeAsync()
     {
         if (_database.Length == 0)
@@ -74,12 +83,13 @@ public sealed class MultiServerTests(BrowserFixture fixture) : IAsyncLifetime
         await Expect(page.GetByTestId("note-text").Filter(new() { HasText = text })).ToBeVisibleAsync();
     }
 
-    [PostgresTheory(DisplayName = "T24 I06 I13: devices on different server processes share notes through PostgreSQL; a server restart loses nothing")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "T24 I06 I13: devices on different server processes share notes through PostgreSQL; a server restart loses nothing")]
+    [PostgresCondition]
+    [DynamicData(nameof(Browsers))]
     public async Task TwoProcessesOneDatabase(string browser)
     {
-        var laptop = await (await fixture.BrowserAsync(browser)).NewContextAsync();
-        var phone = await (await fixture.BrowserAsync(browser)).NewContextAsync();
+        var laptop = await (await _fixture.BrowserAsync(browser)).NewContextAsync();
+        var phone = await (await _fixture.BrowserAsync(browser)).NewContextAsync();
         await using var _ = laptop;
         await using var __ = phone;
         var onLaptop = await OpenAsync(laptop, _one.Address);

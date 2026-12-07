@@ -1,29 +1,26 @@
-using Bsync.Clocks;
-using Bsync.Protocol;
-using Bsync.Server;
-using Bsync.Server.AspNetCore;
-using Bsync.Tests.TestSupport;
+using Bit.Bsync.Tests.TestSupport;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Logging;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.Http;
+namespace Bit.Bsync.Tests.Http;
 
 /// <summary>
 /// Plan item P3: hint streams subscribe to their authority through one hub keyed by scope, so a commit wakes only its
 /// scope's streams and opening a stream does not add a handler to the authority; a stream ends after its lifetime so the
 /// client re-authenticates.
 /// </summary>
+[TestClass]
 public sealed class HintFanOutTests
 {
     /// <summary>An authority whose commits the test raises, counting the handlers attached to it.</summary>
-    private sealed class Announcing(ISyncAuthority<Note> inner) : ISyncAuthority<Note>, ISyncCommitNotifier
+    private sealed class Announcing(IBsyncAuthority<Note> inner) : IBsyncAuthority<Note>, IBsyncCommitNotifier
     {
-        private Action<AuthorityCommit>? _committed;
+        private Action<BsyncAuthorityCommit>? _committed;
         public int Handlers;
 
-        public event Action<AuthorityCommit>? Committed
+        public event Action<BsyncAuthorityCommit>? Committed
         {
             add
             {
@@ -38,17 +35,17 @@ public sealed class HintFanOutTests
             }
         }
 
-        public AuthorityLimits Limits => inner.Limits;
+        public BsyncAuthorityLimits Limits => inner.Limits;
 
         public void Raise(string scope, IReadOnlyCollection<string>? principals = null) =>
-            _committed?.Invoke(new AuthorityCommit(scope, ["n1"]) { Principals = principals });
+            _committed?.Invoke(new BsyncAuthorityCommit(scope, ["n1"]) { Principals = principals });
 
-        public string? HintPrincipal(SyncCallContext caller) => caller.Principal.Identity?.Name;
+        public string? HintPrincipal(BsyncCallContext caller) => caller.Principal.Identity?.Name;
 
-        public Task<PullResult<Note>> PullAsync(SyncCallContext context, PullRequest request, CancellationToken cancellationToken = default) =>
+        public Task<BsyncPullResult<Note>> PullAsync(BsyncCallContext context, BsyncPullRequest request, CancellationToken cancellationToken = default) =>
             inner.PullAsync(context, request, cancellationToken);
 
-        public Task<PushResult<Note>> PushAsync(SyncCallContext context, PushRequest<Note> request, CancellationToken cancellationToken = default) =>
+        public Task<BsyncPushResult<Note>> PushAsync(BsyncCallContext context, BsyncPushRequest<Note> request, CancellationToken cancellationToken = default) =>
             inner.PushAsync(context, request, cancellationToken);
     }
 
@@ -70,7 +67,7 @@ public sealed class HintFanOutTests
             return next(http);
         });
         var authority = new Announcing(InMemorySyncServerRef.Create().Server);
-        app.MapSyncCollection("notes", authority, SyncTestHost.Json, new SyncEndpointOptions
+        app.MapBitBsyncCollection("notes", authority, SyncTestHost.Json, new BsyncEndpointOptions
         {
             SupportedSchemas = new HashSet<string>([SyncTestHost.SchemaId], StringComparer.Ordinal),
             ResolveScope = http => http.Request.Headers["X-Scope"].ToString(),
@@ -147,11 +144,11 @@ public sealed class HintFanOutTests
         var response = await client.GetAsync("sync/collections/notes/hints", HttpCompletionOption.ResponseHeadersRead);
         response.EnsureSuccessStatusCode();
         var stream = new Stream(response, await response.Content.ReadAsStreamAsync());
-        Assert.Equal("resync", await stream.NextEventAsync(TimeSpan.FromSeconds(5))); // the initial event: subscribed
+        Assert.AreEqual("resync", await stream.NextEventAsync(TimeSpan.FromSeconds(5))); // the initial event: subscribed
         return stream;
     }
 
-    [Fact(DisplayName = "P3: many hint streams attach one handler to the authority, not one each")]
+    [TestMethod(DisplayName = "P3: many hint streams attach one handler to the authority, not one each")]
     public async Task StreamsShareOneHandler()
     {
         var (app, authority) = await StartAsync();
@@ -163,11 +160,11 @@ public sealed class HintFanOutTests
             streams.Add(await OpenAsync(app, scope));
         }
 
-        Assert.Equal(1, Volatile.Read(ref authority.Handlers));
+        Assert.AreEqual(1, Volatile.Read(ref authority.Handlers));
         streams.ForEach(s => s.Dispose());
     }
 
-    [Fact(DisplayName = "P3: a commit wakes the streams of its scope only")]
+    [TestMethod(DisplayName = "P3: a commit wakes the streams of its scope only")]
     public async Task CommitsWakeTheirScopeOnly()
     {
         var (app, authority) = await StartAsync();
@@ -181,10 +178,10 @@ public sealed class HintFanOutTests
         authority.Raise("a");
         var laterInA = await a.NextEventAsync(TimeSpan.FromSeconds(5));
 
-        Assert.Equal((null, "resync", "resync"), (heardInA, heardInB, laterInA));
+        Assert.AreEqual((null, "resync", "resync"), (heardInA, heardInB, laterInA));
     }
 
-    [Fact(DisplayName = "P3: with read membership a commit wakes only the streams of principals that could read a changed document")]
+    [TestMethod(DisplayName = "P3: with read membership a commit wakes only the streams of principals that could read a changed document")]
     public async Task CommitsWakeTheirPrincipalsOnly()
     {
         var (app, authority) = await StartAsync();
@@ -199,40 +196,40 @@ public sealed class HintFanOutTests
         var unknownAlice = await alice.NextEventAsync(TimeSpan.FromSeconds(5));
         var unknownBob = await bob.NextEventAsync(TimeSpan.FromSeconds(5));
 
-        Assert.Equal((null, "resync", "resync", "resync"), (heardByAlice, heardByBob, unknownAlice, unknownBob));
+        Assert.AreEqual((null, "resync", "resync", "resync"), (heardByAlice, heardByBob, unknownAlice, unknownBob));
     }
 
-    [Fact(DisplayName = "P3 I07: a membership authority names the readers before and after a push in its commit")]
+    [TestMethod(DisplayName = "P3 I07: a membership authority names the readers before and after a push in its commit")]
     public async Task MembershipCommitsNamePrincipals()
     {
-        var server = new InMemorySyncServer<Note>(new InMemorySyncServerOptions<Note>
+        var server = new BsyncInMemorySyncServer<Note>(new BsyncInMemorySyncServerOptions<Note>
         {
-            Cloner = Bsync.Documents.DocumentCloner.Json(NoteJsonContext.Default.Note),
-            Fingerprint = Bsync.Documents.DocumentCloner.JsonFingerprint(NoteJsonContext.Default.Note),
+            Cloner = BsyncDocumentCloner.Json(NoteJsonContext.Default.Note),
+            Fingerprint = BsyncDocumentCloner.JsonFingerprint(NoteJsonContext.Default.Note),
             Readers = note => note.Body.Split(',', StringSplitOptions.RemoveEmptyEntries),
             PrincipalKey = caller => caller.Principal.Identity?.Name,
         });
-        var commits = new List<AuthorityCommit>();
+        var commits = new List<BsyncAuthorityCommit>();
         server.Committed += commits.Add;
-        var alice = new SyncCallContext(new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity([new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Name, "alice")], "test")), "team");
-        var stamp = new HlcTimestamp(SystemPhysicalClock.Instance.NowMilliseconds(), 0, "n");
+        var alice = new BsyncCallContext(new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity([new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Name, "alice")], "test")), "team");
+        var stamp = new BsyncHlcTimestamp(BsyncSystemPhysicalClock.Instance.NowMilliseconds(), 0, "n");
 
-        await server.PushAsync(alice, new PushRequest<Note>([new PushOperation<Note>("o1", "n1", null, new Note { Id = "n1", Body = "alice,bob", UpdatedAt = stamp })]));
-        await server.PushAsync(alice, new PushRequest<Note>([new PushOperation<Note>("o2", "n1", 1, new Note { Id = "n1", Body = "alice", UpdatedAt = stamp })]));
+        await server.PushAsync(alice, new BsyncPushRequest<Note>([new BsyncPushOperation<Note>("o1", "n1", null, new Note { Id = "n1", Body = "alice,bob", UpdatedAt = stamp })]));
+        await server.PushAsync(alice, new BsyncPushRequest<Note>([new BsyncPushOperation<Note>("o2", "n1", 1, new Note { Id = "n1", Body = "alice", UpdatedAt = stamp })]));
 
-        Assert.Equal(["alice", "bob"], commits[0].Principals!.Order(StringComparer.Ordinal));
-        Assert.Equal(["alice", "bob"], commits[1].Principals!.Order(StringComparer.Ordinal)); // bob hears that he lost access
-        Assert.Equal("alice", ((ISyncCommitNotifier)server).HintPrincipal(alice));
+        Assert.AreSequenceEqual(["alice", "bob"], commits[0].Principals!.Order(StringComparer.Ordinal));
+        Assert.AreSequenceEqual(["alice", "bob"], commits[1].Principals!.Order(StringComparer.Ordinal)); // bob hears that he lost access
+        Assert.AreEqual("alice", ((IBsyncCommitNotifier)server).HintPrincipal(alice));
     }
 
-    [Fact(DisplayName = "P3: 10,000 streams of one scope subscribe, hear only their own principal and unsubscribe in linear time")]
+    [TestMethod(DisplayName = "P3: 10,000 streams of one scope subscribe, hear only their own principal and unsubscribe in linear time")]
     public void TenThousandStreams()
     {
         var authority = new Announcing(InMemorySyncServerRef.Create().Server);
         var timer = System.Diagnostics.Stopwatch.StartNew();
         var woken = new int[10_000];
         var subscriptions = Enumerable.Range(0, 10_000)
-            .Select(i => HintHub.For(authority).Subscribe("tenant", $"user-{i}", () => Interlocked.Increment(ref woken[i])))
+            .Select(i => BsyncHintHub.For(authority).Subscribe("tenant", $"user-{i}", () => Interlocked.Increment(ref woken[i])))
             .ToList();
         authority.Raise("tenant", ["user-42"]);
         foreach (var subscription in subscriptions)
@@ -241,14 +238,14 @@ public sealed class HintFanOutTests
         }
 
         timer.Stop();
-        Assert.Equal(1, woken.Sum());
-        Assert.Equal(1, woken[42]);
-        Assert.Equal(0, HintHub.For(authority).ScopeCount);
-        Assert.Equal(1, authority.Handlers); // one handler on the authority for all of them
-        Assert.True(timer.Elapsed < TimeSpan.FromSeconds(2), $"10,000 streams took {timer.Elapsed}.");
+        Assert.AreEqual(1, woken.Sum());
+        Assert.AreEqual(1, woken[42]);
+        Assert.AreEqual(0, BsyncHintHub.For(authority).ScopeCount);
+        Assert.AreEqual(1, authority.Handlers); // one handler on the authority for all of them
+        Assert.IsTrue(timer.Elapsed < TimeSpan.FromSeconds(2), $"10,000 streams took {timer.Elapsed}.");
     }
 
-    [Fact(DisplayName = "P3: a hint stream ends after its lifetime, so the client reconnects and is authorized again")]
+    [TestMethod(DisplayName = "P3: a hint stream ends after its lifetime, so the client reconnects and is authorized again")]
     public async Task StreamEndsAfterItsLifetime()
     {
         var (app, _) = await StartAsync(TimeSpan.FromMilliseconds(300));

@@ -1,13 +1,17 @@
 <Project Sdk="Microsoft.NET.Sdk.Razor">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Bit.Bsync</RootNamespace>
+    <TargetFrameworks>net11.0;net10.0</TargetFrameworks>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <IsAotCompatible>true</IsAotCompatible>
+    <!-- BL0016 (.NET 11: JS interop not inside try/catch): failures surface as typed store errors to the callers, which
+         handle them. -->
+    <NoWarn>$(NoWarn);BL0016</NoWarn>
     <Description>Blazor integration for Bsync: a durable browser store (IndexedDB) for Blazor WebAssembly, PWAs and Interactive WebAssembly/Auto after activation, and a server-connected collection (Interactive Server, prerendering, static SSR) that writes as the authenticated Blazor user. The collection API and the local replica session are in Bsync.</Description>
   </PropertyGroup>
 
@@ -16,8 +20,10 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.AspNetCore.Components.Authorization" Version="10.0.12" />
-    <PackageReference Include="Microsoft.JSInterop" Version="10.0.12" />
+    <PackageReference Condition="'$(TargetFramework)' == 'net10.0'" Include="Microsoft.AspNetCore.Components.Authorization" Version="[10.0.12,11.0.0)" />
+    <PackageReference Condition="'$(TargetFramework)' == 'net11.0'" Include="Microsoft.AspNetCore.Components.Authorization" Version="[11.0.0,12.0.0)" />
+    <PackageReference Condition="'$(TargetFramework)' == 'net10.0'" Include="Microsoft.JSInterop" Version="[10.0.12,11.0.0)" />
+    <PackageReference Condition="'$(TargetFramework)' == 'net11.0'" Include="Microsoft.JSInterop" Version="[11.0.0,12.0.0)" />
   </ItemGroup>
 
   <ItemGroup>
@@ -29,5 +35,52 @@
     <InternalsVisibleTo Include="Bsync.Tests" />
     <InternalsVisibleTo Include="Bsync.Tests.BrowserHost" />
   </ItemGroup>
+
+  <!-- The browser modules are TypeScript (Scripts/bit-bsync-*.ts) compiled to wwwroot/bit-bsync-*.js, minified in
+       Release; the same build as bitplatform's Bit.Bsqlite. Keep the build inputs out of the static web assets. -->
+  <ItemGroup>
+    <Content Remove="package*.json;tsconfig.json" />
+    <None Include="package*.json;tsconfig.json" />
+    <TypeScriptFiles Include="Scripts\**\*.ts" Exclude="Scripts\**\*.d.ts" />
+    <TypeScriptDeclarationFiles Include="Scripts\**\*.d.ts" />
+  </ItemGroup>
+
+  <Target Name="BuildBsyncJavaScript" DependsOnTargets="InstallNodejsDependencies;BuildJavaScript" />
+
+  <!-- The generated modules do not exist when the default wwwroot/** Content glob is evaluated on a clean build, so
+       they are generated before static web assets are resolved and then added to @(Content) explicitly. -->
+  <Target Name="IncludeBsyncJavaScriptAsStaticWebAsset" BeforeTargets="ResolveProjectStaticWebAssets" DependsOnTargets="BuildBsyncJavaScriptOnce">
+    <ItemGroup>
+      <_BsyncGeneratedJavaScript Include="wwwroot\bit-bsync-*.js" />
+      <Content Remove="@(_BsyncGeneratedJavaScript)" />
+      <Content Include="@(_BsyncGeneratedJavaScript)" />
+    </ItemGroup>
+  </Target>
+
+  <!-- One compile per project configuration: the per-framework inner builds and multi-targeted references all ask the
+       MSBuild task for the same configuration, so they wait for one npm/tsc/esbuild run instead of racing. -->
+  <Target Name="BuildBsyncJavaScriptOnce">
+    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="BuildBsyncJavaScript" RemoveProperties="TargetFramework;RuntimeIdentifier;SelfContained" />
+  </Target>
+
+  <Target Name="BuildBsyncJavaScriptOnCrossTargeting" BeforeTargets="DispatchToInnerBuilds" Condition="'$(IsCrossTargetingBuild)' == 'true'" DependsOnTargets="BuildBsyncJavaScript" />
+
+  <!-- npm ci against the checked-in package-lock.json keeps the toolchain reproducible. -->
+  <Target Name="InstallNodejsDependencies" Inputs="package.json;package-lock.json" Outputs="node_modules\.package-lock.json">
+    <Exec Command="npm ci" StandardOutputImportance="high" StandardErrorImportance="high" />
+  </Target>
+
+  <!-- Release output is minified into the same files, so a per-configuration stamp drives the up-to-date check. -->
+  <Target Name="BuildJavaScript" Inputs="@(TypeScriptFiles);@(TypeScriptDeclarationFiles);tsconfig.json" Outputs="@(TypeScriptFiles->'wwwroot\%(Filename).js');$(BaseIntermediateOutputPath)bit-bsync.$(Configuration).stamp">
+    <ItemGroup>
+      <_BsyncStaleStamps Include="$(BaseIntermediateOutputPath)bit-bsync.*.stamp" />
+    </ItemGroup>
+    <Delete Files="@(_BsyncStaleStamps)" />
+    <Exec Command="node_modules/.bin/tsc" StandardOutputImportance="high" StandardErrorImportance="high" />
+    <Exec Condition=" '$(Configuration)' == 'Release' " Command="node_modules/.bin/esbuild wwwroot/%(TypeScriptFiles.Filename).js --minify --format=esm --target=es2022 --outfile=wwwroot/%(TypeScriptFiles.Filename).min.js" StandardOutputImportance="high" StandardErrorImportance="high" />
+    <Move Condition=" '$(Configuration)' == 'Release' " SourceFiles="@(TypeScriptFiles->'wwwroot\%(Filename).min.js')" DestinationFiles="@(TypeScriptFiles->'wwwroot\%(Filename).js')" OverwriteReadOnlyFiles="true" />
+    <MakeDir Directories="$(BaseIntermediateOutputPath)" />
+    <Touch Files="$(BaseIntermediateOutputPath)bit-bsync.$(Configuration).stamp" AlwaysCreate="true" />
+  </Target>
 
 </Project>

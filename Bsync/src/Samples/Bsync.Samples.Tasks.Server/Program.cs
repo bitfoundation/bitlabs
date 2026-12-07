@@ -1,4 +1,4 @@
-using Bsync.Samples.Tasks.Server;
+using Bit.Bsync.Samples.Tasks.Server;
 
 // ConnectionStrings:Tasks names the application's SQL Server database, for example
 // "Server=(localdb)\MSSQLLocalDB;Database=BsyncTasks;Integrated Security=true;TrustServerCertificate=true".

@@ -1,7 +1,6 @@
-using Bsync.Server;
-using Bsync.Demo.Models;
+using Bit.Bsync.Demo.Models;
 
-namespace Bsync.Demo.Services;
+namespace Bit.Bsync.Demo.Services;
 
 /// <summary>
 /// The top-level singleton state for the playground: the shared in-process "cloud" server, the set
@@ -15,7 +14,7 @@ public sealed class DemoWorkspace
         { "Laptop", "Phone", "Tablet", "Desktop", "Watch", "Kiosk" };
 
     private readonly List<DeviceContext> _devices = new();
-    private InMemorySyncServer<DemoNote> _server = null!;
+    private BsyncInMemorySyncServer<DemoNote> _server = null!;
     private int _deviceCounter;
 
     /// <summary>Creates the workspace with two devices to start.</summary>
@@ -35,7 +34,7 @@ public sealed class DemoWorkspace
     public IReadOnlyList<DeviceContext> Devices => _devices;
 
     /// <summary>The shared cloud server.</summary>
-    public InMemorySyncServer<DemoNote> Server => _server;
+    public BsyncInMemorySyncServer<DemoNote> Server => _server;
 
     /// <summary>Adds another device (up to the pool of names).</summary>
     public DeviceContext AddDevice()
@@ -94,8 +93,8 @@ public sealed class DemoWorkspace
     }
 
     /// <summary>Creates an in-process cloud server with trim/AOT-safe cloning and fingerprinting.</summary>
-    public static InMemorySyncServer<DemoNote> CreateServer() =>
-        new(new InMemorySyncServerOptions<DemoNote> { Cloner = static n => n.Clone(), Fingerprint = DemoJsonContext.Fingerprint }, "cloud");
+    public static BsyncInMemorySyncServer<DemoNote> CreateServer() =>
+        new(new BsyncInMemorySyncServerOptions<DemoNote> { Cloner = static n => n.Clone(), Fingerprint = DemoJsonContext.Fingerprint }, "cloud");
 
     /// <summary>Notifies subscribers to re-render.</summary>
     public void NotifyChanged() => Changed?.Invoke();

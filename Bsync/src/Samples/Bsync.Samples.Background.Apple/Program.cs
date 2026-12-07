@@ -1,6 +1,6 @@
 using UIKit;
 
-namespace Bsync.Samples.Background.Apple;
+namespace Bit.Bsync.Samples.Background.Apple;
 
 public static class Program
 {

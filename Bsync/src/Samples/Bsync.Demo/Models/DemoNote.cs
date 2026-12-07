@@ -1,24 +1,22 @@
-using Bsync;
-using Bsync.Clocks;
 
-namespace Bsync.Demo.Models;
+namespace Bit.Bsync.Demo.Models;
 
 /// <summary>
 /// The synchronized entity used throughout the demo: a small note with a title, body and category.
 /// </summary>
 /// <remarks>
-/// It implements <see cref="ISyncEntity"/> and provides an explicit <see cref="Clone"/>. Supplying a
+/// It implements <see cref="IBsyncEntity"/> and provides an explicit <see cref="Clone"/>. Supplying a
 /// hand-written clone (rather than relying on Bsync's default reflection-based JSON clone) is
 /// the recommended pattern for Blazor WebAssembly, where trimming and AOT compilation make
 /// reflection-based serialization undesirable.
 /// </remarks>
-public sealed class DemoNote : ISyncEntity
+public sealed class DemoNote : IBsyncEntity
 {
     /// <inheritdoc />
     public string Id { get; set; } = Guid.CreateVersion7().ToString();
 
     /// <inheritdoc />
-    public HlcTimestamp UpdatedAt { get; set; }
+    public BsyncHlcTimestamp UpdatedAt { get; set; }
 
     /// <inheritdoc />
     public bool Deleted { get; set; }

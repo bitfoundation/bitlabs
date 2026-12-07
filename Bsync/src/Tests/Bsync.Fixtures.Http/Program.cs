@@ -1,10 +1,22 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Security.Cryptography;
+#if NEW_NAMES
+// 0.6.0 and later: one namespace and Bsync-prefixed type names.
+using Bit.Bsync;
+using FileSystemBlobStore = Bit.Bsync.BsyncFileSystemBlobStore;
+using SyncEndpointOptions = Bit.Bsync.BsyncEndpointOptions;
+using HttpBlobTransfer = Bit.Bsync.BsyncHttpBlobTransfer;
+using HttpBlobTransferOptions = Bit.Bsync.BsyncHttpBlobTransferOptions;
+using FileBlobCache = Bit.Bsync.BsyncFileBlobCache;
+using IBlobAccess = Bit.Bsync.IBsyncBlobAccess;
+using SyncCallContext = Bit.Bsync.BsyncCallContext;
+#else
 using Bsync.Blobs;
 using Bsync.Server;
 using Bsync.Server.AspNetCore;
 using Bsync.Server.AspNetCore.Blobs;
+#endif
 
 // This fixture is deliberately loopback-only with a fixed scope. It is not an authentication/hosting example.
 if (args.Length < 3) throw new ArgumentException("server|client <loopback-url> <isolated-directory> [tickets|unsupported]");
@@ -18,7 +30,11 @@ if (args[0] == "server")
     builder.WebHost.UseUrls(address.AbsoluteUri);
     var app = builder.Build();
     var files = new FileSystemBlobStore(Path.Combine(directory, "server"));
+#if NEW_NAMES
+    app.MapBitBsyncBlobs(files, new Access(), new SyncEndpointOptions
+#else
     app.MapSyncBlobs(files, new Access(), new SyncEndpointOptions
+#endif
     {
         SupportedSchemas = new HashSet<string>(["blobs-v1"]),
         ResolveScope = _ => "fixture",

@@ -1,6 +1,6 @@
-using Bsync.Demo.Models;
+using Bit.Bsync.Demo.Models;
 
-namespace Bsync.Demo.Services;
+namespace Bit.Bsync.Demo.Services;
 
 /// <summary>A note paired with whether it has a local, not-yet-pushed change.</summary>
 /// <param name="Note">The note.</param>

@@ -1,45 +1,42 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Bsync.Client;
-using Bsync.Clocks;
-using Bsync.Documents;
-using Bsync.Storage.Sqlite;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests;
+namespace Bit.Bsync.Tests;
 
+[TestClass]
 public sealed class IntentRequestTests
 {
-    private static readonly IntentDefinition<CompleteWork> Complete = new("complete-work", 1, IntentTestJson.Default.CompleteWork);
-    private static readonly IntentDefinition<AcknowledgeRevision> Acknowledge = new("acknowledge-revision", 2, IntentTestJson.Default.AcknowledgeRevision);
+    private static readonly BsyncIntentDefinition<CompleteWork> Complete = new("complete-work", 1, IntentTestJson.Default.CompleteWork);
+    private static readonly BsyncIntentDefinition<AcknowledgeRevision> Acknowledge = new("acknowledge-revision", 2, IntentTestJson.Default.AcknowledgeRevision);
 
-    [Fact]
+    [TestMethod]
     public void MutableInputsAreSnapshotsAndOnlyExplicitPayloadRegistrationsDecode()
     {
         var payload = new CompleteWork { Note = "first" };
         var dependencies = new[] { "attachment/one" };
         var request = Complete.Create("command", "work", "r3", payload, dependencies);
         payload.Note = "mutated"; dependencies[0] = "mutated";
-        Assert.Equal("first", Complete.ReadPayload(request).Note);
-        Assert.Equal("attachment/one", Assert.Single(request.Prerequisites));
-        Assert.Throws<NotSupportedException>(() => ((IList<string>)request.Prerequisites)[0] = "changed");
-        Assert.Throws<InvalidOperationException>(() => Acknowledge.ReadPayload(request));
-        var newer = new IntentRequest("command", Complete.Kind, 2, "work", "r3", request.PayloadJson);
-        Assert.False(Complete.Matches(newer));
-        Assert.Throws<InvalidOperationException>(() => Complete.ReadPayload(newer));
+        Assert.AreEqual("first", Complete.ReadPayload(request).Note);
+        Assert.AreEqual("attachment/one", Assert.ContainsSingle(request.Prerequisites));
+        Assert.ThrowsExactly<NotSupportedException>(() => ((IList<string>)request.Prerequisites)[0] = "changed");
+        Assert.ThrowsExactly<InvalidOperationException>(() => Acknowledge.ReadPayload(request));
+        var newer = new BsyncIntentRequest("command", Complete.Kind, 2, "work", "r3", request.PayloadJson);
+        Assert.IsFalse(Complete.Matches(newer));
+        Assert.ThrowsExactly<InvalidOperationException>(() => Complete.ReadPayload(newer));
     }
 
-    [Fact]
+    [TestMethod]
     public void BoundedRequestsRejectMalformedOrAmbiguousIdentities()
     {
-        Assert.Throws<ArgumentException>(() => new IntentRequest("c", "kind", 1, "t", null, "[]"));
-        Assert.Throws<ArgumentException>(() => new IntentRequest("c", "kind", 1, "t", null, "{\"value\":\"" + new string('x', 65536) + "\"}"));
-        Assert.Throws<ArgumentException>(() => new IntentRequest("c", "kind", 1, "t", null, "{}", ["x", "x"]));
-        Assert.Throws<ArgumentException>(() => new IntentRequest("c", "System.Type, Assembly", 1, "t", null, "{}"));
-        Assert.Throws<System.Text.EncoderFallbackException>(() => new IntentRequest("\ud800", "kind", 1, "t", null, "{}"));
+        Assert.ThrowsExactly<ArgumentException>(() => new BsyncIntentRequest("c", "kind", 1, "t", null, "[]"));
+        Assert.ThrowsExactly<ArgumentException>(() => new BsyncIntentRequest("c", "kind", 1, "t", null, "{\"value\":\"" + new string('x', 65536) + "\"}"));
+        Assert.ThrowsExactly<ArgumentException>(() => new BsyncIntentRequest("c", "kind", 1, "t", null, "{}", ["x", "x"]));
+        Assert.ThrowsExactly<ArgumentException>(() => new BsyncIntentRequest("c", "System.Type, Assembly", 1, "t", null, "{}"));
+        Assert.ThrowsExactly<System.Text.EncoderFallbackException>(() => new BsyncIntentRequest("\ud800", "kind", 1, "t", null, "{}"));
     }
 
-    [Fact]
+    [TestMethod]
     public async Task TwoRequestKindsSurviveReplicaRestartAndRetainIndependentExecutionStatus()
     {
         var path = Path.Combine(Path.GetTempPath(), "bsync-intents-" + Guid.NewGuid().ToString("N") + ".db");
@@ -47,12 +44,12 @@ public sealed class IntentRequestTests
         {
             var complete = Complete.Create("complete-1", "work-1", "v3", new() { Note = "done" });
             var acknowledge = Acknowledge.Create("ack-1", "document-1", "edition-5", new("edition-5"));
-            await using (var session = new SyncSession<IntentTestDocument>(new()
+            await using (var session = new BsyncSession<IntentTestDocument>(new()
             {
                 StartReplication = false,
-                OpenReplica = async (_, ct) => new(await SqliteLocalStore<IntentTestDocument>.OpenAsync(new() { DataSource = path, Collection = "intents" }, IntentTestJson.Default.IntentTestDocument, ct), "test"),
+                OpenReplica = async (_, ct) => new(await BsyncSqliteLocalStore<IntentTestDocument>.OpenAsync(new() { DataSource = path, Collection = "intents" }, IntentTestJson.Default.IntentTestDocument, ct), "test"),
                 CreateTransport = _ => throw new InvalidOperationException("Offline intent creation must not open a transport."),
-                Cloner = DocumentCloner.Json(IntentTestJson.Default.IntentTestDocument),
+                Cloner = BsyncDocumentCloner.Json(IntentTestJson.Default.IntentTestDocument),
             }))
             {
                 // Use the existing replica pending operation store, not an intent-specific outbox.
@@ -60,25 +57,25 @@ public sealed class IntentRequestTests
                 await engine.WriteAsync(new() { Id = complete.CommandId, Request = complete });
                 await engine.WriteAsync(new() { Id = acknowledge.CommandId, Request = acknowledge });
             }
-            SqliteStorePool.Release(path);
-            var store = await SqliteLocalStore<IntentTestDocument>.OpenAsync(new() { DataSource = path, Collection = "intents" }, IntentTestJson.Default.IntentTestDocument);
+            BsyncSqliteStorePool.Release(path);
+            var store = await BsyncSqliteLocalStore<IntentTestDocument>.OpenAsync(new() { DataSource = path, Collection = "intents" }, IntentTestJson.Default.IntentTestDocument);
             {
                 var pending = await store.GetPendingAsync(10);
-                Assert.Equal(2, pending.Count);
+                Assert.AreEqual(2, pending.Count);
                 var first = await store.GetAsync("complete-1");
                 var second = await store.GetAsync("ack-1");
-                Assert.Equal("done", Complete.ReadPayload(first!.Current.Request!).Note);
-                Assert.Equal("edition-5", Acknowledge.ReadPayload(second!.Current.Request!).Revision);
-                var rejected = new IntentStatus(true, new(SyncItemState.Synced), new("complete-1", 1, IntentExecutionState.Rejected, "permission-revoked"));
-                Assert.True(rejected.LocallyPersisted);
-                Assert.Equal(SyncItemState.Synced, rejected.Transport!.State);
-                Assert.Equal(IntentExecutionState.Rejected, rejected.Execution!.State);
-                Assert.Null(new IntentStatus(true, new(SyncItemState.Pending), null).Execution);
+                Assert.AreEqual("done", Complete.ReadPayload(first!.Current.Request!).Note);
+                Assert.AreEqual("edition-5", Acknowledge.ReadPayload(second!.Current.Request!).Revision);
+                var rejected = new BsyncIntentStatus(true, new(BsyncItemState.Synced), new("complete-1", 1, BsyncIntentExecutionState.Rejected, "permission-revoked"));
+                Assert.IsTrue(rejected.LocallyPersisted);
+                Assert.AreEqual(BsyncItemState.Synced, rejected.Transport!.State);
+                Assert.AreEqual(BsyncIntentExecutionState.Rejected, rejected.Execution!.State);
+                Assert.IsNull(new BsyncIntentStatus(true, new(BsyncItemState.Pending), null).Execution);
             }
         }
         finally
         {
-            SqliteStorePool.Release(path);
+            BsyncSqliteStorePool.Release(path);
             foreach (var suffix in new[] { "", "-wal", "-shm" }) File.Delete(path + suffix);
         }
     }
@@ -86,12 +83,12 @@ public sealed class IntentRequestTests
 
 public sealed class CompleteWork { public string Note { get; set; } = ""; }
 public sealed record AcknowledgeRevision(string Revision);
-public sealed class IntentTestDocument : ISyncEntity
+public sealed class IntentTestDocument : IBsyncEntity
 {
     public string Id { get; set; } = "";
-    public HlcTimestamp UpdatedAt { get; set; }
+    public BsyncHlcTimestamp UpdatedAt { get; set; }
     public bool Deleted { get; set; }
-    public IntentRequest? Request { get; set; }
+    public BsyncIntentRequest? Request { get; set; }
 }
 [JsonSerializable(typeof(CompleteWork))]
 [JsonSerializable(typeof(AcknowledgeRevision))]

@@ -1,9 +1,8 @@
-using Bsync.Clocks;
 
-namespace Bsync.Tests.TestSupport;
+namespace Bit.Bsync.Tests.TestSupport;
 
 /// <summary>A controllable physical clock for deterministic HLC tests.</summary>
-public sealed class ManualClock : IPhysicalClock
+public sealed class ManualClock : IBsyncPhysicalClock
 {
     private long _now;
 

@@ -1,17 +1,15 @@
 using System.Data.Common;
-using Bsync.Server;
-using Bsync.Server.SqlServer;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 
-namespace Bsync.Samples.Tasks.Server;
+namespace Bit.Bsync.Samples.Tasks.Server;
 
 /// <summary>
 /// Opt-in dependent publication on a caller-owned SQL Server transaction. The caller must already hold the Tasks
 /// feed lock, acquire this lock before accessing domain rows, publish after SaveChanges, and notify after commit.
 /// This helper never opens, commits, retries or disposes the caller's connection/transaction and performs no authorization.
 /// </summary>
-public sealed class TaskAudienceProjection(SqlServerSyncAuthority<AudienceTask> audience)
+public sealed class TaskAudienceProjection(BsyncSqlServerSyncAuthority<AudienceTask> audience)
 {
     public Task AcquireLockAsync(string tenant, DbTransaction transaction, CancellationToken cancellationToken = default) =>
         audience.AcquirePublicationLockAsync(tenant, transaction, cancellationToken);
@@ -37,5 +35,5 @@ public sealed class TaskAudienceProjection(SqlServerSyncAuthority<AudienceTask> 
     }
 
     /// <summary>May be subscribed to the Tasks authority's Committed event; hints never establish durable correctness.</summary>
-    public void NotifyCommitted(AuthorityCommit commit) => audience.NotifyCommitted(commit);
+    public void NotifyCommitted(BsyncAuthorityCommit commit) => audience.NotifyCommitted(commit);
 }

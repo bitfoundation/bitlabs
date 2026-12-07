@@ -1,14 +1,15 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Bit.Bsync</RootNamespace>
+    <TargetFrameworks>net11.0;net10.0</TargetFrameworks>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <IsAotCompatible>true</IsAotCompatible>
-    <Description>Attachments for Bsync replicas (D1): content-addressed blob caches (plain, encrypted, chunked), resumable HTTP and object-store transfers with durable jobs and repair, cache pins and maintenance, and the Attachments facade.</Description>
+    <Description>Attachments for Bsync replicas: content-addressed blob caches (plain, encrypted, chunked), resumable HTTP and object-store transfers with durable jobs and repair, cache pins and maintenance, and the Attachments facade.</Description>
     <PackageTags>$(PackageTags);attachments;blobs</PackageTags>
   </PropertyGroup>
 
@@ -20,9 +21,6 @@
     <InternalsVisibleTo Include="Bsync.Offline" />
     <InternalsVisibleTo Include="Bsync.Tests" />
     <InternalsVisibleTo Include="Bsync.Blazor" />
-    <InternalsVisibleTo Include="Bsync.Storage.Sqlite" />
-    <InternalsVisibleTo Include="Bsync.Server.SqlServer" />
-    <InternalsVisibleTo Include="Bsync.Server.PostgreSql" />
   </ItemGroup>
 
 </Project>

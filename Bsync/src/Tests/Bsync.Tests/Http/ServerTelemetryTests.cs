@@ -2,20 +2,19 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Text;
-using Bsync.Server;
-using Bsync.Server.AspNetCore;
-using Bsync.Tests.TestSupport;
+using Bit.Bsync.Tests.TestSupport;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Logging;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.Http;
+namespace Bit.Bsync.Tests.Http;
 
 /// <summary>
 /// Plan item O1: every pull, push and batch part runs under a <c>Bsync.Server</c> activity and records its duration with
 /// its result, and open hint streams are counted.
 /// </summary>
+[TestClass]
 public sealed class ServerTelemetryTests : IDisposable
 {
     private const string Pull = """{"checkpoint":null,"limit":10}""";
@@ -32,7 +31,7 @@ public sealed class ServerTelemetryTests : IDisposable
     {
         _meters.InstrumentPublished = (instrument, listener) =>
         {
-            if (instrument.Meter.Name == SyncEndpoints.MeterName && instrument.Name is "bsync.server.request.duration" or "bsync.server.hints.subscribers" or "bsync.server.push.repeated_unavailable")
+            if (instrument.Meter.Name == BsyncEndpoints.MeterName && instrument.Name is "bsync.server.request.duration" or "bsync.server.hints.subscribers" or "bsync.server.push.repeated_unavailable")
             {
                 listener.EnableMeasurementEvents(instrument);
             }
@@ -55,7 +54,7 @@ public sealed class ServerTelemetryTests : IDisposable
         _meters.Start();
         _activities = new ActivityListener
         {
-            ShouldListenTo = source => source.Name == SyncEndpoints.ActivitySourceName,
+            ShouldListenTo = source => source.Name == BsyncEndpoints.ActivitySourceName,
             Sample = (ref ActivityCreationOptions<ActivityContext> options) => ActivitySamplingResult.AllDataAndRecorded,
             ActivityStopped = activity =>
             {
@@ -85,17 +84,17 @@ public sealed class ServerTelemetryTests : IDisposable
         return result;
     }
 
-    private async Task<WebApplication> StartAsync(ISyncAuthority<Note>? authority = null)
+    private async Task<WebApplication> StartAsync(IBsyncAuthority<Note>? authority = null)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
         var app = builder.Build();
-        app.MapSyncCollections(
-            new SyncEndpointOptions
+        app.MapBitBsyncCollections(
+            new BsyncEndpointOptions
             {
                 SupportedSchemas = new HashSet<string>([SyncTestHost.SchemaId], StringComparer.Ordinal),
-                ResolveScope = SyncEndpointOptions.SharedScope(),
+                ResolveScope = BsyncEndpointOptions.SharedScope(),
                 AllowAnonymous = true,
             },
             group => group.Add(_collection, authority ?? InMemorySyncServerRef.Create().Server, SyncTestHost.Json));
@@ -111,7 +110,7 @@ public sealed class ServerTelemetryTests : IDisposable
         return client;
     }
 
-    [Fact(DisplayName = "O1: pulls, pushes and batch parts record their duration and result, each under an activity")]
+    [TestMethod(DisplayName = "O1: pulls, pushes and batch parts record their duration and result, each under an activity")]
     public async Task RequestsAreTimedAndTraced()
     {
         await using var app = await StartAsync();
@@ -121,15 +120,15 @@ public sealed class ServerTelemetryTests : IDisposable
         await client.PostAsync($"sync/collections/{_collection}/push", new StringContent("{}", Encoding.UTF8, "application/json"));
         (await client.PostAsync("sync/pull", new StringContent("{\"collections\":{\"" + _collection + "\":" + Pull + "}}", Encoding.UTF8, "application/json"))).EnsureSuccessStatusCode();
 
-        Assert.Equal(
+        Assert.AreSequenceEqual(
             [("pull", "ok"), ("pull", "ok"), ("push", "invalid-request")],
             _durations.OrderBy(d => d.Endpoint, StringComparer.Ordinal).ThenBy(d => d.Result, StringComparer.Ordinal).ToList());
-        var push = Assert.Single(_finished, a => (string?)a.GetTagItem("bsync.endpoint") == "push");
-        Assert.Equal(("invalid-request", ActivityStatusCode.Error), ((string?)push.GetTagItem("bsync.result"), push.Status));
-        Assert.Equal(2, _finished.Count(a => (string?)a.GetTagItem("bsync.endpoint") == "pull" && a.Status != ActivityStatusCode.Error));
+        var push = Assert.ContainsSingle(a => (string?)a.GetTagItem("bsync.endpoint") == "push", _finished);
+        Assert.AreEqual(("invalid-request", ActivityStatusCode.Error), ((string?)push.GetTagItem("bsync.result"), push.Status));
+        Assert.AreEqual(2, _finished.Count(a => (string?)a.GetTagItem("bsync.endpoint") == "pull" && a.Status != ActivityStatusCode.Error));
     }
 
-    [Fact(DisplayName = "O1 A3: a push answered 503 again for the same operations is counted as a replica stuck resending it, and forgotten once it succeeds")]
+    [TestMethod(DisplayName = "O1 A3: a push answered 503 again for the same operations is counted as a replica stuck resending it, and forgotten once it succeeds")]
     public async Task RepeatedUnavailablePushesAreCounted()
     {
         var authority = new FailingAuthority(InMemorySyncServerRef.Create().Server);
@@ -137,38 +136,38 @@ public sealed class ServerTelemetryTests : IDisposable
         var client = Client(app);
         var push = $$$"""{"operations":[{"operationId":"op-{{{Guid.NewGuid():N}}}","documentId":"n1","baseVersion":null,"document":{"Id":"n1","UpdatedAt":"000000000001000:000000:n","Deleted":false,"Title":"","Body":""}}]}""";
         var request = JsonSerializerRead(push);
-        var key = RepeatedFailures.KeyOf(request)!;
+        var key = BsyncRepeatedFailures.KeyOf(request)!;
 
         for (var attempt = 0; attempt < 3; attempt++)
         {
             var response = await client.PostAsync($"sync/collections/{_collection}/push", new StringContent(push, Encoding.UTF8, "application/json"));
-            Assert.Equal(System.Net.HttpStatusCode.ServiceUnavailable, response.StatusCode);
+            Assert.AreEqual(System.Net.HttpStatusCode.ServiceUnavailable, response.StatusCode);
         }
 
-        Assert.Equal((3, 2L), (RepeatedFailures.CountOf(key), Interlocked.Read(ref _repeated))); // the first failure is not a repeat
+        Assert.AreEqual((3, 2L), (BsyncRepeatedFailures.CountOf(key), Interlocked.Read(ref _repeated))); // the first failure is not a repeat
         authority.Failing = false;
         (await client.PostAsync($"sync/collections/{_collection}/push", new StringContent(push, Encoding.UTF8, "application/json"))).EnsureSuccessStatusCode();
-        Assert.Equal(0, RepeatedFailures.CountOf(key));
+        Assert.AreEqual(0, BsyncRepeatedFailures.CountOf(key));
     }
 
-    private static Protocol.PushRequest<Note> JsonSerializerRead(string json) =>
-        System.Text.Json.JsonSerializer.Deserialize(json, NoteJsonContext.Default.PushRequestNote)!;
+    private static BsyncPushRequest<Note> JsonSerializerRead(string json) =>
+        System.Text.Json.JsonSerializer.Deserialize(json, NoteJsonContext.Default.BsyncPushRequestNote)!;
 
     /// <summary>An authority whose pushes fail like a database outage until told otherwise.</summary>
-    private sealed class FailingAuthority(ISyncAuthority<Note> inner) : ISyncAuthority<Note>
+    private sealed class FailingAuthority(IBsyncAuthority<Note> inner) : IBsyncAuthority<Note>
     {
         public volatile bool Failing = true;
 
-        public AuthorityLimits Limits => inner.Limits;
+        public BsyncAuthorityLimits Limits => inner.Limits;
 
-        public Task<Protocol.PullResult<Note>> PullAsync(SyncCallContext context, Protocol.PullRequest request, CancellationToken cancellationToken = default) =>
+        public Task<BsyncPullResult<Note>> PullAsync(BsyncCallContext context, BsyncPullRequest request, CancellationToken cancellationToken = default) =>
             inner.PullAsync(context, request, cancellationToken);
 
-        public Task<Protocol.PushResult<Note>> PushAsync(SyncCallContext context, Protocol.PushRequest<Note> request, CancellationToken cancellationToken = default) =>
+        public Task<BsyncPushResult<Note>> PushAsync(BsyncCallContext context, BsyncPushRequest<Note> request, CancellationToken cancellationToken = default) =>
             Failing ? throw new InvalidOperationException("The database is down.") : inner.PushAsync(context, request, cancellationToken);
     }
 
-    [Fact(DisplayName = "O1: an open hint stream is counted while it is open")]
+    [TestMethod(DisplayName = "O1: an open hint stream is counted while it is open")]
     public async Task HintStreamsAreCounted()
     {
         await using var app = await StartAsync();
@@ -184,7 +183,7 @@ public sealed class ServerTelemetryTests : IDisposable
             await Task.Delay(20);
         }
 
-        Assert.Equal(1, open);
-        Assert.Equal(0, Interlocked.Read(ref _subscribers));
+        Assert.AreEqual(1, open);
+        Assert.AreEqual(0, Interlocked.Read(ref _subscribers));
     }
 }

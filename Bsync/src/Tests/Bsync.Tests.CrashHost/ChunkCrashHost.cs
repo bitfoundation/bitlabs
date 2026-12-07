@@ -1,17 +1,14 @@
 using System.Text.Json.Nodes;
-using Bsync.Blobs;
-using Bsync.Client;
-using Bsync.Storage;
-using Bsync.Storage.Sqlite;
+using Bit.Bsync;
 
 internal static class ChunkCrashHost
 {
     internal static async Task RunAsync(string path, bool after)
     {
-        var account = new AccountScope("crash", "test", "account");
-        await using var metadata = await SqliteOrchestrationStore.OpenAsync(path, account);
-        ChunkedEncryptedBlobCache Cache(IOrchestrationStore store, int version) => new(new BlobCacheChunkStore(new FileBlobCache(path + ".chunks")), store,
-            new FileBlobCacheLock(path + ".operations"), new FileAccountResourceLock(path + ".lifetimes"), new Keys(), new(account, "chunks", version), new PlatformBlobEncryption());
+        var account = new BsyncAccountScope("crash", "test", "account");
+        await using var metadata = await BsyncSqliteOrchestrationStore.OpenAsync(path, account);
+        BsyncChunkedEncryptedBlobCache Cache(IBsyncOrchestrationStore store, int version) => new(new BsyncBlobCacheChunkStore(new BsyncFileBlobCache(path + ".chunks")), store,
+            new BsyncFileBlobCacheLock(path + ".operations"), new BsyncFileAccountResourceLock(path + ".lifetimes"), new Keys(), new(account, "chunks", version), new BsyncPlatformBlobEncryption());
         var bytes = new byte[1048700]; Array.Fill(bytes, (byte)7);
         var initial = Cache(metadata, 1);
         var blob = await initial.ImportAsync(new MemoryStream(bytes));
@@ -21,26 +18,26 @@ internal static class ChunkCrashHost
     }
     internal static async Task ScrubAsync(string path, bool after)
     {
-        var account = new AccountScope("crash", "test", "account");
-        await using var metadata = await SqliteOrchestrationStore.OpenAsync(path, account);
-        ChunkedEncryptedBlobCache Cache(IOrchestrationStore store) => new(new BlobCacheChunkStore(new FileBlobCache(path + ".chunks")), store,
-            new FileBlobCacheLock(path + ".operations"), new FileAccountResourceLock(path + ".lifetimes"), new Keys(), new(account, "chunks", 1), new PlatformBlobEncryption());
+        var account = new BsyncAccountScope("crash", "test", "account");
+        await using var metadata = await BsyncSqliteOrchestrationStore.OpenAsync(path, account);
+        BsyncChunkedEncryptedBlobCache Cache(IBsyncOrchestrationStore store) => new(new BsyncBlobCacheChunkStore(new BsyncFileBlobCache(path + ".chunks")), store,
+            new BsyncFileBlobCacheLock(path + ".operations"), new BsyncFileAccountResourceLock(path + ".lifetimes"), new Keys(), new(account, "chunks", 1), new BsyncPlatformBlobEncryption());
         var bytes = new byte[1048700]; Array.Fill(bytes, (byte)7);
         var blob = await Cache(metadata).ImportAsync(new MemoryStream(bytes));
         await Cache(new Boundary(metadata, after, scrub: true)).ScrubAsync(blob.Sha256, TimeSpan.FromMinutes(1), long.MaxValue);
         throw new InvalidOperationException("Expected the process to be killed at checkpoint.");
     }
-    private sealed class Keys : ILocalKeyProvider
+    private sealed class Keys : IBsyncLocalKeyProvider
     {
-        public ValueTask<LocalKeyAccess> AcquireAsync(LocalKeyReference reference, CancellationToken cancellationToken = default) =>
-            ValueTask.FromResult(LocalKeyAccess.Available(reference, Enumerable.Repeat((byte)reference.Version, 32).ToArray()));
+        public ValueTask<BsyncLocalKeyAccess> AcquireAsync(BsyncLocalKeyReference reference, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult(BsyncLocalKeyAccess.Available(reference, Enumerable.Repeat((byte)reference.Version, 32).ToArray()));
     }
-    private sealed class Boundary(IOrchestrationStore inner, bool after, bool scrub = false) : IOrchestrationFeatureStore
+    private sealed class Boundary(IBsyncOrchestrationStore inner, bool after, bool scrub = false) : IBsyncOrchestrationFeatureStore
     {
-        public Task RequireFeatureVersionAsync(int version, CancellationToken cancellationToken = default) => ((IOrchestrationFeatureStore)inner).RequireFeatureVersionAsync(version, cancellationToken);
-        public Task<OrchestrationRecord?> ReadAsync(string key, CancellationToken cancellationToken = default) => inner.ReadAsync(key, cancellationToken);
-        public Task<IReadOnlyList<OrchestrationRecord>> ReadPageAsync(string prefix, string? afterKey, int limit, CancellationToken cancellationToken = default) => inner.ReadPageAsync(prefix, afterKey, limit, cancellationToken);
-        public async Task<bool> TryWriteAsync(IReadOnlyList<OrchestrationMutation> mutations, OrchestrationFence? fence = null, CancellationToken cancellationToken = default)
+        public Task RequireFeatureVersionAsync(int version, CancellationToken cancellationToken = default) => ((IBsyncOrchestrationFeatureStore)inner).RequireFeatureVersionAsync(version, cancellationToken);
+        public Task<BsyncOrchestrationRecord?> ReadAsync(string key, CancellationToken cancellationToken = default) => inner.ReadAsync(key, cancellationToken);
+        public Task<IReadOnlyList<BsyncOrchestrationRecord>> ReadPageAsync(string prefix, string? afterKey, int limit, CancellationToken cancellationToken = default) => inner.ReadPageAsync(prefix, afterKey, limit, cancellationToken);
+        public async Task<bool> TryWriteAsync(IReadOnlyList<BsyncOrchestrationMutation> mutations, BsyncOrchestrationFence? fence = null, CancellationToken cancellationToken = default)
         {
             var boundary = scrub ? mutations.Any(m => m.Key.StartsWith("encrypted-scrub/v1/", StringComparison.Ordinal) && m.Payload is not null)
                 : mutations.Any(m => m.Key.StartsWith("encrypted-blob/v2/", StringComparison.Ordinal) && m.Payload is { } payload &&

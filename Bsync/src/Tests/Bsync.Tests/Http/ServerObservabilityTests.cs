@@ -1,15 +1,13 @@
 using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
-using Bsync.Protocol;
-using Bsync.Server;
-using Bsync.Server.AspNetCore;
-using Bsync.Tests.TestSupport;
+using Bit.Bsync.Tests.TestSupport;
 using Microsoft.Extensions.Logging;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.Http;
+namespace Bit.Bsync.Tests.Http;
 
 /// <summary>Phase 10: server-side logs and metrics (docs/guide.md#observability).</summary>
+[TestClass]
 public sealed class ServerObservabilityTests
 {
     private sealed class Logs : ILoggerProvider, ILogger
@@ -36,35 +34,35 @@ public sealed class ServerObservabilityTests
     }
 
     /// <summary>An authority whose push fails unexpectedly (a database outage, a bug).</summary>
-    private sealed class Broken(InMemorySyncServerRef inner) : ISyncAuthority<Note>
+    private sealed class Broken(InMemorySyncServerRef inner) : IBsyncAuthority<Note>
     {
-        public AuthorityLimits Limits => inner.Server.Limits;
+        public BsyncAuthorityLimits Limits => inner.Server.Limits;
 
-        public Task<PullResult<Note>> PullAsync(SyncCallContext context, PullRequest request, CancellationToken cancellationToken = default) =>
+        public Task<BsyncPullResult<Note>> PullAsync(BsyncCallContext context, BsyncPullRequest request, CancellationToken cancellationToken = default) =>
             inner.Server.PullAsync(context, request, cancellationToken);
 
-        public Task<PushResult<Note>> PushAsync(SyncCallContext context, PushRequest<Note> request, CancellationToken cancellationToken = default) =>
+        public Task<BsyncPushResult<Note>> PushAsync(BsyncCallContext context, BsyncPushRequest<Note> request, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("connection to the database lost: secret connection string");
     }
 
-    [Fact(DisplayName = "I08: an unexpected authority failure is logged and answered as a retryable 503, without leaking details")]
+    [TestMethod(DisplayName = "I08: an unexpected authority failure is logged and answered as a retryable 503, without leaking details")]
     public async Task AuthorityFailureIsRetryable()
     {
         var logs = new Logs();
         await using var host = await SyncTestHost.StartAsync(new Broken(InMemorySyncServerRef.Create()), logs: logs);
 
-        var error = await Assert.ThrowsAsync<SyncTransportException>(() => host.Transport().PushAsync(new PushRequest<Note>(
-            [new PushOperation<Note>(Guid.NewGuid().ToString("N"), "n1", null, new Note { Id = "n1", Title = "body text" })])));
+        var error = await Assert.ThrowsExactlyAsync<BsyncTransportException>(() => host.Transport().PushAsync(new BsyncPushRequest<Note>(
+            [new BsyncPushOperation<Note>(Guid.NewGuid().ToString("N"), "n1", null, new Note { Id = "n1", Title = "body text" })])));
 
-        Assert.Equal((SyncErrorCodes.Unavailable, true, 503), (error.ErrorCode, error.IsTransient, error.StatusCode));
+        Assert.AreEqual((BsyncErrorCodes.Unavailable, true, 503), (error.ErrorCode, error.IsTransient, error.StatusCode));
         Assert.DoesNotContain("secret", error.Message, StringComparison.Ordinal);
-        var failure = Assert.Single(logs.Entries, e => e.Level == LogLevel.Error);
-        Assert.Equal("Bsync.Server", failure.Category);
-        Assert.IsType<InvalidOperationException>(failure.Error);
-        Assert.DoesNotContain(logs.Entries, e => e.Message.Contains("body text", StringComparison.Ordinal) || e.Message.Contains("n1", StringComparison.Ordinal));
+        var failure = Assert.ContainsSingle(e => e.Level == LogLevel.Error, logs.Entries);
+        Assert.AreEqual("Bsync.Server", failure.Category);
+        Assert.IsExactInstanceOfType<InvalidOperationException>(failure.Error);
+        Assert.DoesNotContain(e => e.Message.Contains("body text", StringComparison.Ordinal) || e.Message.Contains("n1", StringComparison.Ordinal), logs.Entries);
     }
 
-    [Fact(DisplayName = "Requests and push outcomes are counted by collection, endpoint and code; refusals are logged with their code")]
+    [TestMethod(DisplayName = "Requests and push outcomes are counted by collection, endpoint and code; refusals are logged with their code")]
     public async Task RequestsAreCounted()
     {
         var measurements = new ConcurrentQueue<(string Instrument, Dictionary<string, object?> Tags)>();
@@ -72,7 +70,7 @@ public sealed class ServerObservabilityTests
         {
             InstrumentPublished = (instrument, l) =>
             {
-                if (instrument.Meter.Name == SyncEndpoints.MeterName)
+                if (instrument.Meter.Name == BsyncEndpoints.MeterName)
                 {
                     l.EnableMeasurementEvents(instrument);
                 }
@@ -92,17 +90,17 @@ public sealed class ServerObservabilityTests
 
         var logs = new Logs();
         var collection = "notes";
-        await using var host = await SyncTestHost.StartAsync(new RefAuthority(InMemorySyncServerRef.Create(Clocks.SystemPhysicalClock.Instance)), logs: logs);
-        var engine = new SyncEngine<Note>(new Storage.InMemoryLocalStore<Note>(NoteJson.Clone), host.Transport(), new Clocks.HybridLogicalClock("c"), NoteJson.Clone);
+        await using var host = await SyncTestHost.StartAsync(new RefAuthority(InMemorySyncServerRef.Create(BsyncSystemPhysicalClock.Instance)), logs: logs);
+        var engine = new BsyncEngine<Note>(new BsyncInMemoryLocalStore<Note>(NoteJson.Clone), host.Transport(), new BsyncHybridLogicalClock("c"), NoteJson.Clone);
         await engine.WriteAsync(new Note { Id = "n1" });
         await engine.SyncAsync();
-        await Assert.ThrowsAsync<SyncTransportException>(() => host.Transport(schemaId: "notes-v0").PullAsync(new PullRequest(Checkpoint.Start, 1)));
+        await Assert.ThrowsExactlyAsync<BsyncTransportException>(() => host.Transport(schemaId: "notes-v0").PullAsync(new BsyncPullRequest(BsyncCheckpoint.Start, 1)));
 
         // The listener is process-wide: other tests' hosts also map "notes", so look for at least these measurements.
-        Assert.Contains(measurements, m => m.Instrument == "bsync.server.requests" && Equals(m.Tags["bsync.endpoint"], "pull") && Equals(m.Tags["bsync.result"], "ok") && Equals(m.Tags["bsync.collection"], collection));
-        Assert.Contains(measurements, m => m.Instrument == "bsync.server.requests" && Equals(m.Tags["bsync.endpoint"], "push") && Equals(m.Tags["bsync.result"], "ok"));
-        Assert.Contains(measurements, m => m.Instrument == "bsync.server.requests" && Equals(m.Tags["bsync.result"], SyncErrorCodes.UpgradeRequired));
-        Assert.Contains(measurements, m => m.Instrument == "bsync.server.push.operations" && Equals(m.Tags["bsync.outcome"], nameof(PushOutcomeKind.Accepted)));
-        Assert.Contains(logs.Entries, e => e.Level == LogLevel.Information && e.Message.Contains(SyncErrorCodes.UpgradeRequired, StringComparison.Ordinal));
+        Assert.Contains(m => m.Instrument == "bsync.server.requests" && Equals(m.Tags["bsync.endpoint"], "pull") && Equals(m.Tags["bsync.result"], "ok") && Equals(m.Tags["bsync.collection"], collection), measurements);
+        Assert.Contains(m => m.Instrument == "bsync.server.requests" && Equals(m.Tags["bsync.endpoint"], "push") && Equals(m.Tags["bsync.result"], "ok"), measurements);
+        Assert.Contains(m => m.Instrument == "bsync.server.requests" && Equals(m.Tags["bsync.result"], BsyncErrorCodes.UpgradeRequired), measurements);
+        Assert.Contains(m => m.Instrument == "bsync.server.push.operations" && Equals(m.Tags["bsync.outcome"], nameof(BsyncPushOutcomeKind.Accepted)), measurements);
+        Assert.Contains(e => e.Level == LogLevel.Information && e.Message.Contains(BsyncErrorCodes.UpgradeRequired, StringComparison.Ordinal), logs.Entries);
     }
 }

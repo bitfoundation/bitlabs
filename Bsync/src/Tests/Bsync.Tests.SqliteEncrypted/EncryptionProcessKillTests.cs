@@ -1,25 +1,22 @@
 using System.Diagnostics;
 using System.Text;
-using Bsync.Clocks;
-using Bsync.Storage;
-using Bsync.Storage.Sqlite;
-using Bsync.Testing;
 using Microsoft.Data.Sqlite;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.SqliteEncrypted;
+namespace Bit.Bsync.Tests.SqliteEncrypted;
 
 /// <summary>
 /// Plan item A11: encrypting a plain replica that still has a write-ahead log is killed (a real process termination) at
 /// each durable step. Afterwards the replica is either still plain and complete, or encrypted and complete, never an
 /// encrypted file beside a plain log; finishing the encryption then leaves no plain text in any file.
 /// </summary>
+[TestClass]
 public sealed class EncryptionProcessKillTests : IDisposable
 {
     private const string Marker = "plaintext-marker-";
     private const int Records = 40;
     private readonly string _directory = Directory.CreateTempSubdirectory("bsync-encrypt-kill-").FullName;
-    private readonly byte[] _key = SqliteEncryption.NewKey();
+    private readonly byte[] _key = BsyncSqliteEncryption.NewKey();
 
     public void Dispose()
     {
@@ -27,10 +24,10 @@ public sealed class EncryptionProcessKillTests : IDisposable
         Directory.Delete(_directory, recursive: true);
     }
 
-    private static Task<SqliteLocalStore<ConformanceDocument>> OpenAsync(string path, byte[]? key) =>
-        SqliteLocalStore<ConformanceDocument>.OpenAsync(
-            new SqliteLocalStoreOptions { DataSource = path, Collection = "conformance", EncryptionKey = key },
-            ConformanceJsonContext.Default.ConformanceDocument, []);
+    private static Task<BsyncSqliteLocalStore<BsyncConformanceDocument>> OpenAsync(string path, byte[]? key) =>
+        BsyncSqliteLocalStore<BsyncConformanceDocument>.OpenAsync(
+            new BsyncSqliteLocalStoreOptions { DataSource = path, Collection = "conformance", EncryptionKey = key },
+            BsyncConformanceJsonContext.Default.BsyncConformanceDocument, []);
 
     /// <summary>A plain replica as a crash leaves it: recent writes only in its write-ahead log.</summary>
     private async Task<string> CrashedPlainReplicaAsync(string name)
@@ -43,8 +40,8 @@ public sealed class EncryptionProcessKillTests : IDisposable
             await using var command = connection.CreateCommand();
             command.CommandText = "PRAGMA wal_autocheckpoint = 0";
             await command.ExecuteNonQueryAsync();
-            await store.UpdateAsync([.. Enumerable.Range(0, Records).Select(i => new RecordUpdate<ConformanceDocument>($"d{i:D3}", _ =>
-                new SyncRecord<ConformanceDocument>(new ConformanceDocument { Id = $"d{i:D3}", Title = Marker + i, UpdatedAt = new HlcTimestamp(5, 0, "n") }, null, IsDirty: true) { LocalRevision = 1 }))]);
+            await store.UpdateAsync([.. Enumerable.Range(0, Records).Select(i => new BsyncRecordUpdate<BsyncConformanceDocument>($"d{i:D3}", _ =>
+                new BsyncRecord<BsyncConformanceDocument>(new BsyncConformanceDocument { Id = $"d{i:D3}", Title = Marker + i, UpdatedAt = new BsyncHlcTimestamp(5, 0, "n") }, null, IsDirty: true) { LocalRevision = 1 }))]);
 
             // Copy while the log is still open and unmerged, as after a kill.
             var crashed = Path.Combine(_directory, name + ".db");
@@ -76,7 +73,7 @@ public sealed class EncryptionProcessKillTests : IDisposable
             }
 
             var line = await read;
-            Assert.True(line == "reached " + step, line);
+            Assert.IsTrue(line == "reached " + step, line);
             return line!;
         }
         finally
@@ -92,9 +89,9 @@ public sealed class EncryptionProcessKillTests : IDisposable
     private async Task AssertCompleteAsync(string path, byte[]? key)
     {
         var store = await OpenAsync(path, key);
-        Assert.Equal(Records, await store.CountDirtyAsync());
-        Assert.Equal(Marker + (Records - 1), (await store.GetAsync($"d{Records - 1:D3}"))!.Current.Title);
-        SqliteStorePool.Release(path);
+        Assert.AreEqual(Records, await store.CountDirtyAsync());
+        Assert.AreEqual(Marker + (Records - 1), (await store.GetAsync($"d{Records - 1:D3}"))!.Current.Title);
+        BsyncSqliteStorePool.Release(path);
     }
 
     private async Task<bool> AnyFileHoldsPlainTextAsync(string path)
@@ -110,37 +107,37 @@ public sealed class EncryptionProcessKillTests : IDisposable
         return false;
     }
 
-    [Theory(DisplayName = "A11: a kill at any step of encryption leaves a complete plain or encrypted replica and no plain log beside an encrypted one")]
-    [InlineData("folded")]
-    [InlineData("exported")]
-    [InlineData("replaced")]
+    [TestMethod(DisplayName = "A11: a kill at any step of encryption leaves a complete plain or encrypted replica and no plain log beside an encrypted one")]
+    [DataRow("folded")]
+    [DataRow("exported")]
+    [DataRow("replaced")]
     public async Task EncryptionSurvivesKill(string step)
     {
         var path = await CrashedPlainReplicaAsync(step);
 
         await RunAndKillAsync(path, step);
 
-        var plain = SqliteEncryption.IsPlain(path);
-        Assert.Equal(step != "replaced", plain);
-        Assert.False(File.Exists(path + "-wal") && new FileInfo(path + "-wal").Length > 0 && !plain, "An encrypted database sits beside a non-empty log.");
+        var plain = BsyncSqliteEncryption.IsPlain(path);
+        Assert.AreEqual(step != "replaced", plain);
+        Assert.IsFalse(File.Exists(path + "-wal") && new FileInfo(path + "-wal").Length > 0 && !plain, "An encrypted database sits beside a non-empty log.");
         if (step != "folded")
         {
-            Assert.False(File.Exists(path + "-wal"), "The plain log outlived the export.");
+            Assert.IsFalse(File.Exists(path + "-wal"), "The plain log outlived the export.");
         }
 
         if (plain)
         {
             await AssertCompleteAsync(path, null);
-            await SqliteEncryption.EncryptAsync(path, _key); // finishing after the kill
+            await BsyncSqliteEncryption.EncryptAsync(path, _key); // finishing after the kill
         }
 
-        Assert.False(SqliteEncryption.IsPlain(path));
+        Assert.IsFalse(BsyncSqliteEncryption.IsPlain(path));
         await AssertCompleteAsync(path, _key);
-        Assert.False(File.Exists(path + ".encrypting"));
-        Assert.False(await AnyFileHoldsPlainTextAsync(path), "Plain text remains in a file of the replica.");
+        Assert.IsFalse(File.Exists(path + ".encrypting"));
+        Assert.IsFalse(await AnyFileHoldsPlainTextAsync(path), "Plain text remains in a file of the replica.");
     }
 
-    [Fact(DisplayName = "A11: encrypting one replica leaves other databases' pooled connections alone")]
+    [TestMethod(DisplayName = "A11: encrypting one replica leaves other databases' pooled connections alone")]
     public async Task OtherPoolsAreKept()
     {
         var other = $"Data Source={Path.Combine(_directory, "other.db")};Pooling=True";
@@ -153,10 +150,10 @@ public sealed class EncryptionProcessKillTests : IDisposable
 
         var path = Path.Combine(_directory, "target.db");
         await (await OpenAsync(path, null)).CountDirtyAsync();
-        await SqliteEncryption.EncryptAsync(path, _key);
+        await BsyncSqliteEncryption.EncryptAsync(path, _key);
 
         await using var after = new SqliteConnection(other);
         await after.OpenAsync();
-        Assert.Same(before, after.Handle); // still pooled: only the encrypted file's pool was closed
+        Assert.AreSame(before, after.Handle); // still pooled: only the encrypted file's pool was closed
     }
 }

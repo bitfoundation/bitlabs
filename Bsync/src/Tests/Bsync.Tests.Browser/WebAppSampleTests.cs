@@ -1,27 +1,38 @@
 using Microsoft.Playwright;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.Browser;
+namespace Bit.Bsync.Tests.Browser;
 
 /// <summary>
 /// Phase 6 (ADR-007): one component in static SSR, Interactive Server, Interactive WebAssembly and Auto, driven
 /// against the published Blazor Web App sample running as its own process.
 /// </summary>
-[Collection(BrowserCollection.Name)]
-public sealed class WebAppSampleTests(BrowserFixture fixture) : IAsyncLifetime
+[TestClass]
+// Every browser test class shares one host and one set of browsers, so they run one at a time.
+[DoNotParallelize]
+public sealed class WebAppSampleTests
 {
+    private readonly BrowserFixture _fixture = BrowserFixture.Shared;
+
+    [ClassInitialize]
+    public static Task StartBrowsersAsync(TestContext context) => BrowserFixture.StartAsync();
+
     private readonly SampleServer _server = new("webapp-sample", "Bsync.Samples.WebApp.dll");
 
-    public static TheoryData<string> Browsers() => new() { "chromium", "firefox", "webkit" };
+    public static TestRows<string> Browsers() => new() { "chromium", "firefox", "webkit" };
+
+    [TestInitialize]
 
     public Task InitializeAsync() => _server.StartAsync();
+
+    [TestCleanup]
 
     public async Task DisposeAsync() => await _server.DisposeAsync();
 
     private static ILocatorAssertions Expect(ILocator locator) => Assertions.Expect(locator);
 
     private async Task<IBrowserContext> ContextAsync(string browser, bool javaScript = true) =>
-        await (await fixture.BrowserAsync(browser)).NewContextAsync(new BrowserNewContextOptions { JavaScriptEnabled = javaScript });
+        await (await _fixture.BrowserAsync(browser)).NewContextAsync(new BrowserNewContextOptions { JavaScriptEnabled = javaScript });
 
     private async Task<IPage> OpenInteractiveAsync(IBrowserContext context, string path, string expectedRenderer)
     {
@@ -41,8 +52,8 @@ public sealed class WebAppSampleTests(BrowserFixture fixture) : IAsyncLifetime
 
     private static ILocator Note(IPage page, string text) => page.GetByTestId("note-text").Filter(new() { HasText = text });
 
-    [Theory(DisplayName = "T46 I18: static SSR lists and adds notes with JavaScript disabled")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "T46 I18: static SSR lists and adds notes with JavaScript disabled")]
+    [DynamicData(nameof(Browsers))]
     public async Task StaticSsrWithoutJavaScript(string browser)
     {
         await using var context = await ContextAsync(browser, javaScript: false);
@@ -57,8 +68,8 @@ public sealed class WebAppSampleTests(BrowserFixture fixture) : IAsyncLifetime
         await Expect(Note(page, $"ssr {browser}")).ToBeVisibleAsync();
     }
 
-    [Theory(DisplayName = "T46: interactive pages are prerendered from server data and readable without JavaScript")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "T46: interactive pages are prerendered from server data and readable without JavaScript")]
+    [DynamicData(nameof(Browsers))]
     public async Task PrerenderWithoutJavaScript(string browser)
     {
         await using (var writer = await ContextAsync(browser))
@@ -76,8 +87,8 @@ public sealed class WebAppSampleTests(BrowserFixture fixture) : IAsyncLifetime
         await Expect(page.GetByTestId("add")).ToBeDisabledAsync();
     }
 
-    [Theory(DisplayName = "T49 I13 I18: Interactive Server users see each other's changes live and after circuit recreation")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "T49 I13 I18: Interactive Server users see each other's changes live and after circuit recreation")]
+    [DynamicData(nameof(Browsers))]
     public async Task InteractiveServerLiveUpdates(string browser)
     {
         await using var alice = await ContextAsync(browser);
@@ -95,8 +106,8 @@ public sealed class WebAppSampleTests(BrowserFixture fixture) : IAsyncLifetime
         await Expect(Note(bobPage, $"live {browser}")).ToBeVisibleAsync();
     }
 
-    [Theory(DisplayName = "I16 I18 I20: a WebAssembly replica saves locally, uploads, and Server users see the change")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "I16 I18 I20: a WebAssembly replica saves locally, uploads, and Server users see the change")]
+    [DynamicData(nameof(Browsers))]
     public async Task WebAssemblyWritesReachServerUsers(string browser)
     {
         await using var device = await ContextAsync(browser);
@@ -111,8 +122,8 @@ public sealed class WebAppSampleTests(BrowserFixture fixture) : IAsyncLifetime
         await Expect(Note(server, $"from wasm {browser}")).ToBeVisibleAsync(new() { Timeout = 10_000 });
     }
 
-    [Theory(DisplayName = "I13: a server hint brings another user's change into a WebAssembly tab well before the 60 s interval")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "I13: a server hint brings another user's change into a WebAssembly tab well before the 60 s interval")]
+    [DynamicData(nameof(Browsers))]
     public async Task HintsReachWebAssembly(string browser)
     {
         await using var device = await ContextAsync(browser);
@@ -126,8 +137,8 @@ public sealed class WebAppSampleTests(BrowserFixture fixture) : IAsyncLifetime
         await Expect(Note(wasm, $"hinted {browser}")).ToBeVisibleAsync(new() { Timeout = 10_000 });
     }
 
-    [Theory(DisplayName = "T52 I16: offline edits show as not synced and upload as soon as the browser reports it is online")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "T52 I16: offline edits show as not synced and upload as soon as the browser reports it is online")]
+    [DynamicData(nameof(Browsers))]
     public async Task OnlineEventUploadsImmediately(string browser)
     {
         await using var device = await ContextAsync(browser);
@@ -146,8 +157,8 @@ public sealed class WebAppSampleTests(BrowserFixture fixture) : IAsyncLifetime
         await Expect(wasm.GetByTestId("note-status")).ToHaveCountAsync(0);
     }
 
-    [Theory(DisplayName = "T47: Auto runs on the server on the first visit and in WebAssembly once the runtime is cached")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "T47: Auto runs on the server on the first visit and in WebAssembly once the runtime is cached")]
+    [DynamicData(nameof(Browsers))]
     public async Task AutoFirstAndLaterVisit(string browser)
     {
         await using var context = await ContextAsync(browser);
@@ -163,8 +174,8 @@ public sealed class WebAppSampleTests(BrowserFixture fixture) : IAsyncLifetime
         await Expect(Note(later, $"auto server phase {browser}")).ToBeVisibleAsync(new() { Timeout = 20_000 });
     }
 
-    [Theory(DisplayName = "T48 I02 I03: the prerendered server snapshot never replaces unsynced local edits")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "T48 I02 I03: the prerendered server snapshot never replaces unsynced local edits")]
+    [DynamicData(nameof(Browsers))]
     public async Task PrerenderDoesNotOverwriteLocalEdits(string browser)
     {
         await using var context = await ContextAsync(browser);

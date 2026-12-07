@@ -1,20 +1,16 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Bsync.Clocks;
-using Bsync.Documents;
-using Bsync.Storage;
-using Bsync.Storage.Sqlite;
-using Bsync.Tests.Sqlite;
-using Xunit;
+using Bit.Bsync.Tests.Sqlite;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests;
+namespace Bit.Bsync.Tests;
 
 /// <summary>Version 2 renamed "title" to "heading" and added "done"; it upgrades version 1 documents when reading them.</summary>
-public sealed class TaskV2 : ISyncEntity, IJsonOnDeserialized
+public sealed class TaskV2 : IBsyncEntity, IJsonOnDeserialized
 {
     public string Id { get; set; } = string.Empty;
 
-    public HlcTimestamp UpdatedAt { get; set; }
+    public BsyncHlcTimestamp UpdatedAt { get; set; }
 
     public bool Deleted { get; set; }
 
@@ -27,7 +23,7 @@ public sealed class TaskV2 : ISyncEntity, IJsonOnDeserialized
 
     void IJsonOnDeserialized.OnDeserialized()
     {
-        if (DocumentUpgrade.TryTake(Unknown, "Title", out var title) && Heading.Length == 0)
+        if (BsyncDocumentUpgrade.TryTake(Unknown, "Title", out var title) && Heading.Length == 0)
         {
             Heading = title.GetString() ?? string.Empty;
         }

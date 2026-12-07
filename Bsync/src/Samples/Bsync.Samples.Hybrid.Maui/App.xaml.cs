@@ -1,5 +1,5 @@
 
-namespace Bsync.Samples.Hybrid.Maui;
+namespace Bit.Bsync.Samples.Hybrid.Maui;
 
 public partial class App : Application
 {

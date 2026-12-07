@@ -1,7 +1,7 @@
-using Bsync.Storage.Sqlite;
+using Bit.Bsync;
 
 // Usage: encrypt <db> <step> <key-hex>
-// Runs SqliteEncryption.EncryptAsync and, when it reaches <step> (folded, exported or replaced), prints "reached <step>"
+// Runs BsyncSqliteEncryption.EncryptAsync and, when it reaches <step> (folded, exported or replaced), prints "reached <step>"
 // and waits to be killed.
 if (args is not ["encrypt", var path, var stop, var keyHex])
 {
@@ -9,7 +9,7 @@ if (args is not ["encrypt", var path, var stop, var keyHex])
     return 2;
 }
 
-await SqliteEncryption.EncryptAsync(path, Convert.FromHexString(keyHex), async step =>
+await BsyncSqliteEncryption.EncryptAsync(path, Convert.FromHexString(keyHex), async step =>
 {
     if (step == stop)
     {

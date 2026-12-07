@@ -1,10 +1,11 @@
 using System.Diagnostics;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.Browser;
+namespace Bit.Bsync.Tests.Browser;
 
 /// <summary>ADR-007 native host: the .NET MAUI Blazor Hybrid sample on Windows writes a note through its real UI and uploads it.</summary>
-public sealed class MauiHybridTests : IAsyncLifetime
+[TestClass]
+public sealed class MauiHybridTests
 {
     private readonly SampleServer _server = new("notes-sample", "Bsync.Samples.Notes.Server.dll");
     private readonly string _data = Path.Combine(Path.GetTempPath(), "bsync-maui", Guid.NewGuid().ToString("N"));
@@ -19,8 +20,10 @@ public sealed class MauiHybridTests : IAsyncLifetime
             : null;
     }
 
+    [TestInitialize]
     public Task InitializeAsync() => _server.StartAsync();
 
+    [TestCleanup]
     public async Task DisposeAsync()
     {
         await _server.DisposeAsync();
@@ -33,7 +36,8 @@ public sealed class MauiHybridTests : IAsyncLifetime
         }
     }
 
-    [MauiWindowsFact(DisplayName = "ADR-007 I16: the MAUI Hybrid app (Windows) writes through its UI and uploads the note")]
+    [TestMethod(DisplayName = "ADR-007 I16: the MAUI Hybrid app (Windows) writes through its UI and uploads the note")]
+    [MauiWindowsCondition]
     public async Task MauiAppSyncs()
     {
         Directory.CreateDirectory(_data);

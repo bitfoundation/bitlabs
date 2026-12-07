@@ -1,35 +1,30 @@
 using System.Threading.Channels;
-using Bsync.Clocks;
-using Bsync.Protocol;
-using Bsync.Server;
-using Bsync.Server.AspNetCore;
-using Bsync.Storage;
-using Bsync.Tests.TestSupport;
-using Bsync.Transport;
+using Bit.Bsync.Tests.TestSupport;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.Http;
+namespace Bit.Bsync.Tests.Http;
 
 /// <summary>Task C2: one live connection per account carries the pages of all its collections.</summary>
+[TestClass]
 public sealed class PageStreamTests
 {
-    private static readonly SyncEndpointOptions Options = new()
+    private static readonly BsyncEndpointOptions Options = new()
     {
         SupportedSchemas = new HashSet<string>([SyncTestHost.SchemaId], StringComparer.Ordinal),
         ResolveScope = http => http.User.FindFirst("tenant")?.Value,
     };
 
-    private static readonly SyncCallContext Team = new(new System.Security.Claims.ClaimsPrincipal(), "team");
+    private static readonly BsyncCallContext Team = new(new System.Security.Claims.ClaimsPrincipal(), "team");
 
-    private static InMemorySyncServer<Note> Server()
+    private static BsyncInMemorySyncServer<Note> Server()
     {
-        var options = NoteJson.ServerOptions(SystemPhysicalClock.Instance);
-        return new InMemorySyncServer<Note>(new InMemorySyncServerOptions<Note>
+        var options = NoteJson.ServerOptions(BsyncSystemPhysicalClock.Instance);
+        return new BsyncInMemorySyncServer<Note>(new BsyncInMemorySyncServerOptions<Note>
         {
             Cloner = options.Cloner,
             Fingerprint = options.Fingerprint,
@@ -37,8 +32,8 @@ public sealed class PageStreamTests
         });
     }
 
-    private static PushRequest<Note> Create(string id) =>
-        new([new PushOperation<Note>("op-" + id, id, null, new Note { Id = id, UpdatedAt = new HlcTimestamp(SystemPhysicalClock.Instance.NowMilliseconds(), 0, "s") })]);
+    private static BsyncPushRequest<Note> Create(string id) =>
+        new([new BsyncPushOperation<Note>("op-" + id, id, null, new Note { Id = id, UpdatedAt = new BsyncHlcTimestamp(BsyncSystemPhysicalClock.Instance.NowMilliseconds(), 0, "s") })]);
 
     /// <summary>Counts requests by the last segment of their path.</summary>
     private sealed class CountingHandler(HttpMessageHandler inner) : DelegatingHandler(inner)
@@ -54,10 +49,10 @@ public sealed class PageStreamTests
         }
     }
 
-    [Fact(DisplayName = "C2: one stream carries the pages of every collection, and pulls after a commit need no request")]
+    [TestMethod(DisplayName = "C2: one stream carries the pages of every collection, and pulls after a commit need no request")]
     public async Task StreamCarriesPages()
     {
-        var servers = new Dictionary<string, InMemorySyncServer<Note>> { ["notes"] = Server(), ["tasks"] = Server() };
+        var servers = new Dictionary<string, BsyncInMemorySyncServer<Note>> { ["notes"] = Server(), ["tasks"] = Server() };
         servers["notes"].Push(Team, Create("n1"));
         servers["tasks"].Push(Team, Create("t1"));
         var builder = WebApplication.CreateSlimBuilder();
@@ -68,7 +63,7 @@ public sealed class PageStreamTests
         await using var app = builder.Build();
         app.UseAuthentication();
         app.UseAuthorization();
-        app.MapSyncCollections(Options, group =>
+        app.MapBitBsyncCollections(Options, group =>
         {
             foreach (var (name, server) in servers)
             {
@@ -81,9 +76,9 @@ public sealed class PageStreamTests
         var http = new HttpClient(counting) { BaseAddress = app.GetTestServer().BaseAddress };
         http.DefaultRequestHeaders.Add(TestAuthHandler.UserHeader, "alice");
         http.DefaultRequestHeaders.Add(TestAuthHandler.TenantHeader, "team");
-        var batch = new HttpPullBatch(http, SyncTestHost.SchemaId);
-        var transports = servers.Keys.ToDictionary(name => name, name => new HttpSyncTransport<Note>(http, new HttpSyncTransportOptions { Collection = name, SchemaId = SyncTestHost.SchemaId, PullBatch = batch }, SyncTestHost.Json));
-        var engines = transports.ToDictionary(t => t.Key, t => new SyncEngine<Note>(new InMemoryLocalStore<Note>(NoteJson.Clone), t.Value, new HybridLogicalClock($"n-{t.Key}"), NoteJson.Clone));
+        var batch = new BsyncHttpPullBatch(http, SyncTestHost.SchemaId);
+        var transports = servers.Keys.ToDictionary(name => name, name => new BsyncHttpSyncTransport<Note>(http, new BsyncHttpSyncTransportOptions { Collection = name, SchemaId = SyncTestHost.SchemaId, PullBatch = batch }, SyncTestHost.Json));
+        var engines = transports.ToDictionary(t => t.Key, t => new BsyncEngine<Note>(new BsyncInMemoryLocalStore<Note>(NoteJson.Clone), t.Value, new BsyncHybridLogicalClock($"n-{t.Key}"), NoteJson.Clone));
         foreach (var engine in engines.Values)
         {
             await engine.PullAsync();
@@ -96,7 +91,7 @@ public sealed class PageStreamTests
         {
             try
             {
-                await foreach (var _ in t.Value.StreamAsync(Checkpoint.Start, stop.Token))
+                await foreach (var _ in t.Value.StreamAsync(BsyncCheckpoint.Start, stop.Token))
                 {
                     wakes[t.Key].Writer.TryWrite(true);
                 }
@@ -121,16 +116,16 @@ public sealed class PageStreamTests
         await wakes["notes"].Reader.ReadAsync(timeout.Token);
         await engines["notes"].PullAsync();
 
-        Assert.NotNull(await engines["notes"].GetAsync("n2"));
-        Assert.Equal(pullsBefore, counting["pull"]);
-        Assert.Equal(1, counting["stream"]);
-        Assert.Equal(1, batch.StreamRequests);
-        Assert.True(batch.StreamedPages >= 3, $"{batch.StreamedPages} pulls were answered from the stream");
+        Assert.IsNotNull(await engines["notes"].GetAsync("n2"));
+        Assert.AreEqual(pullsBefore, counting["pull"]);
+        Assert.AreEqual(1, counting["stream"]);
+        Assert.AreEqual(1, batch.StreamRequests);
+        Assert.IsTrue(batch.StreamedPages >= 3, $"{batch.StreamedPages} pulls were answered from the stream");
         await stop.CancelAsync();
         await Task.WhenAll(listeners);
     }
 
-    [Fact(DisplayName = "C2: without the live stream (a single collection's routes), the transport keeps its own hint stream")]
+    [TestMethod(DisplayName = "C2: without the live stream (a single collection's routes), the transport keeps its own hint stream")]
     public async Task OlderServerKeepsHints()
     {
         var server = Server();
@@ -142,22 +137,22 @@ public sealed class PageStreamTests
         await using var app = builder.Build();
         app.UseAuthentication();
         app.UseAuthorization();
-        app.MapSyncCollection("notes", server, SyncTestHost.Json, Options).RequireAuthorization();
+        app.MapBitBsyncCollection("notes", server, SyncTestHost.Json, Options).RequireAuthorization();
         await app.StartAsync();
 
         var counting = new CountingHandler(app.GetTestServer().CreateHandler());
         var http = new HttpClient(counting) { BaseAddress = app.GetTestServer().BaseAddress };
         http.DefaultRequestHeaders.Add(TestAuthHandler.UserHeader, "alice");
         http.DefaultRequestHeaders.Add(TestAuthHandler.TenantHeader, "team");
-        var batch = new HttpPullBatch(http, SyncTestHost.SchemaId);
-        var transport = new HttpSyncTransport<Note>(http, new HttpSyncTransportOptions { Collection = "notes", SchemaId = SyncTestHost.SchemaId, PullBatch = batch }, SyncTestHost.Json);
-        await new SyncEngine<Note>(new InMemoryLocalStore<Note>(NoteJson.Clone), transport, new HybridLogicalClock("n"), NoteJson.Clone).PullAsync();
+        var batch = new BsyncHttpPullBatch(http, SyncTestHost.SchemaId);
+        var transport = new BsyncHttpSyncTransport<Note>(http, new BsyncHttpSyncTransportOptions { Collection = "notes", SchemaId = SyncTestHost.SchemaId, PullBatch = batch }, SyncTestHost.Json);
+        await new BsyncEngine<Note>(new BsyncInMemoryLocalStore<Note>(NoteJson.Clone), transport, new BsyncHybridLogicalClock("n"), NoteJson.Clone).PullAsync();
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        await using var events = transport.StreamAsync(Checkpoint.Start, timeout.Token).GetAsyncEnumerator();
-        Assert.True(await events.MoveNextAsync());
+        await using var events = transport.StreamAsync(BsyncCheckpoint.Start, timeout.Token).GetAsyncEnumerator();
+        Assert.IsTrue(await events.MoveNextAsync());
 
-        Assert.Equal(1, counting["hints"]);
-        Assert.Equal(0, counting["stream"]);
+        Assert.AreEqual(1, counting["hints"]);
+        Assert.AreEqual(0, counting["stream"]);
     }
 }

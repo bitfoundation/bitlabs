@@ -1,27 +1,26 @@
 using System.Text.Json.Serialization;
-using Bsync.Protocol;
 
-namespace Bsync.Samples.Tasks;
+namespace Bit.Bsync.Samples.Tasks;
 
 /// <summary>Source-generated JSON for tasks and the protocol messages (trim/AOT safe).</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(TaskDocument))]
-[JsonSerializable(typeof(PullRequest))]
-[JsonSerializable(typeof(PullResult<TaskDocument>))]
-[JsonSerializable(typeof(PushRequest<TaskDocument>))]
-[JsonSerializable(typeof(PushResult<TaskDocument>))]
+[JsonSerializable(typeof(BsyncPullRequest))]
+[JsonSerializable(typeof(BsyncPullResult<TaskDocument>))]
+[JsonSerializable(typeof(BsyncPushRequest<TaskDocument>))]
+[JsonSerializable(typeof(BsyncPushResult<TaskDocument>))]
 [JsonSerializable(typeof(TokenRequest))]
 [JsonSerializable(typeof(TokenResponse))]
 [JsonSerializable(typeof(NewTask))]
 [JsonSerializable(typeof(TaskIntent))]
 [JsonSerializable(typeof(BundleManifest))]
-[JsonSerializable(typeof(PullResult<BundleManifest>))]
-[JsonSerializable(typeof(PushRequest<BundleManifest>))]
-[JsonSerializable(typeof(PushResult<BundleManifest>))]
+[JsonSerializable(typeof(BsyncPullResult<BundleManifest>))]
+[JsonSerializable(typeof(BsyncPushRequest<BundleManifest>))]
+[JsonSerializable(typeof(BsyncPushResult<BundleManifest>))]
 [JsonSerializable(typeof(PublishBundle))]
-[JsonSerializable(typeof(PullResult<TaskIntent>))]
-[JsonSerializable(typeof(PushRequest<TaskIntent>))]
-[JsonSerializable(typeof(PushResult<TaskIntent>))]
+[JsonSerializable(typeof(BsyncPullResult<TaskIntent>))]
+[JsonSerializable(typeof(BsyncPushRequest<TaskIntent>))]
+[JsonSerializable(typeof(BsyncPushResult<TaskIntent>))]
 public sealed partial class TasksJson : JsonSerializerContext
 {
     /// <summary>The collection name.</summary>

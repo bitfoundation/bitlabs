@@ -6,6 +6,58 @@ User-visible changes per release. Pre-1.0: a minor release may break, a patch re
 
 ## Unreleased (0.6.0)
 
+- **Breaking (preparing the move into bitplatform, [port plan](docs/bitplatform-port-plan.md)):** every type is in the
+  namespace `Bit.Bsync` and starts with `Bsync` (`SyncSession` is `BsyncSession`, `ISyncCollection<T>` is
+  `IBsyncCollection<T>`, `Checkpoint` is `BsyncCheckpoint`; the full table is [docs/bitplatform-rename-map.md](docs/bitplatform-rename-map.md)).
+  Registration moved to `BitBsync.AddBitBsyncServices` (was `AddBsync`), `BitBsyncServer.AddBitBsyncServerServices`
+  (was `AddBsyncServer`) and `BitBsyncServerAspNetCore.MapBitBsync`, `MapBitBsyncCollection(s)`, `MapBitBsyncAdmin`,
+  `MapBitBsyncBlobs`, `MapBitBsyncMultipartUploads` and `AddBitBsyncWorkflowWorker`. Source-generated JSON metadata
+  properties follow the type names (`Default.BsyncPullRequest`). The `[BsyncDocument]`, `[BsyncIndexed]`,
+  `[BsyncMergeAsSet]` and `[BsyncMergeAsCounter]` attributes replace the `Sync...` ones; generated members keep their
+  names. Stored data, the wire protocol and telemetry names are unchanged: existing replicas, servers and dashboards
+  keep working.
+- **Breaking:** the conformance kit is the package `Bsync.Testing` (it was part of `Bsync`).
+- **Packages target `net11.0` and `net10.0`.** Dependencies take the matching 10.x or 11.x line. Encrypted SQLite works
+  on both: the SQLCipher bundle (`SQLitePCLRaw.bundle_e_sqlcipher` 2.1.11) is tested with SQLitePCLRaw 2.x on `net10.0`
+  and with the 3.x core that Microsoft.Data.Sqlite 11 brings on `net11.0`.
+- **`Bsync.Maui` ships its platform builds** (`net10.0`/`net11.0` for Android, iOS and Mac Catalyst) next to the
+  platform-neutral ones; the Android floor is API 24. On iOS and Mac Catalyst 27 the processing task is submitted with
+  the completion-handler API.
+- **Browser modules** are TypeScript compiled to `_content/Bsync.Blazor/bit-bsync-*.js` (minified in Release).
+- **Generator:** built against Roslyn 4.8, with analyzer release tracking for BSYNC001 to BSYNC005.
+- **Tests:** MSTest replaces xunit.
+- **Guid keys (O4):** `BsyncEntitySet.GuidFormat` (`"N"`, the default, or `"D"`) is the one string form of a Guid key
+  in both directions; a replica write with another form is refused as `invalid-document`, so a row never appears under
+  two ids. `BsyncIds.NewGuid(format)` creates a time-ordered (version 7) id offline.
+- **The application's own columns (O5):** `BsyncEntitySet.IgnoredMembers` names members the application maintains
+  itself (a tenant id, audit timestamps); concurrency tokens and store-generated values are read but never written from
+  a document, and a document's `UpdatedAt` is never copied onto an entity.
+- **JSON from the application's options (O6):** client and server `AddCollection` overloads take a
+  `JsonSerializerOptions` whose resolver chain provides the document and the four protocol types, for applications that
+  combine several source-generated contexts.
+- **User- and tenant-scoped collections in one app (O7):** a client collection names its server route prefix
+  (`AddCollection(..., routePrefix: "api/v1/sync/user")`), so collections mapped with different `ResolveScope`s in their own
+  route groups work side by side; `BsyncServerCollections.TryGet<T>` and `BsyncCollectionGroupBuilder.Add<T>(name)`
+  reuse registered collections.
+- **Inside an application's pipeline (O9):** tests cover a versioned prefix, policies on the route group and an
+  application `HttpClient` whose handler refreshes credentials after a 401 and sends the request again.
+- **EF Core authority (O1):** `bsync.UseEntityFrameworkCore<TContext>()` keeps the feeds in the application's own
+  `DbContext`, so any relational EF Core provider can hold them (SQLite, SQL Server, PostgreSQL; MySQL untested).
+  `modelBuilder.AddBitBsync()` adds the `bs_*` tables to the model, so the application's migrations create them; the
+  authority never runs DDL and refuses to start without them. It passes every authority conformance case on EF Core
+  SQLite. Its tables have their own layout: do not point it at a database schema the PostgreSQL or SQL Server authority
+  uses. On SQLite all feeds share one writer; other processes' commits are found by polling (`CommitPollInterval`).
+- **Publishing on plain `SaveChangesAsync` (O3):** `BsyncPublishingInterceptor` publishes the application's EF changes to
+  mapped entity sets in the save's transaction. Replicated writes and `SaveChangesAndPublishAsync` are not published
+  twice; a synchronous `SaveChanges` of a published row throws.
+- **Schema through migrations (O2):** `BitBsyncServerPostgreSql.GetSchemaScript(fromVersion)` and
+  `BitBsyncServerSqlServer.GetSchemaScript(schema, fromVersion)` return the statements that create or upgrade the
+  authority's tables, for `migrationBuilder.Sql(...)`; with `UsePostgreSql(..., createSchema: false)` /
+  `UseSqlServer(..., createSchema: false)` (or `CreateSchema = false` on the options) the authority only checks the
+  schema version and refuses a missing or older one. **Breaking (binary):** `UsePostgreSql` and `UseSqlServer` gain the
+  optional parameter; recompile callers.
+- **AOT (K4):** `Bsync.Server.PostgreSql` and `Bsync.Server.SqlServer` are marked AOT-compatible (no trim or AOT
+  warnings); `Bsync.Server.EntityFrameworkCore` is not, because it maps entities by reflection over the EF model.
 - **Breaking (security, plan item A1):** every sync, hint, pull-batch and blob route now fails closed.
   `SyncEndpointOptions.ResolveScope` is required (there is no `"default"` scope any more), and anonymous callers get
   `401 unauthorized` unless `AllowAnonymous = true`, whether or not an authorization policy is put on the route group.
@@ -316,7 +368,7 @@ User-visible changes per release. Pre-1.0: a minor release may break, a patch re
   ticket renewal and joined deletion. Native SDK/device qualification remains pending.
 - Keep SHA-256 round constants in one static array, avoiding per-block allocations in Debug builds as well as Release.
 - Add LocalDB, protocol/fault, browser accounting and package-only workflow coverage. Record outstanding qualification
-  and implementation requirements in the [capabilities hardening record](https://github.com/msynk/Bsync/blob/7a49dafad358240c7d1fd1afe0bcd08e51bfafee/docs/review/capabilities-closure-2026-10-26.md).
+  and implementation requirements in the capabilities hardening record (archived record `docs/review/capabilities-closure-2026-10-26.md` at source commit `7a49daf`).
 
 - Isolate the streaming SHA-256 allocation regression from the platform reference digest; preserve the 513 MiB
   correctness check and existing allocation ceiling. Keep SQLCipher CI execution and its test artifacts after core failures.
@@ -352,7 +404,7 @@ User-visible changes per release. Pre-1.0: a minor release may break, a patch re
 ## 0.5.0 - 2026-10-19
 
 Publication confirmed by downloads on 2026-10-24; the heading date is retained from the existing changelog.
-See the [B01 inventory](https://github.com/msynk/Bsync/blob/7a49dafad358240c7d1fd1afe0bcd08e51bfafee/docs/review/capabilities-b01-2026-10-24.md) for package identities and open qualification gates.
+See the B01 inventory (archived record `docs/review/capabilities-b01-2026-10-24.md` at source commit `7a49daf`) for package identities and open qualification gates.
 
 - Bound full-content SHA-256 on WebAssembly instead of using the runtime's whole-input buffering fallback. Keep
   native platform hashing, plaintext identities and formats unchanged; add independent digest and allocation regressions.
@@ -424,7 +476,7 @@ See the [B01 inventory](https://github.com/msynk/Bsync/blob/7a49dafad358240c7d1f
 
 All six downloaded archives declare source commit `e4286fe2141d0d1e836cfc88dbfa5dfd82154d37`.
 This corrects the former unreleased heading; it does not assert a historical tag or clean-build provenance.
-Archive hashes and new regression evidence are in the [execution record](https://github.com/msynk/Bsync/blob/7a49dafad358240c7d1fd1afe0bcd08e51bfafee/docs/review/gap-closure-2026-10-17.md).
+Archive hashes and new regression evidence are in the execution record (archived record `docs/review/gap-closure-2026-10-17.md` at source commit `7a49daf`).
 
 - Fixed direct document reads/listing to enforce reader membership in all three authorities before page limits.
 - Added optional AES-GCM encrypted blob caches for native and browser storage, with bounded authenticated ranges,
@@ -464,7 +516,7 @@ Archive hashes and new regression evidence are in the [execution record](https:/
 - Blob progress distinguishes partial offsets from verified completion; mismatched announced lengths retain existing
   content and fail explicitly. New reader/snapshot pins recover after process/tab termination using physical lifetime locks.
 
-These orchestration APIs remain under qualification; see [implementation progress](https://github.com/msynk/Bsync/blob/7a49dafad358240c7d1fd1afe0bcd08e51bfafee/docs/Improvement-Plan.md).
+These orchestration APIs remain under qualification; see implementation progress (archived record `docs/Improvement-Plan.md` at source commit `7a49daf`).
 Blob encryption, automatic read-model reclamation, online/membership-aware server rebuilds, native scheduling adapters and full release gates are
 not claimed complete.
 
@@ -480,7 +532,7 @@ not claimed complete.
 ## 0.2.0 source baseline (published artifact provenance unresolved)
 
 Six 0.2.0 packages are published on NuGet. They identify an earlier source commit, so this source
-change list is not proof of exact binary contents ([inventory](https://github.com/msynk/Bsync/blob/7a49dafad358240c7d1fd1afe0bcd08e51bfafee/docs/review/release-baseline-2026-10-16.md)).
+change list is not proof of exact binary contents (inventory (archived record `docs/review/release-baseline-2026-10-16.md` at source commit `7a49daf`)).
 Breaking: the package set, two signatures and one status behaviour (see Changed).
 
 ### Added

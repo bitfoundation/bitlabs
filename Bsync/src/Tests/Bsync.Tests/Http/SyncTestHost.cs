@@ -1,15 +1,11 @@
-using Bsync.Protocol;
-using Bsync.Server;
-using Bsync.Server.AspNetCore;
-using Bsync.Tests.TestSupport;
-using Bsync.Transport;
+using Bit.Bsync.Tests.TestSupport;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
-namespace Bsync.Tests.Http;
+namespace Bit.Bsync.Tests.Http;
 
 /// <summary>An in-memory ASP.NET Core server exposing one collection through the real endpoints.</summary>
 public sealed class SyncTestHost : IAsyncDisposable
@@ -20,16 +16,16 @@ public sealed class SyncTestHost : IAsyncDisposable
 
     private SyncTestHost(WebApplication app) => _app = app;
 
-    public static SyncJsonTypes<Note> Json { get; } = SyncJsonTypes<Note>.From(NoteJsonContext.Default);
+    public static BsyncJsonTypes<Note> Json { get; } = BsyncJsonTypes<Note>.From(NoteJsonContext.Default);
 
     /// <summary>Starts a host. With <paramref name="requireAuthentication"/>, the scope is the caller's tenant claim.</summary>
     public static async Task<SyncTestHost> StartAsync(
-        ISyncAuthority<Note> authority,
+        IBsyncAuthority<Note> authority,
         bool requireAuthentication = false,
         long maxRequestBodyBytes = 4 * 1024 * 1024,
         IReadOnlyCollection<string>? supportedSchemas = null,
         ILoggerProvider? logs = null,
-        ISyncReplicaAudit? replicaAudit = null)
+        IBsyncReplicaAudit? replicaAudit = null)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseTestServer();
@@ -44,10 +40,10 @@ public sealed class SyncTestHost : IAsyncDisposable
         app.UseAuthentication();
         app.UseAuthorization();
 
-        var group = app.MapSyncCollection("notes", authority, Json, new SyncEndpointOptions
+        var group = app.MapBitBsyncCollection("notes", authority, Json, new BsyncEndpointOptions
         {
             SupportedSchemas = new HashSet<string>(supportedSchemas ?? [SchemaId], StringComparer.Ordinal),
-            ResolveScope = requireAuthentication ? http => http.User.FindFirst("tenant")?.Value : SyncEndpointOptions.SharedScope(),
+            ResolveScope = requireAuthentication ? http => http.User.FindFirst("tenant")?.Value : BsyncEndpointOptions.SharedScope(),
             AllowAnonymous = !requireAuthentication,
             MaxRequestBodyBytes = maxRequestBodyBytes,
             ReplicaAudit = replicaAudit,
@@ -78,8 +74,8 @@ public sealed class SyncTestHost : IAsyncDisposable
         return client;
     }
 
-    public HttpSyncTransport<Note> Transport(string? user = null, string? tenant = null, TimeSpan? timeout = null, string schemaId = SchemaId) =>
-        new(Client(user, tenant), new HttpSyncTransportOptions { Collection = "notes", SchemaId = schemaId, RequestTimeout = timeout ?? TimeSpan.FromSeconds(30) }, Json);
+    public BsyncHttpSyncTransport<Note> Transport(string? user = null, string? tenant = null, TimeSpan? timeout = null, string schemaId = SchemaId) =>
+        new(Client(user, tenant), new BsyncHttpSyncTransportOptions { Collection = "notes", SchemaId = schemaId, RequestTimeout = timeout ?? TimeSpan.FromSeconds(30) }, Json);
 
     public async ValueTask DisposeAsync() => await _app.DisposeAsync();
 }

@@ -1,8 +1,7 @@
-using Bsync.Server.PostgreSql;
-using Bsync.Tests.TestSupport;
+using Bit.Bsync.Tests.TestSupport;
 using Npgsql;
 
-namespace Bsync.Tests.PostgreSql;
+namespace Bit.Bsync.Tests.PostgreSql;
 
 /// <summary>A fresh database on the server named by <c>BSYNC_POSTGRES</c>, dropped on dispose.</summary>
 public sealed class PostgresDatabase : IAsyncDisposable
@@ -44,19 +43,19 @@ public sealed class PostgresDatabase : IAsyncDisposable
     /// <summary>Opens another pool on the same database, as a second server process would.</summary>
     public NpgsqlDataSource NewDataSource() => NpgsqlDataSource.Create(ConnectionString);
 
-    public Task<PostgreSqlSyncAuthority<Note>> AuthorityAsync(
+    public Task<BsyncPostgreSqlSyncAuthority<Note>> AuthorityAsync(
         string collection = "notes",
         NpgsqlDataSource? source = null,
-        Func<PostgreSqlSyncAuthorityOptions<Note>, PostgreSqlSyncAuthorityOptions<Note>>? configure = null)
+        Func<BsyncPostgreSqlSyncAuthorityOptions<Note>, BsyncPostgreSqlSyncAuthorityOptions<Note>>? configure = null)
     {
-        var options = new PostgreSqlSyncAuthorityOptions<Note>
+        var options = new BsyncPostgreSqlSyncAuthorityOptions<Note>
         {
             DataSource = source ?? DataSource,
             DocumentType = NoteJsonContext.Default.Note,
             Collection = collection,
-            PhysicalClock = Clocks.SystemPhysicalClock.Instance,
+            PhysicalClock = BsyncSystemPhysicalClock.Instance,
         };
-        return PostgreSqlSyncAuthority<Note>.CreateAsync(configure is null ? options : configure(options));
+        return BsyncPostgreSqlSyncAuthority<Note>.CreateAsync(configure is null ? options : configure(options));
     }
 
     public async ValueTask DisposeAsync()

@@ -1,32 +1,37 @@
 using System.Text.Json;
-using Bsync.Storage;
-using Bsync.Testing;
 using Microsoft.Playwright;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.Browser;
+namespace Bit.Bsync.Tests.Browser;
 
 /// <summary>
 /// The IndexedDB store and the WebAssembly + HTTP slice in real browser engines (Playwright's Chromium,
 /// Firefox and WebKit builds; native Safari and mobile browsers are not covered).
 /// </summary>
-[Collection(BrowserCollection.Name)]
-public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
+[TestClass]
+// Every browser test class shares one host and one set of browsers, so they run one at a time.
+[DoNotParallelize]
+public sealed class IndexedDbBrowserTests
 {
-    public static TheoryData<string> Browsers() => new() { "chromium", "firefox", "webkit" };
+    private readonly BrowserFixture _fixture = BrowserFixture.Shared;
+
+    [ClassInitialize]
+    public static Task StartBrowsersAsync(TestContext context) => BrowserFixture.StartAsync();
+
+    public static TestRows<string> Browsers() => new() { "chromium", "firefox", "webkit" };
 
     private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
 
     private async Task<(IBrowserContext Context, HarnessPage Page)> NewDeviceAsync(string browser, BrowserNewContextOptions? options = null)
     {
-        var context = await (await fixture.BrowserAsync(browser)).NewContextAsync(options);
-        return (context, await HarnessPage.OpenAsync(context, fixture.BaseAddress));
+        var context = await (await _fixture.BrowserAsync(browser)).NewContextAsync(options);
+        return (context, await HarnessPage.OpenAsync(context, _fixture.BaseAddress));
     }
 
     private static string Unique(string prefix) => $"{prefix}-{Guid.NewGuid():N}";
 
-    [Theory]
-    [MemberData(nameof(Browsers))]
+    [TestMethod]
+    [DynamicData(nameof(Browsers))]
     public async Task RawBlobImportUsesBoundedHashAndSlicesAndSurvivesDeletion(string browser)
     {
         var (context, page) = await NewDeviceAsync(browser);
@@ -46,47 +51,47 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
             """);
         var result = await page.CallAsync("RawStreamingBlob", Unique("raw-streaming"), expected);
         if (browser == "webkit") Assert.Contains(result, new[] { "ok", "blob-persistence-unavailable" });
-        else Assert.Equal("ok", result);
+        else Assert.AreEqual("ok", result);
     }
 
-    [Theory]
-    [MemberData(nameof(Browsers))]
+    [TestMethod]
+    [DynamicData(nameof(Browsers))]
     public async Task FiniteCapacityLastChunkIsAdmittedByOnlyOneTabAndSurvivesClosingBoth(string browser)
     {
         var (context, first) = await NewDeviceAsync(browser);
         await using var owned = context;
-        var second = await HarnessPage.OpenAsync(context, fixture.BaseAddress);
+        var second = await HarnessPage.OpenAsync(context, _fixture.BaseAddress);
         var name = Unique("last-capacity");
-        Assert.Equal("prepared", await first.CallAsync("FiniteCapacityRace", name, -1));
+        Assert.AreEqual("prepared", await first.CallAsync("FiniteCapacityRace", name, -1));
         var outcomes = await Task.WhenAll(first.CallAsync("FiniteCapacityRace", name, 1), second.CallAsync("FiniteCapacityRace", name, 2));
-        Assert.Equal(new[] { "admitted", "full" }, outcomes.Order().ToArray());
+        Assert.AreSequenceEqual(new[] { "admitted", "full" }, outcomes.Order().ToArray());
         await first.Page.CloseAsync(); await second.Page.CloseAsync();
-        var reopened = await HarnessPage.OpenAsync(context, fixture.BaseAddress);
-        Assert.Equal("retained", await reopened.CallAsync("FiniteCapacityRace", name, 0));
+        var reopened = await HarnessPage.OpenAsync(context, _fixture.BaseAddress);
+        Assert.AreEqual("retained", await reopened.CallAsync("FiniteCapacityRace", name, 0));
     }
 
-    [Theory]
-    [MemberData(nameof(Browsers))]
+    [TestMethod]
+    [DynamicData(nameof(Browsers))]
     public async Task PackageSetReloadRetirementRevocationAndStorageLoss(string browser)
     {
         var (context, page) = await NewDeviceAsync(browser);
         await using var owned = context;
         var name = Unique("package-set");
-        Assert.Equal("ok", await page.CallAsync("PackageSetChecks", name, false));
+        Assert.AreEqual("ok", await page.CallAsync("PackageSetChecks", name, false));
         await page.Page.CloseAsync();
-        var reopened = await HarnessPage.OpenAsync(context, fixture.BaseAddress);
-        Assert.Equal("ok", await reopened.CallAsync("PackageSetChecks", name, true));
+        var reopened = await HarnessPage.OpenAsync(context, _fixture.BaseAddress);
+        Assert.AreEqual("ok", await reopened.CallAsync("PackageSetChecks", name, true));
     }
 
-    [Theory]
-    [MemberData(nameof(Browsers))]
+    [TestMethod]
+    [DynamicData(nameof(Browsers))]
     public async Task CapacityLedgerPreservesReplacementDuringPartialVerification(string browser)
     {
         var (context, page) = await NewDeviceAsync(browser);
         await using var owned = context;
-        Assert.Equal("ok", await page.Page.EvaluateAsync<string>("""
+        Assert.AreEqual("ok", await page.Page.EvaluateAsync<string>("""
             async name => {
-              const store=await import('./_content/Bsync.Blazor/bsync-blobs.js');
+              const store=await import('./_content/Bsync.Blazor/bit-bsync-blobs.js');
               const digest=crypto.subtle.digest.bind(crypto.subtle);
               const sha=Array.from(new Uint8Array(await digest('SHA-256',new Uint8Array([1]))),b=>b.toString(16).padStart(2,'0')).join('');
               await store.appendPartial(name,sha,new Uint8Array([1]));
@@ -107,13 +112,13 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
             """, Unique("capacity-race")));
     }
 
-    [Theory]
-    [MemberData(nameof(Browsers))]
+    [TestMethod]
+    [DynamicData(nameof(Browsers))]
     public async Task CapacityLedgerUpgradesResumesReconciliationAndAvoidsInventoryReads(string browser)
     {
         var (context, page) = await NewDeviceAsync(browser);
         await using var owned = context;
-        Assert.Equal("ok", await page.Page.EvaluateAsync<string>("""
+        Assert.AreEqual("ok", await page.Page.EvaluateAsync<string>("""
             async name => {
               const req = r => new Promise((resolve,reject) => { r.onsuccess=()=>resolve(r.result); r.onerror=()=>reject(r.error); });
               const opening=indexedDB.open('bsync-blobs-'+name,1);
@@ -122,7 +127,7 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
               const tx=old.transaction('blobs','readwrite');
               for(let i=0;i<150;i++) tx.objectStore('blobs').put(new Uint8Array(32).buffer,['object',String(i).padStart(3,'0')]);
               await new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error)}); old.close();
-              const store=await import('./_content/Bsync.Blazor/bsync-blobs.js');
+              const store=await import('./_content/Bsync.Blazor/bit-bsync-blobs.js');
               if(await store.storedBytes(name)!==4800) throw Error('upgrade lost bytes');
               let scans=0;
               const cursor=IDBObjectStore.prototype.openCursor;
@@ -136,7 +141,7 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
               try { await store.appendPartial(name,'blocked',new Uint8Array(1)); throw Error('write admitted during reconciliation'); }
               catch(e) { if(!e.message.includes('accounting-uncertain'))throw e; }
               // Import another module instance to model a new realm resuming durable reconciliation.
-              const reopened=await import('./_content/Bsync.Blazor/bsync-blobs.js?reopened='+name);
+              const reopened=await import('./_content/Bsync.Blazor/bit-bsync-blobs.js?reopened='+name);
               if(await reopened.storedBytes(name)!==4857) throw Error('resume under/double charged');
               await reopened.discardPartial(name,'part');
               await reopened.remove(name,'000');
@@ -150,17 +155,17 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
             """, Unique("capacity-ledger")));
     }
 
-    [Theory]
-    [MemberData(nameof(Browsers))]
+    [TestMethod]
+    [DynamicData(nameof(Browsers))]
     public async Task ChunkedEncryptionResumesLargeObjectsAndProtectsAtomicPayloads(string browser)
     {
         var (context, page) = await NewDeviceAsync(browser);
         await using var _ = context;
         var account = Unique("chunked-v2");
         var storageKey = await page.CallAsync("ChunkedChecks", account, false);
-        Assert.Equal("pending", await page.CallAsync("ChunkScrubReloadChecks", account, false));
+        Assert.AreEqual("pending", await page.CallAsync("ChunkScrubReloadChecks", account, false));
         var publishedProvider = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Fixtures", "orchestration-0.4.0.js"));
-        Assert.Equal("VersionError", await page.Page.EvaluateAsync<string>("""
+        Assert.AreEqual("VersionError", await page.Page.EvaluateAsync<string>("""
             async ([source, name]) => {
                 const url = URL.createObjectURL(new Blob([source], {type:'text/javascript'}));
                 try {
@@ -171,13 +176,13 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
             }
             """, new[] { publishedProvider, storageKey }));
         await page.Page.CloseAsync();
-        var reopened = await HarnessPage.OpenAsync(context, fixture.BaseAddress);
-        Assert.Equal("ok", await reopened.CallAsync("ChunkScrubReloadChecks", account, true));
-        Assert.Equal("ok", await reopened.CallAsync("ChunkedChecks", account, true));
+        var reopened = await HarnessPage.OpenAsync(context, _fixture.BaseAddress);
+        Assert.AreEqual("ok", await reopened.CallAsync("ChunkScrubReloadChecks", account, true));
+        Assert.AreEqual("ok", await reopened.CallAsync("ChunkedChecks", account, true));
     }
 
-    [Theory]
-    [MemberData(nameof(Browsers))]
+    [TestMethod]
+    [DynamicData(nameof(Browsers))]
     public async Task PackageAutomaticallyRepairsDamageAfterReloadWithStableReaders(string browser)
     {
         foreach (var length in new[] { -1, 1, 4 })
@@ -202,13 +207,13 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
                 })
                 """, new object[] { identity[0], identity[1], length });
             await page.Page.CloseAsync();
-            var reopened = await HarnessPage.OpenAsync(context, fixture.BaseAddress);
-            Assert.Equal("ok", await reopened.CallAsync("AutomaticRepairChecks", name, true));
+            var reopened = await HarnessPage.OpenAsync(context, _fixture.BaseAddress);
+            Assert.AreEqual("ok", await reopened.CallAsync("AutomaticRepairChecks", name, true));
         }
     }
 
-    [Theory]
-    [MemberData(nameof(Browsers))]
+    [TestMethod]
+    [DynamicData(nameof(Browsers))]
     public async Task Published020StorePreservesPreparedWorkAndUnknownFields(string browser)
     {
         var (context, page) = await NewDeviceAsync(browser);
@@ -234,70 +239,70 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
                 return JSON.stringify(fixture.stores.find(store => store.name === 'records').values);
             }
             """, new[] { name, fixtureJson });
-        Assert.Equal("ok", await page.CallAsync("PublishedMigration", name, records));
+        Assert.AreEqual("ok", await page.CallAsync("PublishedMigration", name, records));
     }
 
-    [Theory]
-    [MemberData(nameof(Browsers))]
+    [TestMethod]
+    [DynamicData(nameof(Browsers))]
     public async Task EncryptedBlobPartialsSurviveReloadAndRotateWithoutPlaintextStorage(string browser)
     {
         var (context, page) = await NewDeviceAsync(browser);
         await using var _ = context;
         var account = Unique("encrypted-blobs");
-        Assert.Equal("ok", await page.CallAsync("EncryptedBlobChecks", account, false));
+        Assert.AreEqual("ok", await page.CallAsync("EncryptedBlobChecks", account, false));
         await page.Page.CloseAsync();
-        var reopened = await HarnessPage.OpenAsync(context, fixture.BaseAddress);
-        Assert.Equal("ok", await reopened.CallAsync("EncryptedBlobChecks", account, true));
+        var reopened = await HarnessPage.OpenAsync(context, _fixture.BaseAddress);
+        Assert.AreEqual("ok", await reopened.CallAsync("EncryptedBlobChecks", account, true));
     }
 
-    [Theory]
-    [MemberData(nameof(Browsers))]
+    [TestMethod]
+    [DynamicData(nameof(Browsers))]
     public async Task BlobEncryptionInteroperatesWithNativeAesGcm(string browser)
     {
         var (context, page) = await NewDeviceAsync(browser);
         await using var _ = context;
-        var crypto = new Bsync.Blobs.PlatformBlobEncryption();
+        var crypto = new BsyncPlatformBlobEncryption();
         var key = Enumerable.Repeat((byte)7, 32).ToArray();
         var aad = new byte[] { 1, 2, 3 }; var bytes = new byte[] { 4, 5, 6, 7 };
         var encrypted = await crypto.SealAsync(key, bytes, aad);
         var result = await page.CallAsync("BlobCryptoInterop", Convert.ToBase64String(encrypted));
-        Assert.Equal(bytes, await crypto.OpenAsync(key, Convert.FromBase64String(result), aad));
+        Assert.AreSequenceEqual(bytes, await crypto.OpenAsync(key, Convert.FromBase64String(result), aad));
     }
 
-    [Theory]
-    [MemberData(nameof(Browsers))]
+    [TestMethod]
+    [DynamicData(nameof(Browsers))]
     public async Task SharedAccountReadersExcludeDeletionUntilAllTabsClose(string browser)
     {
         var (context, first) = await NewDeviceAsync(browser);
         await using var _ = context;
-        var second = await HarnessPage.OpenAsync(context, fixture.BaseAddress);
-        var deleter = await HarnessPage.OpenAsync(context, fixture.BaseAddress);
+        var second = await HarnessPage.OpenAsync(context, _fixture.BaseAddress);
+        var deleter = await HarnessPage.OpenAsync(context, _fixture.BaseAddress);
         var account = Unique("account-lifetime");
-        Assert.Equal("acquired", await first.CallAsync("AccountResourceCheck", account, false, true));
-        Assert.Equal("acquired", await second.CallAsync("AccountResourceCheck", account, false, true));
-        Assert.Equal("blocked", await deleter.CallAsync("AccountResourceCheck", account, true, false));
+        Assert.AreEqual("acquired", await first.CallAsync("AccountResourceCheck", account, false, true));
+        Assert.AreEqual("acquired", await second.CallAsync("AccountResourceCheck", account, false, true));
+        Assert.AreEqual("blocked", await deleter.CallAsync("AccountResourceCheck", account, true, false));
         await first.Page.CloseAsync();
-        Assert.Equal("blocked", await deleter.CallAsync("AccountResourceCheck", account, true, false));
+        Assert.AreEqual("blocked", await deleter.CallAsync("AccountResourceCheck", account, true, false));
         await second.Page.CloseAsync();
         // Tab closure and the browser lock-manager's release are separate asynchronous boundaries.
         // Probe actual ownership; never infer it from elapsed time or forcibly remove another holder.
         await WaitForProbeAsync(() => deleter.CallAsync("AccountResourceCheck", account, true, true), "acquired");
-        var later = await HarnessPage.OpenAsync(context, fixture.BaseAddress);
-        Assert.Equal("blocked", await later.CallAsync("AccountResourceCheck", account, false, false));
+        var later = await HarnessPage.OpenAsync(context, _fixture.BaseAddress);
+        Assert.AreEqual("blocked", await later.CallAsync("AccountResourceCheck", account, false, false));
         await deleter.Page.CloseAsync();
         await WaitForProbeAsync(() => later.CallAsync("AccountResourceCheck", account, false, false), "acquired");
     }
 
-    [Theory]
-    [MemberData(nameof(Browsers))]
+    [TestMethod]
+    [DynamicData(nameof(Browsers))]
     public async Task DeadTabReaderPinsAreReclaimedWhileLiveReadersAndDurableWorkRemainProtected(string browser)
     {
         var (context, first) = await NewDeviceAsync(browser);
         await using var _ = context;
-        var second = await HarnessPage.OpenAsync(context, fixture.BaseAddress);
+        var second = await HarnessPage.OpenAsync(context, _fixture.BaseAddress);
         var account = Unique("reader-recovery");
-        Assert.Equal("held", await first.CallAsync("ReaderRecoveryChecks", account, true));
-        Assert.Equal("2", await second.CallAsync("ReaderRecoveryChecks", account, false));
+        Assert.AreEqual("held", await first.CallAsync("ReaderRecoveryChecks", account, true));
+        Assert.AreEqual("2", await second.CallAsync("ReaderRecoveryChecks", account, false));
         await first.Page.CloseAsync();
         await WaitForProbeAsync(() => second.CallAsync("ReaderRecoveryChecks", account, false), "0");
     }
@@ -309,33 +314,33 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
             await Task.Delay(25, deadline.Token);
     }
 
-    [Theory]
-    [MemberData(nameof(Browsers))]
+    [TestMethod]
+    [DynamicData(nameof(Browsers))]
     public async Task ReadModelRebuildSurvivesReloadAndKeepsPriorGeneration(string browser)
     {
         var (context, page) = await NewDeviceAsync(browser);
         await using var _ = context;
         var name = Unique("read-model");
-        Assert.Equal("ok", await page.CallAsync("ReadModelChecks", name, false));
+        Assert.AreEqual("ok", await page.CallAsync("ReadModelChecks", name, false));
         await page.Page.CloseAsync();
-        var reopened = await HarnessPage.OpenAsync(context, fixture.BaseAddress);
-        Assert.Equal("ok", await reopened.CallAsync("ReadModelChecks", name, true));
+        var reopened = await HarnessPage.OpenAsync(context, _fixture.BaseAddress);
+        Assert.AreEqual("ok", await reopened.CallAsync("ReadModelChecks", name, true));
     }
 
-    [Theory]
-    [MemberData(nameof(Browsers))]
+    [TestMethod]
+    [DynamicData(nameof(Browsers))]
     public async Task OrchestrationMetadataSurvivesReload(string browser)
     {
         var (context, page) = await NewDeviceAsync(browser);
         await using var _ = context;
         var name = Unique("orchestration");
-        Assert.Equal("ok", await page.CallAsync("OrchestrationChecks", name, false));
-        var reopened = await HarnessPage.OpenAsync(context, fixture.BaseAddress);
-        Assert.Equal("ok", await reopened.CallAsync("OrchestrationChecks", name, true));
+        Assert.AreEqual("ok", await page.CallAsync("OrchestrationChecks", name, false));
+        var reopened = await HarnessPage.OpenAsync(context, _fixture.BaseAddress);
+        Assert.AreEqual("ok", await reopened.CallAsync("OrchestrationChecks", name, true));
     }
 
-    [Theory]
-    [MemberData(nameof(Browsers))]
+    [TestMethod]
+    [DynamicData(nameof(Browsers))]
     public async Task CorruptBlobCanBeReimportedAfterReloadWithoutLosingPendingPins(string browser)
     {
         var (context, page) = await NewDeviceAsync(browser);
@@ -356,47 +361,47 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
             })
             """, identity);
         await page.Page.CloseAsync();
-        var reopened = await HarnessPage.OpenAsync(context, fixture.BaseAddress);
-        Assert.Equal("ok", await reopened.CallAsync("CacheRepairChecks", name, true));
+        var reopened = await HarnessPage.OpenAsync(context, _fixture.BaseAddress);
+        Assert.AreEqual("ok", await reopened.CallAsync("CacheRepairChecks", name, true));
     }
 
-    [Theory]
-    [MemberData(nameof(Browsers))]
+    [TestMethod]
+    [DynamicData(nameof(Browsers))]
     public async Task PreparedPackageSurvivesReloadAndKeepsReaderRevision(string browser)
     {
         var (context, page) = await NewDeviceAsync(browser);
         await using var _ = context;
         var name = Unique("packages");
-        Assert.Equal("ok", await page.CallAsync("PackageChecks", name, false));
-        var reopened = await HarnessPage.OpenAsync(context, fixture.BaseAddress);
-        Assert.Equal("ok", await reopened.CallAsync("PackageChecks", name, true));
+        Assert.AreEqual("ok", await page.CallAsync("PackageChecks", name, false));
+        var reopened = await HarnessPage.OpenAsync(context, _fixture.BaseAddress);
+        Assert.AreEqual("ok", await reopened.CallAsync("PackageChecks", name, true));
     }
 
-    [Theory(DisplayName = "Records the browser engine version under test")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "Records the browser engine version under test")]
+    [DynamicData(nameof(Browsers))]
     public async Task EngineVersion(string browser)
     {
-        var version = (await fixture.BrowserAsync(browser)).Version;
-        Assert.False(string.IsNullOrEmpty(version));
+        var version = (await _fixture.BrowserAsync(browser)).Version;
+        Assert.IsFalse(string.IsNullOrEmpty(version));
         Console.WriteLine($"BROWSER-VERSION {browser} {version}");
     }
 
-    [Theory]
-    [MemberData(nameof(Browsers))]
+    [TestMethod]
+    [DynamicData(nameof(Browsers))]
     public async Task ManagedCacheLockExcludesAnotherTabAndReleasesOnTabTermination(string browser)
     {
         var (context, first) = await NewDeviceAsync(browser);
         await using var _ = context;
-        var second = await HarnessPage.OpenAsync(context, fixture.BaseAddress);
+        var second = await HarnessPage.OpenAsync(context, _fixture.BaseAddress);
         var account = Unique("cache-lock");
-        Assert.Equal("acquired", await first.CallAsync("CacheLockCheck", account, true));
-        Assert.Equal("blocked", await second.CallAsync("CacheLockCheck", account, false));
+        Assert.AreEqual("acquired", await first.CallAsync("CacheLockCheck", account, true));
+        Assert.AreEqual("blocked", await second.CallAsync("CacheLockCheck", account, false));
         await first.Page.CloseAsync();
-        Assert.Equal("acquired", await second.CallAsync("CacheLockCheck", account, false));
+        Assert.AreEqual("acquired", await second.CallAsync("CacheLockCheck", account, false));
     }
 
-    [Theory(DisplayName = "T41-T45 I01-I03 I12: IndexedDB passes the shared store conformance cases")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "T41-T45 I01-I03 I12: IndexedDB passes the shared store conformance cases")]
+    [DynamicData(nameof(Browsers))]
     public async Task StoreConformance(string browser)
     {
         var (context, page) = await NewDeviceAsync(browser);
@@ -405,12 +410,12 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
         var json = await page.CallAsync("RunStoreConformance", Unique("conformance"), false);
         var results = JsonSerializer.Deserialize<List<CaseResult>>(json, Web)!;
 
-        Assert.Equal(LocalStoreConformance.Cases.Count + LocalStoreIndexConformance.Cases.Count, results.Count);
-        Assert.All(results, r => Assert.True(r.Passed, $"{r.Name}: {r.Error}"));
+        Assert.AreEqual(BsyncLocalStoreConformance.Cases.Count + BsyncLocalStoreIndexConformance.Cases.Count, results.Count);
+        AssertEx.All(results, r => Assert.IsTrue(r.Passed, $"{r.Name}: {r.Error}"));
     }
 
-    [Theory(DisplayName = "ADR-016: an encrypted IndexedDB replica passes the shared store and index conformance cases")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "ADR-016: an encrypted IndexedDB replica passes the shared store and index conformance cases")]
+    [DynamicData(nameof(Browsers))]
     public async Task EncryptedStoreConformance(string browser)
     {
         var (context, page) = await NewDeviceAsync(browser);
@@ -419,12 +424,12 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
         var json = await page.CallAsync("RunStoreConformance", Unique("encrypted"), true);
         var results = JsonSerializer.Deserialize<List<CaseResult>>(json, Web)!;
 
-        Assert.Equal(LocalStoreConformance.Cases.Count + LocalStoreIndexConformance.Cases.Count, results.Count);
-        Assert.All(results, r => Assert.True(r.Passed, $"{r.Name}: {r.Error}"));
+        Assert.AreEqual(BsyncLocalStoreConformance.Cases.Count + BsyncLocalStoreIndexConformance.Cases.Count, results.Count);
+        AssertEx.All(results, r => Assert.IsTrue(r.Passed, $"{r.Name}: {r.Error}"));
     }
 
-    [Theory(DisplayName = "ADR-016: IndexedDB stores documents sealed (AES-GCM); a missing or wrong key is refused, never treated as an empty replica")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "ADR-016: IndexedDB stores documents sealed (AES-GCM); a missing or wrong key is refused, never treated as an empty replica")]
+    [DynamicData(nameof(Browsers))]
     public async Task EncryptionAtRest(string browser)
     {
         var (context, page) = await NewDeviceAsync(browser);
@@ -445,13 +450,13 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
             """,
             database);
 
-        Assert.Equal(["none:key", "wrong:key", "right:secret-title-0123456789"], steps);
+        Assert.AreSequenceEqual(["none:key", "wrong:key", "right:secret-title-0123456789"], steps);
         Assert.Contains("enc1:", raw, StringComparison.Ordinal);
         Assert.DoesNotContain("secret-title", raw, StringComparison.Ordinal);
     }
 
-    [Theory(DisplayName = "F1: the browser blob store reads back imported content, refuses a corrupted transfer, continues a transfer after a reload, and wipes")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "F1: the browser blob store reads back imported content, refuses a corrupted transfer, continues a transfer after a reload, and wipes")]
+    [DynamicData(nameof(Browsers))]
     public async Task BrowserBlobStore(string browser)
     {
         var (context, page) = await NewDeviceAsync(browser);
@@ -464,12 +469,12 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
         await page.Page.WaitForFunctionAsync("() => window.bsyncReady === true", null, new PageWaitForFunctionOptions { Timeout = 60_000 });
         var resumed = (await page.CallAsync("BlobSecondHalf", name + "-resume", sha)).Split(" ;; ");
 
-        Assert.Equal(["import:True", "corrupt:False|True|0", "list:True", "wiped:0"], checks);
-        Assert.Equal(["kept:1048576", "completed:True", $"size:{2 * 1024 * 1024}"], resumed);
+        Assert.AreSequenceEqual(["import:True", "corrupt:False|True|0", "list:True", "wiped:0"], checks);
+        Assert.AreSequenceEqual(["kept:1048576", "completed:True", $"size:{2 * 1024 * 1024}"], resumed);
     }
 
-    [Theory(DisplayName = "P10: IndexedDB stores a base and an observed copy equal to the current document once (schema 5)")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "P10: IndexedDB stores a base and an observed copy equal to the current document once (schema 5)")]
+    [DynamicData(nameof(Browsers))]
     public async Task SameAsCurrentDocumentsAreStoredOnce(string browser)
     {
         var (context, page) = await NewDeviceAsync(browser);
@@ -486,12 +491,12 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
             }
             """, database);
 
-        Assert.Equal("same|same|same|True", read);
-        Assert.Equal("5|none|true|none|true", stored);
+        Assert.AreEqual("same|same|same|True", read);
+        Assert.AreEqual("5|none|true|none|true", stored);
     }
 
-    [Theory(DisplayName = "P10: a local write and the pending count that follows it cost one interop call; a record another tab changed costs one more")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "P10: a local write and the pending count that follows it cost one interop call; a record another tab changed costs one more")]
+    [DynamicData(nameof(Browsers))]
     public async Task LocalWriteIsOneInteropCall(string browser)
     {
         var (context, page) = await NewDeviceAsync(browser);
@@ -499,11 +504,11 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
 
         var calls = await page.CallAsync("LocalWriteCalls", Unique("p10calls"));
 
-        Assert.Equal("commit=1|commit=1|commit+commit=1|three", calls);
+        Assert.AreEqual("commit=1|commit=1|commit+commit=1|three", calls);
     }
 
-    [Theory(DisplayName = "P9: a full scan and a first page of 2 KB documents stay within the browser budgets")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "P9: a full scan and a first page of 2 KB documents stay within the browser budgets")]
+    [DynamicData(nameof(Browsers))]
     public async Task ScanAndFirstPageWithinBudget(string browser)
     {
         // BSYNC_BROWSER_SCAN raises the count (100000 for the published numbers); the default keeps the suite fast.
@@ -516,23 +521,23 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
         var database = Unique("p9scan");
         for (var from = 0; from < count; from += 2_000)
         {
-            Assert.Equal("ok", await page.CallAsync("ScanSeed", database, from, Math.Min(2_000, count - from), 2048));
+            Assert.AreEqual("ok", await page.CallAsync("ScanSeed", database, from, Math.Min(2_000, count - from), 2048));
         }
 
         var measured = (await page.CallAsync("ScanMeasure", database)).Split('|').Select(int.Parse).ToArray();
         Console.WriteLine($"P9 {browser}: {measured[0]} documents, full scan {measured[1]} ms, first page {measured[2]} ms");
 
-        Assert.Equal((count, 50), (measured[0], measured[3]));
+        Assert.AreEqual((count, 50), (measured[0], measured[3]));
         if (!webkit)
         {
             // Budgets (docs/guide.md, browser budgets): a full scan within 0.1 ms per document plus 2 s, a first page within 250 ms.
-            Assert.True(measured[1] <= count / 10 + 2_000, $"Full scan of {count} documents took {measured[1]} ms.");
-            Assert.True(measured[2] <= 250, $"The first page took {measured[2]} ms.");
+            Assert.IsTrue(measured[1] <= count / 10 + 2_000, $"Full scan of {count} documents took {measured[1]} ms.");
+            Assert.IsTrue(measured[2] <= 250, $"The first page took {measured[2]} ms.");
         }
     }
 
-    [Theory(DisplayName = "P14: the orchestration store keeps one connection per database instead of opening it for every call")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "P14: the orchestration store keeps one connection per database instead of opening it for every call")]
+    [DynamicData(nameof(Browsers))]
     public async Task OrchestrationStoreReusesItsConnection(string browser)
     {
         var (context, page) = await NewDeviceAsync(browser);
@@ -551,31 +556,31 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
         var result = await page.CallAsync("OrchestrationRoundTrips", Unique("orchestration"), 25);
         var opens = await page.Page.EvaluateAsync<int>("() => window.__orchestrationOpens");
 
-        Assert.Equal(("ok", 1), (result, opens));
+        Assert.AreEqual(("ok", 1), (result, opens));
     }
 
-    [Theory(DisplayName = "E1: tabs sharing a replica hear each other's changes and sync requests over a BroadcastChannel, never their own")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "E1: tabs sharing a replica hear each other's changes and sync requests over a BroadcastChannel, never their own")]
+    [DynamicData(nameof(Browsers))]
     public async Task PeerChannelConnectsTabs(string browser)
     {
         var (context, first) = await NewDeviceAsync(browser);
         await using var _ = context;
-        var second = await HarnessPage.OpenAsync(context, fixture.BaseAddress);
+        var second = await HarnessPage.OpenAsync(context, _fixture.BaseAddress);
         var name = Unique("peers");
 
-        Assert.Equal("open", await first.CallAsync("PeerOpen", name));
-        Assert.Equal("open", await second.CallAsync("PeerOpen", name));
+        Assert.AreEqual("open", await first.CallAsync("PeerOpen", name));
+        Assert.AreEqual("open", await second.CallAsync("PeerOpen", name));
         await first.CallAsync("PeerPost", 0, "a,b");
         var heard = await second.CallAsync("PeerReceived", 5000);
         var own = await first.CallAsync("PeerReceived", 300);
         await second.CallAsync("PeerPost", 1, "");
         var requested = await first.CallAsync("PeerReceived", 5000);
 
-        Assert.Equal(("Changed:a,b", "", "SyncRequested:"), (heard, own, requested));
+        Assert.AreEqual(("Changed:a,b", "", "SyncRequested:"), (heard, own, requested));
     }
 
-    [Theory(DisplayName = "B6: the browser blob store removes import staging a crash left behind, and keeps live staging and partials")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "B6: the browser blob store removes import staging a crash left behind, and keeps live staging and partials")]
+    [DynamicData(nameof(Browsers))]
     public async Task AbandonedImportStagingIsCollected(string browser)
     {
         var (context, page) = await NewDeviceAsync(browser);
@@ -585,20 +590,20 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
 
         // First pass only marks; the second removes the 300 abandoned bytes. Stored bytes fell by 250 because the live
         // staging grew by 50 in between.
-        Assert.Equal("0;300;250;0|250|100", result);
+        Assert.AreEqual("0;300;250;0|250|100", result);
     }
 
-    [Theory(DisplayName = "ADR-018: IndexedDB keeps and uses index keys, falls back when another writer makes them unusable, and rebuilds on the next open")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "ADR-018: IndexedDB keeps and uses index keys, falls back when another writer makes them unusable, and rebuilds on the next open")]
+    [DynamicData(nameof(Browsers))]
     public async Task IndexLifecycle(string browser)
     {
         var (context, page) = await NewDeviceAsync(browser);
         await using var _ = context;
-        var signature = LocalStoreIndexing.Signature(LocalStoreIndexConformance.Indexes);
+        var signature = BsyncLocalStoreIndexing.Signature(BsyncLocalStoreIndexConformance.Indexes);
 
         var steps = (await page.CallAsync("RunIndexLifecycle", Unique("index"))).Split(" ;; ");
 
-        Assert.Equal(
+        Assert.AreSequenceEqual(
             [
                 $"rebuilt:{signature}|b,a",
                 $"maintained:{signature}|c,b,a|3",
@@ -608,41 +613,41 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
             steps);
     }
 
-    [Theory(DisplayName = "T51 T52 I01 I13 I20: offline edits survive a reload, upload on reconnect and reach another device")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "T51 T52 I01 I13 I20: offline edits survive a reload, upload on reconnect and reach another device")]
+    [DynamicData(nameof(Browsers))]
     public async Task OfflineEditsSurviveReloadAndConverge(string browser)
     {
-        fixture.Authority.Reset();
+        _fixture.Authority.Reset();
         var database = Unique("account");
         var (laptop, page) = await NewDeviceAsync(browser);
         await using var _ = laptop;
-        Assert.Equal("ok", await page.CallAsync("OpenReplica", database, "laptop"));
+        Assert.AreEqual("ok", await page.CallAsync("OpenReplica", database, "laptop"));
         await page.SyncAsync();
 
         await laptop.SetOfflineAsync(true);
-        Assert.Equal("1", await page.CallAsync("Write", "n1", "written offline"));
-        Assert.Equal("1", await page.CallAsync("Write", "n2", "also offline"));
-        Assert.Equal("error:transport:unavailable", await page.CallAsync("Sync"));
+        Assert.AreEqual("1", await page.CallAsync("Write", "n1", "written offline"));
+        Assert.AreEqual("1", await page.CallAsync("Write", "n2", "also offline"));
+        Assert.AreEqual("error:transport:unavailable", await page.CallAsync("Sync"));
 
         // Close the tab; reopen once the network is back (the app itself is not cached offline here).
         await page.Page.CloseAsync();
         await laptop.SetOfflineAsync(false);
-        page = await HarnessPage.OpenAsync(laptop, fixture.BaseAddress);
-        Assert.Equal("ok", await page.CallAsync("OpenReplica", database, "laptop"));
+        page = await HarnessPage.OpenAsync(laptop, _fixture.BaseAddress);
+        Assert.AreEqual("ok", await page.CallAsync("OpenReplica", database, "laptop"));
         var reopened = await page.QueryAsync();
-        Assert.Equal(["n1", "n2"], reopened.Select(d => d.Id));
-        Assert.All(reopened, d => Assert.True(d.Dirty));
+        Assert.AreSequenceEqual(["n1", "n2"], reopened.Select(d => d.Id));
+        AssertEx.All(reopened, d => Assert.IsTrue(d.Dirty));
 
         var pushed = await page.SyncAsync();
-        Assert.Equal(2, pushed.Pushed);
-        Assert.True(pushed.Complete);
+        Assert.AreEqual(2, pushed.Pushed);
+        Assert.IsTrue(pushed.Complete);
 
         var (phone, other) = await NewDeviceAsync(browser);
         await using var __ = phone;
-        Assert.Equal("ok", await other.CallAsync("OpenReplica", database, "phone"));
+        Assert.AreEqual("ok", await other.CallAsync("OpenReplica", database, "phone"));
         await other.SyncAsync();
-        Assert.Equal("1", await other.CallAsync("Write", "n1", "edited on phone"));
-        Assert.Equal("2", await page.CallAsync("Delete", "n2"));
+        Assert.AreEqual("1", await other.CallAsync("Write", "n1", "edited on phone"));
+        Assert.AreEqual("2", await page.CallAsync("Delete", "n2"));
 
         for (var i = 0; i < 2; i++)
         {
@@ -651,59 +656,59 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
         }
 
         var laptopView = await page.QueryAsync();
-        Assert.Equal(laptopView, await other.QueryAsync());
-        Assert.Equal("edited on phone", laptopView.Single(d => d.Id == "n1").Title);
-        Assert.True(laptopView.Single(d => d.Id == "n2").Deleted);
-        Assert.All(laptopView, d => Assert.False(d.Dirty));
+        Assert.AreSequenceEqual(laptopView, await other.QueryAsync());
+        Assert.AreEqual("edited on phone", laptopView.Single(d => d.Id == "n1").Title);
+        Assert.IsTrue(laptopView.Single(d => d.Id == "n2").Deleted);
+        AssertEx.All(laptopView, d => Assert.IsFalse(d.Dirty));
     }
 
-    [Theory(DisplayName = "T41 I02: an acknowledgement in one tab never cleans a newer edit made in another tab")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "T41 I02: an acknowledgement in one tab never cleans a newer edit made in another tab")]
+    [DynamicData(nameof(Browsers))]
     public async Task TabsDoNotAcknowledgeEachOthersEdits(string browser)
     {
-        fixture.Authority.Reset();
+        _fixture.Authority.Reset();
         var database = Unique("tabs");
         var (context, first) = await NewDeviceAsync(browser);
         await using var _ = context;
-        var second = await HarnessPage.OpenAsync(context, fixture.BaseAddress);
-        Assert.Equal("ok", await first.CallAsync("OpenReplica", database, "tab-1"));
-        Assert.Equal("ok", await second.CallAsync("OpenReplica", database, "tab-2"));
+        var second = await HarnessPage.OpenAsync(context, _fixture.BaseAddress);
+        Assert.AreEqual("ok", await first.CallAsync("OpenReplica", database, "tab-1"));
+        Assert.AreEqual("ok", await second.CallAsync("OpenReplica", database, "tab-2"));
 
         await first.CallAsync("Write", "t1", "v1");
-        fixture.Authority.PushDelay = TimeSpan.FromSeconds(2);
+        _fixture.Authority.PushDelay = TimeSpan.FromSeconds(2);
         try
         {
             var inFlight = first.SyncAsync();
             await Task.Delay(700);
-            Assert.Equal("2", await second.CallAsync("Write", "t1", "v2"));
+            Assert.AreEqual("2", await second.CallAsync("Write", "t1", "v2"));
             await inFlight;
         }
         finally
         {
-            fixture.Authority.PushDelay = TimeSpan.Zero;
+            _fixture.Authority.PushDelay = TimeSpan.Zero;
         }
 
         // Tab 1's acknowledgement of v1 must neither overwrite v2 nor mark it clean; its sync run then
         // pushes v2 from the shared store (the queue is drained in the same run).
-        Assert.Equal("v2", (await second.QueryAsync()).Single().Title);
+        Assert.AreEqual("v2", (await second.QueryAsync()).Single().Title);
         await second.SyncAsync();
-        Assert.Equal("v2", fixture.Authority.Server.Snapshot().Single().Title);
-        Assert.Equal(2, fixture.Authority.Server.ReceiptCount);
+        Assert.AreEqual("v2", _fixture.Authority.Server.Snapshot().Single().Title);
+        Assert.AreEqual(2, _fixture.Authority.Server.ReceiptCount);
         var final = (await first.QueryAsync()).Single();
-        Assert.Equal("v2", final.Title);
-        Assert.False(final.Dirty);
+        Assert.AreEqual("v2", final.Title);
+        Assert.IsFalse(final.Dirty);
     }
 
-    [Theory(DisplayName = "T41 I02: concurrent writes from two tabs to one record never lose or duplicate a revision")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "T41 I02: concurrent writes from two tabs to one record never lose or duplicate a revision")]
+    [DynamicData(nameof(Browsers))]
     public async Task ConcurrentTabsSerializeWrites(string browser)
     {
         var database = Unique("contention");
         var (context, first) = await NewDeviceAsync(browser);
         await using var _ = context;
-        var second = await HarnessPage.OpenAsync(context, fixture.BaseAddress);
-        Assert.Equal("ok", await first.CallAsync("OpenReplica", database, "tab-1"));
-        Assert.Equal("ok", await second.CallAsync("OpenReplica", database, "tab-2"));
+        var second = await HarnessPage.OpenAsync(context, _fixture.BaseAddress);
+        Assert.AreEqual("ok", await first.CallAsync("OpenReplica", database, "tab-1"));
+        Assert.AreEqual("ok", await second.CallAsync("OpenReplica", database, "tab-2"));
 
         async Task<List<string>> WriteMany(HarnessPage page, string tab)
         {
@@ -719,20 +724,20 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
         var results = await Task.WhenAll(WriteMany(first, "a"), WriteMany(second, "b"));
         var revisions = results.SelectMany(r => r).Select(long.Parse).Order().ToList();
 
-        Assert.Equal(Enumerable.Range(1, 40).Select(i => (long)i), revisions);
+        Assert.AreSequenceEqual(Enumerable.Range(1, 40).Select(i => (long)i), revisions);
     }
 
-    [Theory(DisplayName = "T42: the replication lease is exclusive and is released when the owning tab closes")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "T42: the replication lease is exclusive and is released when the owning tab closes")]
+    [DynamicData(nameof(Browsers))]
     public async Task LeaseIsExclusive(string browser)
     {
         var name = Unique("lease");
         var (context, owner) = await NewDeviceAsync(browser);
         await using var _ = context;
-        var follower = await HarnessPage.OpenAsync(context, fixture.BaseAddress);
+        var follower = await HarnessPage.OpenAsync(context, _fixture.BaseAddress);
 
-        Assert.Equal("acquired", await owner.CallAsync("TryLease", name));
-        Assert.Equal("busy", await follower.CallAsync("TryLease", name));
+        Assert.AreEqual("acquired", await owner.CallAsync("TryLease", name));
+        Assert.AreEqual("busy", await follower.CallAsync("TryLease", name));
 
         await owner.Page.CloseAsync();
         var acquired = false;
@@ -745,15 +750,15 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
             }
         }
 
-        Assert.True(acquired);
+        Assert.IsTrue(acquired);
     }
 
-    [Theory(DisplayName = "A7: cancelling a lease request while the browser grants it leaves the lease free for another tab")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "A7: cancelling a lease request while the browser grants it leaves the lease free for another tab")]
+    [DynamicData(nameof(Browsers))]
     public async Task CancelledLeaseIsNotLeaked(string browser)
     {
         var name = Unique("lease-cancel");
-        var context = await (await fixture.BrowserAsync(browser)).NewContextAsync();
+        var context = await (await _fixture.BrowserAsync(browser)).NewContextAsync();
         await using var _ = context;
         // The browser grants locks 300 ms late, so the cancellation always lands while the grant is pending.
         await context.AddInitScriptAsync(
@@ -763,26 +768,26 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
               return new Promise(resolve => setTimeout(resolve, 300)).then(() => original.apply(this, args));
             };
             """);
-        var owner = await HarnessPage.OpenAsync(context, fixture.BaseAddress);
-        var other = await HarnessPage.OpenAsync(context, fixture.BaseAddress);
-        Assert.Equal("acquired", await owner.CallAsync("TryLease", Unique("warm-up"))); // module imported: the request reaches the browser
+        var owner = await HarnessPage.OpenAsync(context, _fixture.BaseAddress);
+        var other = await HarnessPage.OpenAsync(context, _fixture.BaseAddress);
+        Assert.AreEqual("acquired", await owner.CallAsync("TryLease", Unique("warm-up"))); // module imported: the request reaches the browser
 
-        Assert.Equal("cancelled", await owner.CallAsync("TryLeaseCancelled", name));
+        Assert.AreEqual("cancelled", await owner.CallAsync("TryLeaseCancelled", name));
         await Task.Delay(1000); // a leaked grant would have happened by now
 
-        Assert.Equal("acquired", await other.CallAsync("TryLease", name));
+        Assert.AreEqual("acquired", await other.CallAsync("TryLease", name));
     }
 
-    [Theory(DisplayName = "A7: a refused Web Locks request fails explicitly instead of never settling")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "A7: a refused Web Locks request fails explicitly instead of never settling")]
+    [DynamicData(nameof(Browsers))]
     public async Task RefusedLeaseRequestSettles(string browser)
     {
-        var context = await (await fixture.BrowserAsync(browser)).NewContextAsync();
+        var context = await (await _fixture.BrowserAsync(browser)).NewContextAsync();
         await using var _ = context;
         await context.AddInitScriptAsync("LockManager.prototype.request = function () { return Promise.reject(new DOMException('denied', 'SecurityError')); };");
-        var page = await HarnessPage.OpenAsync(context, fixture.BaseAddress);
+        var page = await HarnessPage.OpenAsync(context, _fixture.BaseAddress);
 
-        Assert.Equal("error:store:unavailable", await page.CallAsync("TryLease", Unique("refused")));
+        Assert.AreEqual("error:store:unavailable", await page.CallAsync("TryLease", Unique("refused")));
     }
 
     private static Task<string> RawRecordsAsync(HarnessPage page, string database) => page.Page.EvaluateAsync<string>(
@@ -798,17 +803,17 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
         """,
         database);
 
-    [Theory(DisplayName = "A8: a plain value put into an encrypted IndexedDB replica outside the application is refused")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "A8: a plain value put into an encrypted IndexedDB replica outside the application is refused")]
+    [DynamicData(nameof(Browsers))]
     public async Task ForgedPlainValueIsRefused(string browser)
     {
         var (context, page) = await NewDeviceAsync(browser);
         await using var _ = context;
         var database = Unique("forged");
-        Assert.Equal("ok", await page.CallAsync("WriteSealed", database, "key", "n1", "sealed-title"));
+        Assert.AreEqual("ok", await page.CallAsync("WriteSealed", database, "key", "n1", "sealed-title"));
 
         // A copy of the sealed record under another id, its document replaced by plain JSON.
-        Assert.Equal("ok", await page.Page.EvaluateAsync<string>(
+        Assert.AreEqual("ok", await page.Page.EvaluateAsync<string>(
             """
             name => new Promise((resolve, reject) => {
               const open = indexedDB.open(name);
@@ -829,31 +834,31 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
             """,
             database));
 
-        Assert.Equal("sealed-title", await page.CallAsync("ReadSealed", database, "key", "n1"));
-        Assert.Equal("error:store:key", await page.CallAsync("ReadSealed", database, "key", "n2"));
+        Assert.AreEqual("sealed-title", await page.CallAsync("ReadSealed", database, "key", "n1"));
+        Assert.AreEqual("error:store:key", await page.CallAsync("ReadSealed", database, "key", "n2"));
     }
 
-    [Theory(DisplayName = "A8: opening a plain IndexedDB replica with a key seals its existing documents in place")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "A8: opening a plain IndexedDB replica with a key seals its existing documents in place")]
+    [DynamicData(nameof(Browsers))]
     public async Task PlainReplicaIsSealedOnFirstKeyedOpen(string browser)
     {
         var (context, page) = await NewDeviceAsync(browser);
         await using var _ = context;
         var database = Unique("seal-existing");
-        Assert.Equal("ok", await page.CallAsync("WriteSealed", database, "none", "n1", "plain-title-before"));
+        Assert.AreEqual("ok", await page.CallAsync("WriteSealed", database, "none", "n1", "plain-title-before"));
         Assert.Contains("plain-title-before", await RawRecordsAsync(page, database), StringComparison.Ordinal);
 
-        Assert.Equal("plain-title-before", await page.CallAsync("ReadSealed", database, "key", "n1"));
+        Assert.AreEqual("plain-title-before", await page.CallAsync("ReadSealed", database, "key", "n1"));
 
         var raw = await RawRecordsAsync(page, database);
         Assert.DoesNotContain("plain-title-before", raw, StringComparison.Ordinal);
         Assert.Contains("enc1:", raw, StringComparison.Ordinal);
-        Assert.Equal("error:store:key", await page.CallAsync("ReadSealed", database, "none", "n1"));
-        Assert.Equal("plain-title-before", await page.CallAsync("ReadSealed", database, "key", "n1"));
+        Assert.AreEqual("error:store:key", await page.CallAsync("ReadSealed", database, "none", "n1"));
+        Assert.AreEqual("plain-title-before", await page.CallAsync("ReadSealed", database, "key", "n1"));
     }
 
-    [Theory(DisplayName = "A15: rotating the key re-encrypts every document; only the new key opens the replica afterwards")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "A15: rotating the key re-encrypts every document; only the new key opens the replica afterwards")]
+    [DynamicData(nameof(Browsers))]
     public async Task KeyRotation(string browser)
     {
         var (context, page) = await NewDeviceAsync(browser);
@@ -861,21 +866,21 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
         var database = Unique("rotate");
         foreach (var id in new[] { "n1", "n2", "n3" })
         {
-            Assert.Equal("ok", await page.CallAsync("WriteSealed", database, "key", id, "title-" + id));
+            Assert.AreEqual("ok", await page.CallAsync("WriteSealed", database, "key", id, "title-" + id));
         }
 
         var before = await RawRecordsAsync(page, database);
-        Assert.Equal("3", await page.CallAsync("RotateSealed", database, "key", "key2", -1));
+        Assert.AreEqual("3", await page.CallAsync("RotateSealed", database, "key", "key2", -1));
 
-        Assert.Equal("title-n2", await page.CallAsync("ReadSealed", database, "key2", "n2"));
-        Assert.Equal("error:store:key", await page.CallAsync("ReadSealed", database, "key", "n2"));
+        Assert.AreEqual("title-n2", await page.CallAsync("ReadSealed", database, "key2", "n2"));
+        Assert.AreEqual("error:store:key", await page.CallAsync("ReadSealed", database, "key", "n2"));
         var after = await RawRecordsAsync(page, database);
         Assert.DoesNotContain("title-", after, StringComparison.Ordinal);
-        Assert.NotEqual(before, after);
+        Assert.AreNotEqual(before, after);
     }
 
-    [Theory(DisplayName = "A15: an interrupted rotation blocks normal opens and finishes when run again")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "A15: an interrupted rotation blocks normal opens and finishes when run again")]
+    [DynamicData(nameof(Browsers))]
     public async Task InterruptedRotationResumes(string browser)
     {
         var (context, page) = await NewDeviceAsync(browser);
@@ -883,36 +888,36 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
         var database = Unique("rotate-resume");
         foreach (var id in new[] { "n1", "n2", "n3" })
         {
-            Assert.Equal("ok", await page.CallAsync("WriteSealed", database, "key", id, "title-" + id));
+            Assert.AreEqual("ok", await page.CallAsync("WriteSealed", database, "key", id, "title-" + id));
         }
 
-        Assert.Equal("error:store:interrupted", await page.CallAsync("RotateSealed", database, "key", "key2", 1));
-        Assert.Equal("error:store:key", await page.CallAsync("ReadSealed", database, "key", "n1"));
-        Assert.Equal("error:store:key", await page.CallAsync("ReadSealed", database, "key2", "n1"));
-        Assert.Equal("error:store:key", await page.CallAsync("RotateSealed", database, "key", "key3", -1)); // another target
+        Assert.AreEqual("error:store:interrupted", await page.CallAsync("RotateSealed", database, "key", "key2", 1));
+        Assert.AreEqual("error:store:key", await page.CallAsync("ReadSealed", database, "key", "n1"));
+        Assert.AreEqual("error:store:key", await page.CallAsync("ReadSealed", database, "key2", "n1"));
+        Assert.AreEqual("error:store:key", await page.CallAsync("RotateSealed", database, "key", "key3", -1)); // another target
 
-        Assert.Equal("2", await page.CallAsync("RotateSealed", database, "key", "key2", -1));
+        Assert.AreEqual("2", await page.CallAsync("RotateSealed", database, "key", "key2", -1));
         foreach (var id in new[] { "n1", "n2", "n3" })
         {
-            Assert.Equal("title-" + id, await page.CallAsync("ReadSealed", database, "key2", id));
+            Assert.AreEqual("title-" + id, await page.CallAsync("ReadSealed", database, "key2", id));
         }
     }
 
-    [Theory(DisplayName = "A15: a store opened before a rotation cannot write with the retired key")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "A15: a store opened before a rotation cannot write with the retired key")]
+    [DynamicData(nameof(Browsers))]
     public async Task StaleStoreCannotWriteAfterRotation(string browser)
     {
         var (context, page) = await NewDeviceAsync(browser);
         await using var _ = context;
         var database = Unique("rotate-stale");
-        Assert.Equal("ok", await page.CallAsync("WriteSealed", database, "key", "n1", "title-n1"));
+        Assert.AreEqual("ok", await page.CallAsync("WriteSealed", database, "key", "n1", "title-n1"));
 
-        Assert.Equal("error:store:key", await page.CallAsync("WriteAfterRotation", database));
-        Assert.Equal("missing", await page.CallAsync("ReadSealed", database, "key2", "late"));
+        Assert.AreEqual("error:store:key", await page.CallAsync("WriteAfterRotation", database));
+        Assert.AreEqual("missing", await page.CallAsync("ReadSealed", database, "key2", "late"));
     }
 
-    [Theory(DisplayName = "A14: an open that succeeds after its blocked timeout is closed, so it never blocks a later upgrade")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "A14: an open that succeeds after its blocked timeout is closed, so it never blocks a later upgrade")]
+    [DynamicData(nameof(Browsers))]
     public async Task AbandonedOpenIsClosed(string browser)
     {
         var database = Unique("blocked");
@@ -920,7 +925,7 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
         await using var _ = context;
 
         // A schema 3 database held open by a connection that ignores version changes, as an old tab would.
-        Assert.Equal("ok", await page.Page.EvaluateAsync<string>(
+        Assert.AreEqual("ok", await page.Page.EvaluateAsync<string>(
             """
             name => new Promise(resolve => {
               const request = indexedDB.open(name, 3);
@@ -936,7 +941,7 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
             """,
             database));
 
-        Assert.Equal("error:store:blocked", await page.CallAsync("OpenBlocked", database, 300));
+        Assert.AreEqual("error:store:blocked", await page.CallAsync("OpenBlocked", database, 300));
         await page.Page.EvaluateAsync("() => window.__holder.close()");
         await Task.Delay(1000); // the abandoned open now completes
 
@@ -950,50 +955,50 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
             })
             """,
             database);
-        Assert.Equal("ok", upgrade);
+        Assert.AreEqual("ok", upgrade);
     }
 
-    [Fact(DisplayName = "A14: after the browser closes the database (site data cleared), the store reopens it instead of failing forever")]
+    [TestMethod(DisplayName = "A14: after the browser closes the database (site data cleared), the store reopens it instead of failing forever")]
     public async Task ClosedDatabaseIsReopened()
     {
         var database = Unique("reopen");
         var (context, page) = await NewDeviceAsync("chromium");
         await using var _ = context;
-        Assert.Equal("ok", await page.CallAsync("OpenReplica", database, "n"));
-        Assert.Equal("1", await page.CallAsync("Write", "a", "before"));
+        Assert.AreEqual("ok", await page.CallAsync("OpenReplica", database, "n"));
+        Assert.AreEqual("1", await page.CallAsync("Write", "a", "before"));
 
         var cdp = await context.NewCDPSessionAsync(page.Page);
         await cdp.SendAsync("Storage.clearDataForOrigin", new Dictionary<string, object>
         {
-            ["origin"] = fixture.BaseAddress.GetLeftPart(UriPartial.Authority),
+            ["origin"] = _fixture.BaseAddress.GetLeftPart(UriPartial.Authority),
             ["storageTypes"] = "indexeddb",
         });
         await Task.Delay(500);
 
-        Assert.Equal("1", await page.CallAsync("Write", "b", "after"));
+        Assert.AreEqual("1", await page.CallAsync("Write", "b", "after"));
     }
 
-    [Theory(DisplayName = "T44 I01: unavailable IndexedDB is reported, not treated as durable success")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "T44 I01: unavailable IndexedDB is reported, not treated as durable success")]
+    [DynamicData(nameof(Browsers))]
     public async Task UnavailableStorageIsReported(string browser)
     {
-        var context = await (await fixture.BrowserAsync(browser)).NewContextAsync();
+        var context = await (await _fixture.BrowserAsync(browser)).NewContextAsync();
         await using var _ = context;
         await context.AddInitScriptAsync("Object.defineProperty(window, 'indexedDB', { value: undefined, configurable: true });");
-        var page = await HarnessPage.OpenAsync(context, fixture.BaseAddress);
+        var page = await HarnessPage.OpenAsync(context, _fixture.BaseAddress);
 
-        Assert.Equal("error:store:unavailable", await page.CallAsync("OpenReplica", Unique("no-idb"), "n"));
+        Assert.AreEqual("error:store:unavailable", await page.CallAsync("OpenReplica", Unique("no-idb"), "n"));
     }
 
-    [Theory(DisplayName = "T43 I17: a schema upgrade from another tab is not blocked; the old tab fails explicitly")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "T43 I17: a schema upgrade from another tab is not blocked; the old tab fails explicitly")]
+    [DynamicData(nameof(Browsers))]
     public async Task UpgradeFromAnotherTab(string browser)
     {
         var database = Unique("upgrade");
         var (context, oldTab) = await NewDeviceAsync(browser);
         await using var _ = context;
-        var newTab = await HarnessPage.OpenAsync(context, fixture.BaseAddress);
-        Assert.Equal("ok", await oldTab.CallAsync("OpenReplica", database, "old"));
+        var newTab = await HarnessPage.OpenAsync(context, _fixture.BaseAddress);
+        Assert.AreEqual("ok", await oldTab.CallAsync("OpenReplica", database, "old"));
 
         // Any version above the current schema (5) stands in for a newer application.
         var upgrade = await newTab.Page.EvaluateAsync<string>(
@@ -1007,23 +1012,23 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
             """,
             database);
 
-        Assert.Equal("ok", upgrade);
-        Assert.Equal("error:store:outdated", await oldTab.CallAsync("Write", "x", "after upgrade"));
-        Assert.Equal("error:store:outdated", await oldTab.CallAsync("OpenReplica", database, "old"));
+        Assert.AreEqual("ok", upgrade);
+        Assert.AreEqual("error:store:outdated", await oldTab.CallAsync("Write", "x", "after upgrade"));
+        Assert.AreEqual("error:store:outdated", await oldTab.CallAsync("OpenReplica", database, "old"));
     }
 
-    [Theory(DisplayName = "I01 I17: a schema 1 browser database with pending work upgrades to the current schema (5) and still uploads it once")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "I01 I17: a schema 1 browser database with pending work upgrades to the current schema (5) and still uploads it once")]
+    [DynamicData(nameof(Browsers))]
     public async Task SchemaOneUpgradeKeepsPendingWork(string browser)
     {
-        fixture.Authority.Reset();
+        _fixture.Authority.Reset();
         var database = Unique("migrate");
         var (context, page) = await NewDeviceAsync(browser);
         await using var _ = context;
-        Assert.Equal("ok", await page.CallAsync("OpenReplica", database, "m"));
-        Assert.Equal("1", await page.CallAsync("Write", "m1", "written by schema 1"));
+        Assert.AreEqual("ok", await page.CallAsync("OpenReplica", database, "m"));
+        Assert.AreEqual("1", await page.CallAsync("Write", "m1", "written by schema 1"));
         var identity = await page.CallAsync("Identity");
-        Assert.Equal("ok", await page.CallAsync("CloseReplica"));
+        Assert.AreEqual("ok", await page.CallAsync("CloseReplica"));
 
         // Rebuild the same data as a schema 1 database: the version 1 layout, without the conflict index or fields.
         var rebuilt = await page.Page.EvaluateAsync<string>(
@@ -1057,66 +1062,66 @@ public sealed class IndexedDbBrowserTests(BrowserFixture fixture)
             }
             """,
             database);
-        Assert.Equal("1:1", rebuilt);
+        Assert.AreEqual("1:1", rebuilt);
 
-        Assert.Equal("ok", await page.CallAsync("OpenReplica", database, "m"));
-        Assert.Equal(identity, await page.CallAsync("Identity"));
-        Assert.True((await page.QueryAsync()).Single().Dirty);
-        Assert.Equal(1, (await page.SyncAsync()).Pushed);
-        Assert.Equal("written by schema 1", fixture.Authority.Server.Snapshot().Single().Title);
-        Assert.Equal(1, fixture.Authority.Server.ReceiptCount);
-        Assert.Equal(5, await page.Page.EvaluateAsync<int>(
+        Assert.AreEqual("ok", await page.CallAsync("OpenReplica", database, "m"));
+        Assert.AreEqual(identity, await page.CallAsync("Identity"));
+        Assert.IsTrue((await page.QueryAsync()).Single().Dirty);
+        Assert.AreEqual(1, (await page.SyncAsync()).Pushed);
+        Assert.AreEqual("written by schema 1", _fixture.Authority.Server.Snapshot().Single().Title);
+        Assert.AreEqual(1, _fixture.Authority.Server.ReceiptCount);
+        Assert.AreEqual(5, await page.Page.EvaluateAsync<int>(
             "name => new Promise(ok => { const r = indexedDB.open(name); r.onsuccess = () => { const v = r.result.version; r.result.close(); ok(v); }; })",
             database));
     }
 
-    [Theory(DisplayName = "T45 I10: a deleted browser database is detected (new replica id) and repopulated from the server")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "T45 I10: a deleted browser database is detected (new replica id) and repopulated from the server")]
+    [DynamicData(nameof(Browsers))]
     public async Task DeletedDatabaseIsRepopulated(string browser)
     {
-        fixture.Authority.Reset();
+        _fixture.Authority.Reset();
         var database = Unique("evicted");
         var (context, page) = await NewDeviceAsync(browser);
         await using var _ = context;
-        Assert.Equal("ok", await page.CallAsync("OpenReplica", database, "d"));
+        Assert.AreEqual("ok", await page.CallAsync("OpenReplica", database, "d"));
         await page.CallAsync("Write", "kept", "on the server");
         await page.SyncAsync();
         var before = await page.CallAsync("Identity");
 
-        Assert.Equal("ok", await page.CallAsync("CloseReplica"));
-        Assert.Equal("ok", await page.CallAsync("DeleteDatabase", database));
-        Assert.Equal("ok", await page.CallAsync("OpenReplica", database, "d"));
+        Assert.AreEqual("ok", await page.CallAsync("CloseReplica"));
+        Assert.AreEqual("ok", await page.CallAsync("DeleteDatabase", database));
+        Assert.AreEqual("ok", await page.CallAsync("OpenReplica", database, "d"));
 
-        Assert.Empty(await page.QueryAsync());
-        Assert.NotEqual(before, await page.CallAsync("Identity"));
+        Assert.IsEmpty(await page.QueryAsync());
+        Assert.AreNotEqual(before, await page.CallAsync("Identity"));
         await page.SyncAsync();
-        Assert.Equal("on the server", (await page.QueryAsync()).Single().Title);
+        Assert.AreEqual("on the server", (await page.QueryAsync()).Single().Title);
     }
 
-    [Theory(DisplayName = "T35 I10 I14: after a server restore the browser replica resets, keeps pending edits and hides lost records")]
-    [MemberData(nameof(Browsers))]
+    [TestMethod(DisplayName = "T35 I10 I14: after a server restore the browser replica resets, keeps pending edits and hides lost records")]
+    [DynamicData(nameof(Browsers))]
     public async Task ResetAfterRestore(string browser)
     {
-        fixture.Authority.Reset();
+        _fixture.Authority.Reset();
         var (context, page) = await NewDeviceAsync(browser);
         await using var _ = context;
-        Assert.Equal("ok", await page.CallAsync("OpenReplica", Unique("reset"), "r"));
+        Assert.AreEqual("ok", await page.CallAsync("OpenReplica", Unique("reset"), "r"));
         await page.CallAsync("Write", "a", "before backup");
         await page.SyncAsync();
-        var backup = fixture.Authority.Server.CreateBackup();
+        var backup = _fixture.Authority.Server.CreateBackup();
         await page.CallAsync("Write", "b", "lost by the restore");
         await page.SyncAsync();
         await page.CallAsync("Write", "c", "pending across the restore");
 
-        fixture.Authority.Restore(backup);
+        _fixture.Authority.Restore(backup);
         var result = await page.SyncAsync();
 
-        Assert.True(result.Reset);
-        Assert.Equal(1, result.Missing);
-        Assert.Equal(1, result.Pushed);
+        Assert.IsTrue(result.Reset);
+        Assert.AreEqual(1, result.Missing);
+        Assert.AreEqual(1, result.Pushed);
         var view = await page.QueryAsync();
-        Assert.Equal(["a", "c"], view.Select(d => d.Id));
-        Assert.All(view, d => Assert.False(d.Dirty));
+        Assert.AreSequenceEqual(["a", "c"], view.Select(d => d.Id));
+        AssertEx.All(view, d => Assert.IsFalse(d.Dirty));
     }
 
     public sealed record CaseResult(string Name, bool Passed, string? Error);

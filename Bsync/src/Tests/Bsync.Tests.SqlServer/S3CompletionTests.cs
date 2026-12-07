@@ -3,17 +3,17 @@ using System.Reflection;
 using System.Security.Cryptography;
 using Amazon.S3;
 using Amazon.S3.Model;
-using Bsync.Samples.Tasks.Server;
-using Bsync.Server.AspNetCore.Blobs;
-using Xunit;
+using Bit.Bsync.Samples.Tasks.Server;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.SqlServer;
+namespace Bit.Bsync.Tests.SqlServer;
 
+[TestClass]
 public sealed class S3CompletionTests
 {
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task CompletionPublishesVerifiedSnapshotEvenIfPresignedKeyIsReplaced(bool failPublication)
     {
         var root = Directory.CreateTempSubdirectory("bsync-s3-snapshot-").FullName;
@@ -24,29 +24,29 @@ public sealed class S3CompletionTests
             fake.FailPublication = failPublication;
             var original = fake.Staged.ToArray();
             var hash = Convert.ToHexStringLower(SHA256.HashData(original));
-            var store = new S3BlobStore(s3, "test-bucket", new FileSystemBlobStore(root)) { PresignUploads = true };
+            var store = new S3BlobStore(s3, "test-bucket", new BsyncFileSystemBlobStore(root)) { PresignUploads = true };
             if (failPublication)
             {
-                await Assert.ThrowsAsync<IOException>(() => store.CompleteAsync("upload", hash));
-                Assert.False(fake.Deleted);
+                await Assert.ThrowsExactlyAsync<IOException>(() => store.CompleteAsync("upload", hash));
+                Assert.IsFalse(fake.Deleted);
             }
             else
             {
-                Assert.True(await store.CompleteAsync("upload", hash));
-                Assert.Equal(original, fake.Published);
-                Assert.NotEqual(original, fake.Staged);
-                Assert.True(fake.Deleted);
+                Assert.IsTrue(await store.CompleteAsync("upload", hash));
+                Assert.AreSequenceEqual(original, fake.Published);
+                Assert.AreNotSequenceEqual(original, fake.Staged);
+                Assert.IsTrue(fake.Deleted);
             }
-            Assert.Empty(Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories));
-            Assert.Equal(0, fake.Copies);
+            Assert.IsEmpty(Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories));
+            Assert.AreEqual(0, fake.Copies);
         }
         finally { Directory.Delete(root, true); }
     }
 
-    [Theory]
-    [InlineData(2, 4)] // announced size exceeds the disk ceiling
-    [InlineData(10, 2)] // streamed bytes exceed the announced size
-    [InlineData(10, 5)] // truncated stream
+    [TestMethod]
+    [DataRow(2, 4)] // announced size exceeds the disk ceiling
+    [DataRow(10, 2)] // streamed bytes exceed the announced size
+    [DataRow(10, 5)] // truncated stream
     public async Task InvalidSnapshotBoundsRetainRemoteStagingAndRemoveLocalPlaintext(long maximum, long announced)
     {
         var root = Directory.CreateTempSubdirectory("bsync-s3-bounds-").FullName;
@@ -54,10 +54,10 @@ public sealed class S3CompletionTests
         {
             var s3 = DispatchProxy.Create<IAmazonS3, MutableS3>();
             var fake = (MutableS3)s3; fake.AnnouncedLength = announced;
-            var store = new S3BlobStore(s3, "test-bucket", new FileSystemBlobStore(root)) { PresignUploads = true, MaximumStagedBytes = maximum };
-            await Assert.ThrowsAsync<InvalidDataException>(() => store.CompleteAsync("upload", Convert.ToHexStringLower(SHA256.HashData(fake.Staged))));
-            Assert.Null(fake.Published); Assert.False(fake.Deleted);
-            Assert.Empty(Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories));
+            var store = new S3BlobStore(s3, "test-bucket", new BsyncFileSystemBlobStore(root)) { PresignUploads = true, MaximumStagedBytes = maximum };
+            await Assert.ThrowsExactlyAsync<InvalidDataException>(() => store.CompleteAsync("upload", Convert.ToHexStringLower(SHA256.HashData(fake.Staged))));
+            Assert.IsNull(fake.Published); Assert.IsFalse(fake.Deleted);
+            Assert.IsEmpty(Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories));
         }
         finally { Directory.Delete(root, true); }
     }
@@ -83,10 +83,10 @@ public sealed class S3CompletionTests
                 case "GetObjectAsync":
                     return Task.FromResult(new GetObjectResponse { ContentLength = AnnouncedLength, ResponseStream = new MemoryStream(Staged.ToArray()) });
                 case "PutObjectAsync":
-                    Assert.False(((PutObjectRequest)args![0]!).UseChunkEncoding);
+                    Assert.IsFalse(((PutObjectRequest)args![0]!).UseChunkEncoding);
                     if (FailPublication) return Task.FromException<PutObjectResponse>(new IOException("Injected publication interruption."));
                     using (var bytes = new MemoryStream()) { ((PutObjectRequest)args![0]!).InputStream.CopyTo(bytes); Published = bytes.ToArray(); }
-                    Assert.Equal(Convert.ToBase64String(SHA256.HashData(Published)), ((PutObjectRequest)args![0]!).ChecksumSHA256);
+                    Assert.AreEqual(Convert.ToBase64String(SHA256.HashData(Published)), ((PutObjectRequest)args![0]!).ChecksumSHA256);
                     return Task.FromResult(new PutObjectResponse());
                 case "CopyObjectAsync":
                     Copies++; Published = Staged.ToArray(); return Task.FromResult(new CopyObjectResponse());

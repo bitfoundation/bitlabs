@@ -1,14 +1,13 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
-using Bsync.Diagnostics;
-using Bsync.Protocol;
-using Bsync.Tests.TestSupport;
-using Xunit;
+using Bit.Bsync.Tests.TestSupport;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests;
+namespace Bit.Bsync.Tests;
 
 /// <summary>Phase 10: traces and metrics (docs/guide.md#observability). Each test filters by a unique engine name.</summary>
+[TestClass]
 public sealed class DiagnosticsTests
 {
     private sealed class Recorder : IDisposable
@@ -22,7 +21,7 @@ public sealed class DiagnosticsTests
             _name = name;
             _meters.InstrumentPublished = (instrument, listener) =>
             {
-                if (instrument.Meter.Name == SyncDiagnostics.SourceName)
+                if (instrument.Meter.Name == BsyncDiagnostics.SourceName)
                 {
                     listener.EnableMeasurementEvents(instrument);
                 }
@@ -32,11 +31,11 @@ public sealed class DiagnosticsTests
             _meters.Start();
             _activities = new ActivityListener
             {
-                ShouldListenTo = source => source.Name == SyncDiagnostics.SourceName,
+                ShouldListenTo = source => source.Name == BsyncDiagnostics.SourceName,
                 Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
                 ActivityStopped = activity =>
                 {
-                    if (Equals(activity.GetTagItem(SyncDiagnostics.NameTag), _name))
+                    if (Equals(activity.GetTagItem(BsyncDiagnostics.NameTag), _name))
                     {
                         Activities.Add(activity);
                     }
@@ -64,7 +63,7 @@ public sealed class DiagnosticsTests
                 copy[tag.Key] = tag.Value;
             }
 
-            if (Equals(copy.GetValueOrDefault(SyncDiagnostics.NameTag), _name))
+            if (Equals(copy.GetValueOrDefault(BsyncDiagnostics.NameTag), _name))
             {
                 Measurements.Enqueue((instrument.Name, value, copy));
             }
@@ -77,15 +76,15 @@ public sealed class DiagnosticsTests
         }
     }
 
-    private static TestReplica Replica(InMemorySyncServerRef server, string node, string name, Conflicts.IConflictHandler<Note>? handler = null) =>
-        new(server, node, handler, new SyncOptions<Note> { DiagnosticsName = name });
+    private static TestReplica Replica(InMemorySyncServerRef server, string node, string name, IBsyncConflictHandler<Note>? handler = null) =>
+        new(server, node, handler, new BsyncOptions<Note> { DiagnosticsName = name });
 
-    [Fact(DisplayName = "Operations, pulls, conflicts, run durations and spans are recorded with outcome tags and no document data")]
+    [TestMethod(DisplayName = "Operations, pulls, conflicts, run durations and spans are recorded with outcome tags and no document data")]
     public async Task RunsAreRecorded()
     {
         var name = $"diag-{Guid.NewGuid():N}";
         using var recorder = new Recorder(name);
-        var server = new InMemorySyncServerRef(new Server.InMemorySyncServer<Note>(NoteJson.ServerOptions(validator: (_, op, _) => op.Document.Title == "bad" ? PushErrorCodes.Forbidden : null)));
+        var server = new InMemorySyncServerRef(new BsyncInMemorySyncServer<Note>(NoteJson.ServerOptions(validator: (_, op, _) => op.Document.Title == "bad" ? BsyncPushErrorCodes.Forbidden : null)));
         var other = new TestReplica(server, "other");
         var client = Replica(server, "client", name);
         await other.Engine.WriteAsync(new Note { Id = "shared", Title = "base" });
@@ -99,28 +98,28 @@ public sealed class DiagnosticsTests
         await client.Engine.WriteAsync(new Note { Id = "no", Title = "bad" });
         await client.Engine.PushAsync();
 
-        Assert.Equal(1, recorder.Sum("bsync.push.operations", "bsync.outcome", "accepted"));
-        Assert.Equal(1, recorder.Sum("bsync.push.operations", "bsync.outcome", "conflict"));
-        Assert.Equal(1, recorder.Sum("bsync.push.operations", "error.type", PushErrorCodes.Forbidden));
-        Assert.Equal(1, recorder.Sum("bsync.conflicts", "bsync.decision", "defer"));
-        Assert.Equal(1, recorder.Sum("bsync.pull.changes"));
-        Assert.Equal(2, recorder.Measurements.Count(m => m.Instrument == "bsync.run.duration"));
+        Assert.AreEqual(1, recorder.Sum("bsync.push.operations", "bsync.outcome", "accepted"));
+        Assert.AreEqual(1, recorder.Sum("bsync.push.operations", "bsync.outcome", "conflict"));
+        Assert.AreEqual(1, recorder.Sum("bsync.push.operations", "error.type", BsyncPushErrorCodes.Forbidden));
+        Assert.AreEqual(1, recorder.Sum("bsync.conflicts", "bsync.decision", "defer"));
+        Assert.AreEqual(1, recorder.Sum("bsync.pull.changes"));
+        Assert.AreEqual(2, recorder.Measurements.Count(m => m.Instrument == "bsync.run.duration"));
 
-        var push = Assert.Single(recorder.Activities, a => a.OperationName == "bsync.push");
-        Assert.Equal((1, 1, 1), ((int)push.GetTagItem("bsync.pushed")!, (int)push.GetTagItem("bsync.conflicts")!, (int)push.GetTagItem("bsync.rejected")!));
-        Assert.Single(recorder.Activities, a => a.OperationName == "bsync.sync");
+        var push = Assert.ContainsSingle(a => a.OperationName == "bsync.push", recorder.Activities);
+        Assert.AreEqual((1, 1, 1), ((int)push.GetTagItem("bsync.pushed")!, (int)push.GetTagItem("bsync.conflicts")!, (int)push.GetTagItem("bsync.rejected")!));
+        Assert.ContainsSingle(a => a.OperationName == "bsync.sync", recorder.Activities);
 
         // Tags never carry document ids, titles or bodies.
         var values = recorder.Measurements.SelectMany(m => m.Tags.Values).Concat(recorder.Activities.SelectMany(a => a.TagObjects.Select(t => t.Value))).Select(v => v?.ToString()).ToList();
-        Assert.DoesNotContain(values, v => v is "shared" or "ok" or "no" or "mine" or "fine" or "bad" or "theirs");
+        Assert.DoesNotContain(v => v is "shared" or "ok" or "no" or "mine" or "fine" or "bad" or "theirs", values);
     }
 
-    [Fact(DisplayName = "H C5: documents waiting for a decision are observable by kind (conflict, rejected, blocked)")]
+    [TestMethod(DisplayName = "H C5: documents waiting for a decision are observable by kind (conflict, rejected, blocked)")]
     public async Task IssueGauges()
     {
         var name = $"diag-{Guid.NewGuid():N}";
         using var recorder = new Recorder(name);
-        var server = new InMemorySyncServerRef(new Server.InMemorySyncServer<Note>(NoteJson.ServerOptions(validator: (_, op, _) => op.Document.Title == "bad" ? PushErrorCodes.Forbidden : null)));
+        var server = new InMemorySyncServerRef(new BsyncInMemorySyncServer<Note>(NoteJson.ServerOptions(validator: (_, op, _) => op.Document.Title == "bad" ? BsyncPushErrorCodes.Forbidden : null)));
         var other = new TestReplica(server, "other");
         var client = Replica(server, "client", name);
         await other.Engine.WriteAsync(new Note { Id = "shared", Title = "base" });
@@ -134,39 +133,39 @@ public sealed class DiagnosticsTests
 
         recorder.Collect();
         double Last(string kind) => recorder.Measurements.Last(m => m.Instrument == "bsync.issues" && Equals(m.Tags["bsync.issue"], kind)).Value;
-        Assert.Equal((1, 1, 0), (Last("conflict"), Last("rejected"), Last("blocked")));
+        Assert.AreEqual((1, 1, 0), (Last("conflict"), Last("rejected"), Last("blocked")));
 
         await client.Engine.RevertAsync("no");
         await client.Engine.SyncAsync();
         recorder.Collect();
-        Assert.Equal((1, 0), (Last("conflict"), Last("rejected")));
+        Assert.AreEqual((1, 0), (Last("conflict"), Last("rejected")));
     }
 
-    [Fact(DisplayName = "Queue depth and oldest pending age are observable; a failed run is tagged with its error code")]
+    [TestMethod(DisplayName = "Queue depth and oldest pending age are observable; a failed run is tagged with its error code")]
     public async Task QueueGaugesAndErrors()
     {
         var name = $"diag-{Guid.NewGuid():N}";
         using var recorder = new Recorder(name);
         var clock = new ManualClock(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 60_000);
-        var client = new TestReplica(InMemorySyncServerRef.Create(clock), "client", options: new SyncOptions<Note> { DiagnosticsName = name }, physicalClock: clock);
+        var client = new TestReplica(InMemorySyncServerRef.Create(clock), "client", options: new BsyncOptions<Note> { DiagnosticsName = name }, physicalClock: clock);
         await client.Engine.WriteAsync(new Note { Id = "a" });
         await client.Engine.WriteAsync(new Note { Id = "b" });
         client.Transport.FailBeforeSend = true;
-        await Assert.ThrowsAsync<InjectedFaultException>(() => client.Engine.PushAsync());
+        await Assert.ThrowsExactlyAsync<InjectedFaultException>(() => client.Engine.PushAsync());
 
         recorder.Collect();
-        Assert.Equal(2, recorder.Last("bsync.queue.depth"));
-        Assert.InRange(recorder.Last("bsync.queue.oldest_age"), 55, 600);
-        var failed = Assert.Single(recorder.Activities);
-        Assert.Equal((ActivityStatusCode.Error, nameof(InjectedFaultException)), (failed.Status, failed.GetTagItem("error.type")));
-        Assert.Equal(1, recorder.Measurements.Count(m => m.Instrument == "bsync.run.duration" && Equals(m.Tags["bsync.result"], "error")));
+        Assert.AreEqual(2, recorder.Last("bsync.queue.depth"));
+        Assert.IsInRange(55, 600, recorder.Last("bsync.queue.oldest_age"));
+        var failed = Assert.ContainsSingle(recorder.Activities);
+        Assert.AreEqual((ActivityStatusCode.Error, nameof(InjectedFaultException)), (failed.Status, failed.GetTagItem("error.type")));
+        Assert.AreEqual(1, recorder.Measurements.Count(m => m.Instrument == "bsync.run.duration" && Equals(m.Tags["bsync.result"], "error")));
 
         await client.Engine.SyncAsync();
         recorder.Collect();
-        Assert.Equal((0, 0), (recorder.Last("bsync.queue.depth"), recorder.Last("bsync.queue.oldest_age")));
+        Assert.AreEqual((0, 0), (recorder.Last("bsync.queue.depth"), recorder.Last("bsync.queue.oldest_age")));
     }
 
-    [Fact(DisplayName = "Resets are counted by reason")]
+    [TestMethod(DisplayName = "Resets are counted by reason")]
     public async Task ResetsAreCounted()
     {
         var name = $"diag-{Guid.NewGuid():N}";
@@ -179,11 +178,11 @@ public sealed class DiagnosticsTests
 
         await client.Engine.SyncAsync();
 
-        Assert.Equal(1, recorder.Sum("bsync.resets", "bsync.reason", ResetReasons.Epoch));
-        Assert.Contains(recorder.Activities.Single(a => a.OperationName == "bsync.sync" && a.Events.Any()).Events, e => e.Name == "bsync.reset");
+        Assert.AreEqual(1, recorder.Sum("bsync.resets", "bsync.reason", BsyncResetReasons.Epoch));
+        Assert.Contains(e => e.Name == "bsync.reset", recorder.Activities.Single(a => a.OperationName == "bsync.sync" && a.Events.Any()).Events);
     }
 
-    [Fact(DisplayName = "An empty diagnostics name is refused")]
+    [TestMethod(DisplayName = "An empty diagnostics name is refused")]
     public void NameValidated() =>
-        Assert.ThrowsAny<ArgumentException>(() => new SyncOptions<Note> { DiagnosticsName = " " }.Validate());
+        Assert.Throws<ArgumentException>(() => new BsyncOptions<Note> { DiagnosticsName = " " }.Validate());
 }

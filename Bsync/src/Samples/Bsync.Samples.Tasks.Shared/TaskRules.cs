@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace Bsync.Samples.Tasks;
+namespace Bit.Bsync.Samples.Tasks;
 
 /// <summary>Business rules the server enforces in its write handler; clients may check them early for a better UI.</summary>
 public static class TaskRules

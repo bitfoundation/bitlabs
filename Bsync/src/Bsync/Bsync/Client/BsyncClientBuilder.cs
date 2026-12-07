@@ -1,44 +1,18 @@
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
-using Bsync.Documents;
-using Bsync.Protocol;
-using Bsync.Storage;
-using Bsync.Transport;
 using Microsoft.Extensions.DependencyInjection;
 
-namespace Bsync.Client;
-
-/// <summary>
-/// Where a client keeps its replicas (D2). <c>UseIndexedDb</c> (Bsync.Blazor) and <c>UseSqlite</c> (Bsync.Storage.Sqlite)
-/// provide one; implement it for another store.
-/// </summary>
-public interface IBsyncClientStorage
-{
-    /// <summary>
-    /// Completes a collection's session options with how its replica is opened (and, where it applies, deleted, leased
-    /// between tabs and woken by the platform). Return a copy (<c>options with { … }</c>).
-    /// </summary>
-    SyncSessionOptions<TDocument> Configure<TDocument>(IServiceProvider services, BsyncCollection<TDocument> collection, SyncSessionOptions<TDocument> options)
-        where TDocument : class, ISyncEntity;
-}
-
-/// <summary>A collection registered with <see cref="BsyncClientServiceCollectionExtensions.AddBsync"/> (D2).</summary>
-/// <typeparam name="TDocument">The synchronized entity type.</typeparam>
-/// <param name="Name">The collection name, used in endpoint paths, store names and leases.</param>
-/// <param name="DocumentType">Source-generated JSON metadata for the document type.</param>
-/// <param name="Indexes">The secondary indexes the replica maintains (ADR-018).</param>
-public sealed record BsyncCollection<TDocument>(string Name, JsonTypeInfo<TDocument> DocumentType, IReadOnlyList<SyncIndex<TDocument>> Indexes)
-    where TDocument : class, ISyncEntity;
+namespace Bit.Bsync;
 
 /// <summary>
 /// Builds a client's synchronized collections in one place (D2): the server, the storage and the collections. Each
-/// collection becomes an <see cref="ISyncCollection{TDocument}"/> and a <see cref="SyncSession{TDocument}"/> in the
+/// collection becomes an <see cref="IBsyncCollection{TDocument}"/> and a <see cref="BsyncSession{TDocument}"/> in the
 /// container, wired with a JSON cloner, an HTTP transport, a per-account replica and, in browsers, the tab lease and
 /// peer channel. The constructors and <c>AddLocalSyncCollection</c> remain for tests and custom hosts.
 /// </summary>
 /// <example>
 /// <code>
-/// builder.Services.AddBsync(bsync => bsync
+/// builder.Services.AddBitBsyncServices(bsync => bsync
 ///     .UseHttp(new Uri(builder.HostEnvironment.BaseAddress))
 ///     .UseIndexedDb()
 ///     .AddCollection&lt;Note&gt;("notes", NotesJson.Default));
@@ -47,10 +21,11 @@ public sealed record BsyncCollection<TDocument>(string Name, JsonTypeInfo<TDocum
 public sealed class BsyncClientBuilder
 {
     private readonly List<Action> _collections = [];
-    private int _collectionCount;
+    // How many collections share each route prefix: collections under one prefix share a pull batch per account.
+    private readonly Dictionary<string, int> _collectionsPerPrefix = new(StringComparer.Ordinal);
 
     // C3: one batcher per account, shared by its collections, so their pulls and pushes go out together.
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, HttpPullBatch> _batches = new(StringComparer.Ordinal);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, BsyncHttpPullBatch> _batches = new(StringComparer.Ordinal);
     private Func<IServiceProvider, HttpClient>? _http;
     private Func<IServiceProvider, CancellationToken, Task<string>>? _account;
 
@@ -66,8 +41,8 @@ public sealed class BsyncClientBuilder
     public IBsyncClientStorage? Storage { get; private set; }
 
     /// <summary>
-    /// Replicates over HTTP with the server at <paramref name="server"/> (the endpoints of <c>MapBsync</c> or
-    /// <c>MapSyncCollections</c> under <c>sync/</c>). <paramref name="client"/> supplies the HTTP client, for example one
+    /// Replicates over HTTP with the server at <paramref name="server"/> (the endpoints of <c>MapBitBsync</c> or
+    /// <c>MapBitBsyncCollections</c> under <c>sync/</c>). <paramref name="client"/> supplies the HTTP client, for example one
     /// that attaches credentials; by default one client with that base address is shared by every collection.
     /// </summary>
     public BsyncClientBuilder UseHttp(Uri server, Func<IServiceProvider, HttpClient>? client = null)
@@ -91,14 +66,14 @@ public sealed class BsyncClientBuilder
 
     private sealed class InMemoryClientStorage : IBsyncClientStorage
     {
-        public SyncSessionOptions<TDocument> Configure<TDocument>(IServiceProvider services, BsyncCollection<TDocument> collection, SyncSessionOptions<TDocument> options)
-            where TDocument : class, ISyncEntity
+        public BsyncSessionOptions<TDocument> Configure<TDocument>(IServiceProvider services, BsyncCollection<TDocument> collection, BsyncSessionOptions<TDocument> options)
+            where TDocument : class, IBsyncEntity
         {
-            var clone = DocumentCloner.Json(collection.DocumentType);
+            var clone = BsyncDocumentCloner.Json(collection.DocumentType);
             return options with
             {
                 Host = "memory",
-                OpenReplica = (account, _) => Task.FromResult(new LocalReplica<TDocument>(new InMemoryLocalStore<TDocument>(clone), $"{account}-{Guid.NewGuid():N}")),
+                OpenReplica = (account, _) => Task.FromResult(new BsyncLocalReplica<TDocument>(new BsyncInMemoryLocalStore<TDocument>(clone), $"{account}-{Guid.NewGuid():N}")),
             };
         }
     }
@@ -114,54 +89,94 @@ public sealed class BsyncClientBuilder
 
     /// <summary>
     /// Adds a synchronized collection. <paramref name="json"/> is the app's source-generated JSON context; it must
-    /// declare <typeparamref name="TDocument"/> and the four protocol types (<c>PullRequest</c>, <c>PullResult&lt;T&gt;</c>,
-    /// <c>PushRequest&lt;T&gt;</c>, <c>PushResult&lt;T&gt;</c>). <paramref name="schemaId"/> is sent as <c>Bsync-Schema</c>
+    /// declare <typeparamref name="TDocument"/> and the four protocol types (<c>BsyncPullRequest</c>, <c>BsyncPullResult&lt;T&gt;</c>,
+    /// <c>BsyncPushRequest&lt;T&gt;</c>, <c>BsyncPushResult&lt;T&gt;</c>). <paramref name="schemaId"/> is sent as <c>Bsync-Schema</c>
     /// and must be one the server supports; default <c>"{name}-v1"</c>, the server builder's default too.
+    /// <paramref name="routePrefix"/> is the server route group the collection is mapped in (default <c>sync</c>, as
+    /// <c>MapBitBsync</c> maps); give collections of differently scoped groups their group's prefix, for example
+    /// <c>sync/user</c> and <c>sync/tenant</c>. Collections under one prefix share a pull batch and a live stream.
     /// </summary>
     public BsyncClientBuilder AddCollection<TDocument>(
         string name,
         JsonSerializerContext json,
         string? schemaId = null,
-        IEnumerable<SyncIndex<TDocument>>? indexes = null,
-        Func<SyncSessionOptions<TDocument>, SyncSessionOptions<TDocument>>? configure = null)
-        where TDocument : class, ISyncEntity
+        IEnumerable<BsyncIndex<TDocument>>? indexes = null,
+        Func<BsyncSessionOptions<TDocument>, BsyncSessionOptions<TDocument>>? configure = null,
+        string routePrefix = "sync")
+        where TDocument : class, IBsyncEntity
     {
         ArgumentNullException.ThrowIfNull(json);
-        if (!SyncIds.IsValid(name))
+        return AddCollection(name, json.GetTypeInfo, json.GetType().Name, schemaId, indexes, configure, routePrefix);
+    }
+
+    /// <summary>
+    /// Adds a synchronized collection whose JSON metadata comes from the resolver chain of <paramref name="json"/>, for an
+    /// application that combines several source-generated contexts in one <see cref="System.Text.Json.JsonSerializerOptions"/>.
+    /// The resolvers must provide <typeparamref name="TDocument"/> and the four protocol types; nothing falls back to
+    /// reflection. The other parameters are those of the <see cref="JsonSerializerContext"/> overload.
+    /// </summary>
+    public BsyncClientBuilder AddCollection<TDocument>(
+        string name,
+        System.Text.Json.JsonSerializerOptions json,
+        string? schemaId = null,
+        IEnumerable<BsyncIndex<TDocument>>? indexes = null,
+        Func<BsyncSessionOptions<TDocument>, BsyncSessionOptions<TDocument>>? configure = null,
+        string routePrefix = "sync")
+        where TDocument : class, IBsyncEntity
+    {
+        ArgumentNullException.ThrowIfNull(json);
+        return AddCollection(name, type => BsyncJsonTypes<TDocument>.Resolve(json, type), "The JSON options' resolvers", schemaId, indexes, configure, routePrefix);
+    }
+
+    private BsyncClientBuilder AddCollection<TDocument>(
+        string name,
+        Func<Type, JsonTypeInfo?> resolve,
+        string source,
+        string? schemaId,
+        IEnumerable<BsyncIndex<TDocument>>? indexes,
+        Func<BsyncSessionOptions<TDocument>, BsyncSessionOptions<TDocument>>? configure,
+        string routePrefix)
+        where TDocument : class, IBsyncEntity
+    {
+        if (!BsyncIds.IsValid(name))
         {
             throw new ArgumentException("The collection name must be a valid identifier.", nameof(name));
         }
 
-        var documentType = json.GetTypeInfo(typeof(TDocument)) as JsonTypeInfo<TDocument>
-            ?? throw new ArgumentException($"{json.GetType().Name} has no metadata for {typeof(TDocument).Name}.", nameof(json));
-        var types = SyncJsonTypes<TDocument>.From(json);
-        var collection = new BsyncCollection<TDocument>(name, documentType, LocalStoreIndexing.Validate(indexes));
+        ArgumentException.ThrowIfNullOrWhiteSpace(routePrefix);
+        var prefix = routePrefix.Trim('/');
+
+        var documentType = resolve(typeof(TDocument)) as JsonTypeInfo<TDocument>
+            ?? throw new ArgumentException($"{source} has no metadata for {typeof(TDocument).Name}.", "json");
+        var types = BsyncJsonTypes<TDocument>.From(resolve, source);
+        var collection = new BsyncCollection<TDocument>(name, documentType, BsyncLocalStoreIndexing.Validate(indexes));
         var schema = schemaId ?? DefaultSchemaId(name);
-        _collectionCount++;
+        _collectionsPerPrefix[prefix] = _collectionsPerPrefix.GetValueOrDefault(prefix) + 1;
         _collections.Add(() => Services.AddSingleton(sp =>
         {
-            var subscriptions = new SyncSubscriptions<TDocument>();
-            subscriptions.Changed += () => sp.GetService<SyncSession<TDocument>>()?.RequestSync();
+            var subscriptions = new BsyncSubscriptions<TDocument>();
+            subscriptions.Changed += () => sp.GetService<BsyncSession<TDocument>>()?.RequestSync();
             return subscriptions;
         }));
         _collections.Add(() => Services.AddLocalSyncCollection<TDocument>(
             sp =>
             {
-                var http = _http ?? throw new InvalidOperationException("Call UseHttp before AddBsync completes.");
+                var http = _http ?? throw new InvalidOperationException("Call UseHttp before AddBitBsyncServices completes.");
                 var storage = Storage ?? throw new InvalidOperationException("Choose where replicas live (UseIndexedDb, UseSqlite or UseStorage).");
                 // C1: the transport pulls per sync-rule subscription when the app subscribes; otherwise it passes through.
-                var subscriptions = sp.GetRequiredService<SyncSubscriptions<TDocument>>();
-                var options = new SyncSessionOptions<TDocument>
+                var subscriptions = sp.GetRequiredService<BsyncSubscriptions<TDocument>>();
+                var options = new BsyncSessionOptions<TDocument>
                 {
-                    Cloner = DocumentCloner.Json(documentType),
-                    CreateTransport = account => new SubscriptionTransport<TDocument>(
-                        new HttpSyncTransport<TDocument>(
+                    Cloner = BsyncDocumentCloner.Json(documentType),
+                    CreateTransport = account => new BsyncSubscriptionTransport<TDocument>(
+                        new BsyncHttpSyncTransport<TDocument>(
                             http(sp),
-                            new HttpSyncTransportOptions
+                            new BsyncHttpSyncTransportOptions
                             {
                                 Collection = name,
                                 SchemaId = schema,
-                                PullBatch = _collectionCount > 1 ? _batches.GetOrAdd(account, _ => new HttpPullBatch(http(sp), schema)) : null,
+                                BasePath = prefix,
+                                PullBatch = _collectionsPerPrefix[prefix] > 1 ? _batches.GetOrAdd(account + "\n" + prefix, _ => new BsyncHttpPullBatch(http(sp), schema, prefix)) : null,
                             },
                             types),
                         subscriptions),
@@ -175,42 +190,24 @@ public sealed class BsyncClientBuilder
         return this;
     }
 
-    /// <summary>The schema id <see cref="AddCollection"/> uses when none is given: <c>"{name}-v1"</c>.</summary>
+    /// <summary>The schema id <c>AddCollection</c> uses when none is given: <c>"{name}-v1"</c>.</summary>
     public static string DefaultSchemaId(string name) => name + "-v1";
 
     internal void Complete()
     {
         if (Server is null)
         {
-            throw new InvalidOperationException("Call UseHttp(server) in AddBsync.");
+            throw new InvalidOperationException("Call UseHttp(server) in AddBitBsyncServices.");
         }
 
         if (Storage is null)
         {
-            throw new InvalidOperationException("Choose where replicas live in AddBsync: UseIndexedDb (Bsync.Blazor), UseSqlite (Bsync.Storage.Sqlite) or UseStorage.");
+            throw new InvalidOperationException("Choose where replicas live in AddBitBsyncServices: UseIndexedDb (Bsync.Blazor), UseSqlite (Bsync.Storage.Sqlite) or UseStorage.");
         }
 
         foreach (var register in _collections)
         {
             register();
         }
-    }
-}
-
-/// <summary>The one-call client registration (D2).</summary>
-public static class BsyncClientServiceCollectionExtensions
-{
-    /// <summary>
-    /// Registers the client's synchronized collections: <c>services.AddBsync(b =&gt; b.UseHttp(url).UseIndexedDb().AddCollection&lt;Note&gt;("notes", json))</c>.
-    /// Inject <see cref="ISyncCollection{TDocument}"/> to read and write, and <see cref="SyncSession{TDocument}"/> for status.
-    /// </summary>
-    public static IServiceCollection AddBsync(this IServiceCollection services, Action<BsyncClientBuilder> configure)
-    {
-        ArgumentNullException.ThrowIfNull(services);
-        ArgumentNullException.ThrowIfNull(configure);
-        var builder = new BsyncClientBuilder(services);
-        configure(builder);
-        builder.Complete();
-        return services;
     }
 }

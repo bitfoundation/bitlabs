@@ -1,11 +1,6 @@
-using Bsync.Client;
-using Bsync.Documents;
-using Bsync.Protocol;
-using Bsync.Samples.Shared;
-using Bsync.Storage.Sqlite;
-using Bsync.Transport;
+using Bit.Bsync.Samples.Shared;
 
-namespace Bsync.Samples.Hybrid.Maui;
+namespace Bit.Bsync.Samples.Hybrid.Maui;
 
 public static class MauiProgram
 {
@@ -25,23 +20,23 @@ public static class MauiProgram
         builder.Services.AddMauiBlazorWebView();
 
         // The same recipe as the WPF sample: a SQLite replica per account, replicated over HTTP by one session.
-        builder.Services.AddLocalSyncCollection<Note>(_ => new SyncSessionOptions<Note>
+        builder.Services.AddLocalSyncCollection<Note>(_ => new BsyncSessionOptions<Note>
         {
             Host = "native",
-            Cloner = DocumentCloner.Json(NotesJson.Default.Note),
+            Cloner = BsyncDocumentCloner.Json(NotesJson.Default.Note),
             OpenReplica = async (account, cancellationToken) =>
             {
-                var store = await SqliteLocalStore<Note>.OpenAsync(
-                    new SqliteLocalStoreOptions { DataSource = Path.Combine(Settings.Data, $"notes-{account}.db"), Collection = "notes" },
+                var store = await BsyncSqliteLocalStore<Note>.OpenAsync(
+                    new BsyncSqliteLocalStoreOptions { DataSource = Path.Combine(Settings.Data, $"notes-{account}.db"), Collection = "notes" },
                     NotesJson.Default.Note,
                     cancellationToken);
                 var identity = await store.GetReplicaIdentityAsync(cancellationToken);
-                return new LocalReplica<Note>(store, identity.Incarnation);
+                return new BsyncLocalReplica<Note>(store, identity.Incarnation);
             },
-            CreateTransport = _ => new HttpSyncTransport<Note>(
+            CreateTransport = _ => new BsyncHttpSyncTransport<Note>(
                 new HttpClient { BaseAddress = Settings.Server },
-                new HttpSyncTransportOptions { Collection = "notes", SchemaId = NotesJson.SchemaId },
-                SyncJsonTypes<Note>.From(NotesJson.Default)),
+                new BsyncHttpSyncTransportOptions { Collection = "notes", SchemaId = NotesJson.SchemaId },
+                BsyncJsonTypes<Note>.From(NotesJson.Default)),
             LiveHints = true,
             Interval = TimeSpan.FromSeconds(10),
             MaxBackoff = TimeSpan.FromSeconds(10),

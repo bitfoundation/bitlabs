@@ -1,5 +1,5 @@
 @using Microsoft.AspNetCore.Components
-@using Bsync.Blobs
+@using Bit.Bsync
 @implements IAsyncDisposable
 @inject IContentLibraryFactory Factory
 
@@ -18,8 +18,8 @@
 
 @code {
     private ContentLibrarySession? _library;
-    private OfflinePackageStatus? _status;
-    private PackagePreparationStatus? _preparation;
+    private BsyncOfflinePackageStatus? _status;
+    private BsyncPackagePreparationStatus? _preparation;
     private string? _text, _error;
     private bool _busy = true;
     protected override async Task OnAfterRenderAsync(bool firstRender)

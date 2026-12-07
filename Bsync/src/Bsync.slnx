@@ -10,6 +10,7 @@
     <Project Path="Bsync/Bsync.Server.PostgreSql/Bsync.Server.PostgreSql.csproj" />
     <Project Path="Bsync/Bsync.Server.SqlServer/Bsync.Server.SqlServer.csproj" />
     <Project Path="Bsync/Bsync.Storage.Sqlite/Bsync.Storage.Sqlite.csproj" />
+    <Project Path="Bsync/Bsync.Testing/Bsync.Testing.csproj" />
     <Project Path="Bsync/Bsync/Bsync.csproj" />
   </Folder>
   <Folder Name="/Samples/">

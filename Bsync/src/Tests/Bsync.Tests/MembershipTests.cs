@@ -1,16 +1,14 @@
 using System.Security.Claims;
-using Bsync.Clocks;
-using Bsync.Protocol;
-using Bsync.Server;
-using Bsync.Tests.TestSupport;
-using Xunit;
+using Bit.Bsync.Tests.TestSupport;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests;
+namespace Bit.Bsync.Tests;
 
 /// <summary>Task C1 / ADR-015: read membership in the feed and removals without a resnapshot, end to end through the engine.</summary>
+[TestClass]
 public sealed class MembershipTests
 {
-    [Fact]
+    [TestMethod]
     public async Task DirectReadsApplyMembershipBeforePaginationAndRespectRevocation()
     {
         var server = Server().Server;
@@ -20,8 +18,8 @@ public sealed class MembershipTests
     // Readers are listed in the note's body: "alice,bob".
     private static InMemorySyncServerRef Server(Func<Note, IEnumerable<string>>? readers = null)
     {
-        var options = NoteJson.ServerOptions(SystemPhysicalClock.Instance);
-        return new InMemorySyncServerRef(new InMemorySyncServer<Note>(new InMemorySyncServerOptions<Note>
+        var options = NoteJson.ServerOptions(BsyncSystemPhysicalClock.Instance);
+        return new InMemorySyncServerRef(new BsyncInMemorySyncServer<Note>(new BsyncInMemorySyncServerOptions<Note>
         {
             Cloner = options.Cloner,
             Fingerprint = options.Fingerprint,
@@ -31,12 +29,12 @@ public sealed class MembershipTests
         }));
     }
 
-    private static SyncCallContext User(string name) => new(new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, name)], "test")), "team");
+    private static BsyncCallContext User(string name) => new(new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, name)], "test")), "team");
 
     private static TestReplica Replica(InMemorySyncServerRef server, string user) =>
-        new(server, user, physicalClock: SystemPhysicalClock.Instance, transport: _ => new InProcessTransport<Note>(server.Server, User(user)));
+        new(server, user, physicalClock: BsyncSystemPhysicalClock.Instance, transport: _ => new BsyncInProcessTransport<Note>(server.Server, User(user)));
 
-    [Fact(DisplayName = "A4: handing a document away from oneself ends clean: accepted on the server, removed from the device")]
+    [TestMethod(DisplayName = "A4: handing a document away from oneself ends clean: accepted on the server, removed from the device")]
     public async Task HandingAwayEndsClean()
     {
         var server = Server();
@@ -47,14 +45,14 @@ public sealed class MembershipTests
         await alice.Engine.WriteAsync(new Note { Id = "task", Title = "report", Body = "bob" });
         var result = await alice.Engine.SyncAsync();
 
-        Assert.Equal((1, 0), (result.Pushed, result.Rejected));
-        Assert.Null(await alice.Engine.GetAsync("task")); // the copy left the device
-        Assert.Equal(0, await alice.Engine.CountDirtyAsync());
+        Assert.AreEqual((1, 0), (result.Pushed, result.Rejected));
+        Assert.IsNull(await alice.Engine.GetAsync("task")); // the copy left the device
+        Assert.AreEqual(0, await alice.Engine.CountDirtyAsync());
         var onServer = await server.Server.GetAsync(User("bob"), "task");
-        Assert.Equal(("bob", 2L), (onServer!.Document.Body, onServer.Version));
+        Assert.AreEqual(("bob", 2L), (onServer!.Document.Body, onServer.Version));
     }
 
-    [Fact(DisplayName = "C1 I05 I11: two readers editing one shared document get a real conflict")]
+    [TestMethod(DisplayName = "C1 I05 I11: two readers editing one shared document get a real conflict")]
     public async Task SharedDocumentConflicts()
     {
         var server = Server();
@@ -69,12 +67,12 @@ public sealed class MembershipTests
         await alice.Engine.SyncAsync();
         var second = await bob.Engine.SyncAsync();
 
-        Assert.Equal(1, second.Conflicts);
-        Assert.NotNull((await bob.RecordAsync("plan")).Conflict); // kept for bob to decide (default policy)
-        Assert.Equal("alice's", server.Get("plan").Title);
+        Assert.AreEqual(1, second.Conflicts);
+        Assert.IsNotNull((await bob.RecordAsync("plan")).Conflict); // kept for bob to decide (default policy)
+        Assert.AreEqual("alice's", server.Get("plan").Title);
     }
 
-    [Fact(DisplayName = "C1 I10 I14: revoking access removes a clean copy without a reset; a dirty draft is hidden, parked, and back after a regrant")]
+    [TestMethod(DisplayName = "C1 I10 I14: revoking access removes a clean copy without a reset; a dirty draft is hidden, parked, and back after a regrant")]
     public async Task RevocationRemovesWithoutReset()
     {
         var server = Server();
@@ -93,15 +91,15 @@ public sealed class MembershipTests
         await alice.Engine.SyncAsync();
         var result = await bob.Engine.SyncAsync();
 
-        Assert.False(result.ResetPerformed);
-        Assert.Equal(2, result.Removed);
-        Assert.Null(await bob.Engine.GetAsync("clean")); // gone from the device, still on the server
-        Assert.NotNull(server.Server.GetVersion("clean"));
+        Assert.IsFalse(result.ResetPerformed);
+        Assert.AreEqual(2, result.Removed);
+        Assert.IsNull(await bob.Engine.GetAsync("clean")); // gone from the device, still on the server
+        Assert.IsNotNull(server.Server.GetVersion("clean"));
         var draft = await bob.RecordAsync("draft");
-        Assert.True(draft.MissingAfterReset); // hidden from queries, kept
-        Assert.Equal(PushErrorCodes.Forbidden, draft.Rejection!.ErrorCode); // its upload was refused and parked
-        Assert.Equal(["other"], (await bob.Engine.QueryAsync()).Select(n => n.Id));
-        Assert.Equal("x", server.Get("draft").Title); // the draft never reached the server
+        Assert.IsTrue(draft.MissingAfterReset); // hidden from queries, kept
+        Assert.AreEqual(BsyncPushErrorCodes.Forbidden, draft.Rejection!.ErrorCode); // its upload was refused and parked
+        Assert.AreSequenceEqual(["other"], (await bob.Engine.QueryAsync()).Select(n => n.Id));
+        Assert.AreEqual("x", server.Get("draft").Title); // the draft never reached the server
 
         // Regranted: the clean copy returns; the draft is visible again with its edit.
         await alice.Engine.WriteAsync(new Note { Id = "clean", Title = "x", Body = "alice,bob" });
@@ -109,11 +107,11 @@ public sealed class MembershipTests
         await alice.Engine.SyncAsync();
         await bob.Engine.SyncAsync();
 
-        Assert.NotNull(await bob.Engine.GetAsync("clean"));
-        Assert.Equal("bob's unsent edit", (await bob.Engine.QueryAsync()).Single(n => n.Id == "draft").Title);
+        Assert.IsNotNull(await bob.Engine.GetAsync("clean"));
+        Assert.AreEqual("bob's unsent edit", (await bob.Engine.QueryAsync()).Single(n => n.Id == "draft").Title);
     }
 
-    [Fact(DisplayName = "C1 I14: a moving time window based on membership never emits scope-changed")]
+    [TestMethod(DisplayName = "C1 I14: a moving time window based on membership never emits scope-changed")]
     public async Task MovingWindowDoesNotReset()
     {
         var today = 10;
@@ -135,8 +133,8 @@ public sealed class MembershipTests
             resets += (await bob.Engine.SyncAsync()).ResetPerformed ? 1 : 0;
         }
 
-        Assert.Equal(["day08", "day09", "day10"], before);
-        Assert.Equal(0, resets);
-        Assert.Equal(["day12", "day13", "day14"], (await bob.Engine.QueryAsync()).Select(n => n.Id).Order());
+        Assert.AreSequenceEqual(["day08", "day09", "day10"], before);
+        Assert.AreEqual(0, resets);
+        Assert.AreSequenceEqual(["day12", "day13", "day14"], (await bob.Engine.QueryAsync()).Select(n => n.Id).Order());
     }
 }

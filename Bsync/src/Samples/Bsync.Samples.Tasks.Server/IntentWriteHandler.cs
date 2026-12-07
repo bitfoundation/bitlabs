@@ -1,9 +1,6 @@
-using Bsync.Protocol;
-using Bsync.Server;
-using Bsync.Server.SqlServer;
 using Microsoft.EntityFrameworkCore;
 
-namespace Bsync.Samples.Tasks.Server;
+namespace Bit.Bsync.Samples.Tasks.Server;
 
 /// <summary>
 /// Executes intents (task F3) in the sync authority's transaction: the intent's acceptance, the change to
@@ -11,21 +8,21 @@ namespace Bsync.Samples.Tasks.Server;
 /// at most once for a retained command identity. Transport receipts cover retries of one operation; the independent
 /// command ledger also refuses re-execution after transport receipts/result documents are purged. Keep ledger identities.
 /// </summary>
-public sealed class IntentWriteHandler(SqlServerSyncAuthority<TaskDocument> tasks) : ISyncWriteHandler<TaskIntent>
+public sealed class IntentWriteHandler(BsyncSqlServerSyncAuthority<TaskDocument> tasks) : IBsyncWriteHandler<TaskIntent>
 {
     /// <summary>Optional dependency; participating hosts register the same projection on API and task writers.</summary>
     public TaskAudienceProjection? AudienceProjection { get; init; }
 
-    public async ValueTask<SyncWriteDecision<TaskIntent>> HandleAsync(SyncWriteContext<TaskIntent> write, CancellationToken cancellationToken)
+    public async ValueTask<BsyncWriteDecision<TaskIntent>> HandleAsync(BsyncWriteContext<TaskIntent> write, CancellationToken cancellationToken)
     {
         var intent = write.Submitted;
-        if (intent.RequestSchema != 1) return SyncWriteDecision<TaskIntent>.Reject(IntentCodes.UnsupportedSchema);
-        if (intent.Deleted) return SyncWriteDecision<TaskIntent>.Reject(IntentCodes.Immutable);
+        if (intent.RequestSchema != 1) return BsyncWriteDecision<TaskIntent>.Reject(IntentCodes.UnsupportedSchema);
+        if (intent.Deleted) return BsyncWriteDecision<TaskIntent>.Reject(IntentCodes.Immutable);
 
         // Intents are immutable: a client may create one, never change or delete it.
         if (write.Current is not null)
         {
-            return SyncWriteDecision<TaskIntent>.Reject(IntentCodes.Immutable, "Intents cannot be changed; create a new one.");
+            return BsyncWriteDecision<TaskIntent>.Reject(IntentCodes.Immutable, "Intents cannot be changed; create a new one.");
         }
 
         // Execution state is the server's. Whatever the client sent is replaced, and identities come from the caller.
@@ -43,16 +40,16 @@ public sealed class IntentWriteHandler(SqlServerSyncAuthority<TaskDocument> task
         var prior = await IntentLedger.ReadAsync(write, cancellationToken);
         if (prior.Found)
         {
-            if (prior.Hash != fingerprint) return SyncWriteDecision<TaskIntent>.Reject(IntentCodes.Immutable);
-            if (prior.Result is null) return SyncWriteDecision<TaskIntent>.Reject(IntentCodes.ResultExpired);
-            return SyncWriteDecision<TaskIntent>.Accept(System.Text.Json.JsonSerializer.Deserialize(prior.Result, TasksJson.Default.TaskIntent)!);
+            if (prior.Hash != fingerprint) return BsyncWriteDecision<TaskIntent>.Reject(IntentCodes.Immutable);
+            if (prior.Result is null) return BsyncWriteDecision<TaskIntent>.Reject(IntentCodes.ResultExpired);
+            return BsyncWriteDecision<TaskIntent>.Accept(System.Text.Json.JsonSerializer.Deserialize(prior.Result, TasksJson.Default.TaskIntent)!);
         }
         var row = await db.Tasks.SingleOrDefaultAsync(t => t.Tenant == tenant && t.Id == intent.TaskId, cancellationToken);
         if (row is null)
         {
             // The task may still be on its way from the same device: not an error yet. No receipt is stored, so the
             // replica sends the same intent again later and it is decided then (task D3).
-            return SyncWriteDecision<TaskIntent>.RetryLater(PushErrorCodes.DependencyMissing, "The task has not reached the server yet.");
+            return BsyncWriteDecision<TaskIntent>.RetryLater(BsyncPushErrorCodes.DependencyMissing, "The task has not reached the server yet.");
         }
 
         var rejection =
@@ -71,15 +68,15 @@ public sealed class IntentWriteHandler(SqlServerSyncAuthority<TaskDocument> task
             intent.State = IntentStates.Rejected;
             intent.Code = rejection;
             await IntentLedger.SaveAsync(write, fingerprint, cancellationToken);
-            return SyncWriteDecision<TaskIntent>.Accept(intent);
+            return BsyncWriteDecision<TaskIntent>.Accept(intent);
         }
 
         // The immutable request snapshot and payload decoding use explicit generated registrations. This adapter
         // preserves the existing sample wire format and ledger fingerprint for previously accepted commands.
-        Bsync.Client.IntentRequest request;
+        BsyncIntentRequest request;
         try { request = TaskIntentDefinitions.Capture(intent); }
         catch (Exception error) when (error is ArgumentException or System.Text.Json.JsonException)
-        { return SyncWriteDecision<TaskIntent>.Reject(IntentCodes.InvalidRequest); }
+        { return BsyncWriteDecision<TaskIntent>.Reject(IntentCodes.InvalidRequest); }
         if (TaskIntentDefinitions.Complete.Matches(request))
         {
             _ = TaskIntentDefinitions.Complete.ReadPayload(request);
@@ -103,6 +100,6 @@ public sealed class IntentWriteHandler(SqlServerSyncAuthority<TaskDocument> task
         intent.State = IntentStates.Executed;
         intent.ExecutedBy = row.ChangedBy;
         await IntentLedger.SaveAsync(write, fingerprint, cancellationToken);
-        return SyncWriteDecision<TaskIntent>.Accept(intent);
+        return BsyncWriteDecision<TaskIntent>.Accept(intent);
     }
 }

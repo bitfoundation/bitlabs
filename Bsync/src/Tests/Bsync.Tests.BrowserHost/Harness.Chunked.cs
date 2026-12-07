@@ -1,24 +1,19 @@
 using System.Security.Cryptography;
-using Bsync.Blazor.Blobs;
-using Bsync.Blazor.IndexedDb;
-using Bsync.Blobs;
-using Bsync.Client;
-using Bsync.Storage;
 using Microsoft.JSInterop;
 
-namespace Bsync.Tests.BrowserHost;
+namespace Bit.Bsync.Tests.BrowserHost;
 
 public static partial class Harness
 {
     [JSInvokable(nameof(FiniteCapacityRace))]
     public static async Task<string> FiniteCapacityRace(string name, int value)
     {
-        var account = new AccountScope("tests", "finite-capacity", name);
-        await using var metadata = await IndexedDbOrchestrationStore.OpenAsync(_js, account);
-        await using var operations = await BrowserBlobCacheLock.OpenAsync(_js, account);
-        await using var lifetimes = await BrowserAccountResourceLock.OpenAsync(_js);
-        await using var crypto = await BrowserBlobEncryption.OpenAsync(_js);
-        var backing = await BrowserBlobStore.OpenAsync(_js, account.StorageKey);
+        var account = new BsyncAccountScope("tests", "finite-capacity", name);
+        await using var metadata = await BsyncIndexedDbOrchestrationStore.OpenAsync(_js, account);
+        await using var operations = await BsyncBrowserBlobCacheLock.OpenAsync(_js, account);
+        await using var lifetimes = await BsyncBrowserAccountResourceLock.OpenAsync(_js);
+        await using var crypto = await BsyncBrowserBlobEncryption.OpenAsync(_js);
+        var backing = await BsyncBrowserBlobStore.OpenAsync(_js, account.StorageKey);
         const long budget = 1048576 + 28;
         if (value == -1)
         {
@@ -30,27 +25,27 @@ public static partial class Harness
         {
             var stored = await backing.GetStoredBytesAsync();
             if (stored != budget) throw new Exception("Last-capacity race lost or overcommitted durable bytes.");
-            await metadata.DeleteAllAsync(); await BrowserBlobStore.DeleteAllAsync(_js, account.StorageKey);
+            await metadata.DeleteAllAsync(); await BsyncBrowserBlobStore.DeleteAllAsync(_js, account.StorageKey);
             return "retained";
         }
-        var cache = new ChunkedEncryptedBlobCache(new BlobCacheChunkStore(backing), metadata, operations, lifetimes,
+        var cache = new BsyncChunkedEncryptedBlobCache(new BsyncBlobCacheChunkStore(backing), metadata, operations, lifetimes,
             new BlobTestKeys(), new(account, "capacity", 1), crypto, hardBudgetBytes: budget);
         var bytes = new byte[1048576]; Array.Fill(bytes, (byte)value);
         var hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
         try { await cache.AppendPartialAsync(hash, bytes); return "admitted"; }
-        catch (BlobCapacityException) { return "full"; }
+        catch (BsyncBlobCapacityException) { return "full"; }
     }
 
     [JSInvokable(nameof(ChunkScrubReloadChecks))]
     public static async Task<string> ChunkScrubReloadChecks(string name, bool reopened)
     {
-        var account = new AccountScope("tests", "browser-scrub", name);
-        await using var metadata = await IndexedDbOrchestrationStore.OpenAsync(_js, account);
-        await using var operations = await BrowserBlobCacheLock.OpenAsync(_js, account);
-        await using var lifetimes = await BrowserAccountResourceLock.OpenAsync(_js);
-        await using var crypto = await BrowserBlobEncryption.OpenAsync(_js);
-        var backing = await BrowserBlobStore.OpenAsync(_js, account.StorageKey);
-        var cache = new ChunkedEncryptedBlobCache(new BlobCacheChunkStore(backing), metadata, operations, lifetimes,
+        var account = new BsyncAccountScope("tests", "browser-scrub", name);
+        await using var metadata = await BsyncIndexedDbOrchestrationStore.OpenAsync(_js, account);
+        await using var operations = await BsyncBrowserBlobCacheLock.OpenAsync(_js, account);
+        await using var lifetimes = await BsyncBrowserAccountResourceLock.OpenAsync(_js);
+        await using var crypto = await BsyncBrowserBlobEncryption.OpenAsync(_js);
+        var backing = await BsyncBrowserBlobStore.OpenAsync(_js, account.StorageKey);
+        var cache = new BsyncChunkedEncryptedBlobCache(new BsyncBlobCacheChunkStore(backing), metadata, operations, lifetimes,
             new BlobTestKeys(), new(account, "chunks", 1), crypto);
         var bytes = new byte[2 * 1048576 + 17]; Array.Fill(bytes, (byte)23);
         var hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
@@ -58,31 +53,31 @@ public static partial class Harness
         {
             await cache.ImportAsync(new MemoryStream(bytes));
             var first = await cache.ScrubAsync(hash, TimeSpan.FromSeconds(30), 1048576);
-            if (first.Status != ChunkScrubStatus.Deferred || first.VerifiedChunks != 1) throw new Exception("Initial browser scrub progress failed.");
+            if (first.Status != BsyncChunkScrubStatus.Deferred || first.VerifiedChunks != 1) throw new Exception("Initial browser scrub progress failed.");
             return "pending";
         }
         var resumed = await cache.ScrubAsync(hash, TimeSpan.FromSeconds(30), 1048576);
         if (resumed.VerifiedChunks != 2 || resumed.VerifiedBytes != 2 * 1048576) throw new Exception("Browser reload lost scrub progress.");
         var complete = await cache.ScrubAsync(hash, TimeSpan.FromSeconds(30), 17);
-        if (complete.Status != ChunkScrubStatus.Complete || complete.VerifiedBytes != bytes.Length) throw new Exception("Resumed browser scrub did not finish.");
+        if (complete.Status != BsyncChunkScrubStatus.Complete || complete.VerifiedBytes != bytes.Length) throw new Exception("Resumed browser scrub did not finish.");
         var keys = (await cache.GetKeyRetentionPageAsync()).Generations;
         if (keys.Count != 1 || keys[0].Key?.Version != 1) throw new Exception("Browser reload lost key obligation.");
         await metadata.DeleteAllAsync();
-        await BrowserBlobStore.DeleteAllAsync(_js, account.StorageKey);
+        await BsyncBrowserBlobStore.DeleteAllAsync(_js, account.StorageKey);
         return "ok";
     }
 
     [JSInvokable(nameof(ChunkedChecks))]
     public static async Task<string> ChunkedChecks(string name, bool reopened)
     {
-        var account = new AccountScope("tests", "browser", name);
-        await using var metadata = await IndexedDbOrchestrationStore.OpenAsync(_js, account);
-        await using var operations = await BrowserBlobCacheLock.OpenAsync(_js, account);
-        await using var lifetimes = await BrowserAccountResourceLock.OpenAsync(_js);
-        await using var crypto = await BrowserBlobEncryption.OpenAsync(_js);
-        var backing = await BrowserBlobStore.OpenAsync(_js, account.StorageKey);
+        var account = new BsyncAccountScope("tests", "browser", name);
+        await using var metadata = await BsyncIndexedDbOrchestrationStore.OpenAsync(_js, account);
+        await using var operations = await BsyncBrowserBlobCacheLock.OpenAsync(_js, account);
+        await using var lifetimes = await BsyncBrowserAccountResourceLock.OpenAsync(_js);
+        await using var crypto = await BsyncBrowserBlobEncryption.OpenAsync(_js);
+        var backing = await BsyncBrowserBlobStore.OpenAsync(_js, account.StorageKey);
         var keys = new BlobTestKeys();
-        ChunkedEncryptedBlobCache Cache(int version) => new(new BlobCacheChunkStore(backing), metadata, operations, lifetimes, keys, new(account, "chunks", version), crypto);
+        BsyncChunkedEncryptedBlobCache Cache(int version) => new(new BsyncBlobCacheChunkStore(backing), metadata, operations, lifetimes, keys, new(account, "chunks", version), crypto);
         // Beyond the v1 limit, with a non-aligned tail and a partial reload boundary.
         var bytes = new byte[17 * 1048576 + 31];
         for (var i = 0; i < bytes.Length; i++) bytes[i] = (byte)(i % 251);
@@ -98,9 +93,9 @@ public static partial class Harness
         await cache.AppendPartialAsync(hash, bytes.AsMemory(1048607));
         if (!await cache.CompletePartialAsync(hash)) throw new Exception("V2 completion failed.");
         var scrub = await cache.ScrubAsync(hash, TimeSpan.FromSeconds(30), 1048576);
-        if (scrub.VerifiedChunks != 1 || scrub.Status != ChunkScrubStatus.Deferred) throw new Exception("Browser scrub checkpoint failed.");
+        if (scrub.VerifiedChunks != 1 || scrub.Status != BsyncChunkScrubStatus.Deferred) throw new Exception("Browser scrub checkpoint failed.");
         var resumedScrub = await Cache(1).ScrubAsync(hash, TimeSpan.FromSeconds(30), long.MaxValue);
-        if (resumedScrub.Status != ChunkScrubStatus.Complete || resumedScrub.VerifiedBytes != bytes.Length) throw new Exception("Browser scrub resume failed.");
+        if (resumedScrub.Status != BsyncChunkScrubStatus.Complete || resumedScrub.VerifiedBytes != bytes.Length) throw new Exception("Browser scrub resume failed.");
         var old = (await cache.OpenReadAsync(hash))!;
         await Cache(2).RotateAsync(hash);
         await cache.CollectAsync();
@@ -129,10 +124,10 @@ public static partial class Harness
             cursor = observation.Continuation;
         } while (cursor is not null);
         if (quarantined != 31 || reserved != bytes.Length + 18L * 28 + 62) throw new Exception("Browser quarantine inventory mismatch.");
-        await Bsync.Tests.Fixtures.ChunkedFormatVector.RunAsync(backing, metadata, operations, lifetimes, crypto);
+        await Bit.Bsync.Tests.Fixtures.ChunkedFormatVector.RunAsync(backing, metadata, operations, lifetimes, crypto);
 
-        await using var protectedStore = new ProtectedOrchestrationStore(metadata, new(account, "payloads", 1), keys, crypto,
-            new OrchestrationPayloadPolicy().Protect("private/", "workflow").Control("control-owner").CreateSelector(), leaveOpen: true);
+        await using var protectedStore = new BsyncProtectedOrchestrationStore(metadata, new(account, "payloads", 1), keys, crypto,
+            new BsyncOrchestrationPayloadPolicy().Protect("private/", "workflow").Control("control-owner").CreateSelector(), leaveOpen: true);
         await protectedStore.TryWriteAsync([new("control-owner", null, "lease", DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds()), new("private/a", null, "application data")]);
         var record = (await protectedStore.ReadAsync("private/a"))!;
         if (await protectedStore.TryWriteAsync([new(record.Key, record.Revision, "stale"), new("private/b", null, "partial")], new("control-owner", "stale"))) throw new Exception("Encrypted stale fence accepted.");
@@ -140,7 +135,7 @@ public static partial class Harness
         if ((await metadata.ReadAsync(record.Key))!.Payload.Contains("application data", StringComparison.Ordinal)) throw new Exception("Plaintext payload persisted.");
         await MaintenanceChecks(name, true);
         await metadata.DeleteAllAsync();
-        await BrowserBlobStore.DeleteAllAsync(_js, account.StorageKey);
+        await BsyncBrowserBlobStore.DeleteAllAsync(_js, account.StorageKey);
         return "ok";
     }
 }

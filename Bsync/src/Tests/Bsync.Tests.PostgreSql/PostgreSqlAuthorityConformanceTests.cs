@@ -1,34 +1,44 @@
-using Bsync.Server;
-using Bsync.Server.PostgreSql;
-using Bsync.Testing;
-using Bsync.Tests.Conformance;
-using Xunit;
+using Bit.Bsync.Tests.Conformance;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests.PostgreSql;
+namespace Bit.Bsync.Tests.PostgreSql;
 
 /// <summary>The public authority conformance suite against PostgreSQL (one collection per authority, one database per class).</summary>
-public sealed class PostgreSqlAuthorityConformanceTests(PostgresFixture fixture) : AuthorityConformanceTests, IClassFixture<PostgresFixture>
+[TestClass]
+public sealed class PostgreSqlAuthorityConformanceTests : AuthorityConformanceTests
 {
-    private const AuthorityCapabilities Supported = AuthorityCapabilities.All;
+    private static PostgresFixture _fixture = null!;
 
-    protected override IAuthorityConformanceDriver Driver { get; } = new PostgreSqlDriver(fixture);
+    private const BsyncAuthorityCapabilities Supported = BsyncAuthorityCapabilities.All;
 
-    public static TheoryData<string> SupportedCaseNames() => CaseNamesFor(Supported);
+    protected override IBsyncAuthorityConformanceDriver Driver { get; } = new PostgreSqlDriver(_fixture);
 
-    [Theory]
-    [MemberData(nameof(SupportedCaseNames))]
+    [ClassInitialize]
+    public static async Task CreateDatabaseAsync(TestContext context)
+    {
+        _fixture = new();
+        await _fixture.InitializeAsync();
+    }
+
+    [ClassCleanup]
+    public static Task DropDatabaseAsync() => _fixture.DisposeAsync();
+
+    public static TestRows<string> SupportedCaseNames() => CaseNamesFor(Supported);
+
+    [TestMethod]
+    [DynamicData(nameof(SupportedCaseNames))]
     public Task Conformance(string name) => RunAsync(name);
 
-    private sealed class PostgreSqlDriver(PostgresFixture fixture) : IAuthorityConformanceDriver
+    private sealed class PostgreSqlDriver(PostgresFixture fixture) : IBsyncAuthorityConformanceDriver
     {
-        public AuthorityCapabilities Capabilities => Supported;
+        public BsyncAuthorityCapabilities Capabilities => Supported;
 
-        public async Task<AuthorityUnderTest> CreateAsync(AuthorityConformanceOptions options, CancellationToken cancellationToken = default) =>
-            new PostgreSqlUnderTest(await PostgreSqlSyncAuthority<ConformanceDocument>.CreateAsync(
-                new PostgreSqlSyncAuthorityOptions<ConformanceDocument>
+        public async Task<BsyncAuthorityUnderTest> CreateAsync(BsyncAuthorityConformanceOptions options, CancellationToken cancellationToken = default) =>
+            new PostgreSqlUnderTest(await BsyncPostgreSqlSyncAuthority<BsyncConformanceDocument>.CreateAsync(
+                new BsyncPostgreSqlSyncAuthorityOptions<BsyncConformanceDocument>
                 {
                     DataSource = fixture.Database.DataSource,
-                    DocumentType = ConformanceJsonContext.Default.ConformanceDocument,
+                    DocumentType = BsyncConformanceJsonContext.Default.BsyncConformanceDocument,
                     Collection = $"c{Guid.NewGuid():N}",
                     PhysicalClock = options.Clock,
                     MaxClockSkew = options.MaxClockSkew,
@@ -45,9 +55,9 @@ public sealed class PostgreSqlAuthorityConformanceTests(PostgresFixture fixture)
                 cancellationToken));
     }
 
-    private sealed class PostgreSqlUnderTest(PostgreSqlSyncAuthority<ConformanceDocument> authority) : AuthorityUnderTest
+    private sealed class PostgreSqlUnderTest(BsyncPostgreSqlSyncAuthority<BsyncConformanceDocument> authority) : BsyncAuthorityUnderTest
     {
-        public override ISyncAuthority<ConformanceDocument> Authority => authority;
+        public override IBsyncAuthority<BsyncConformanceDocument> Authority => authority;
 
         public override Task PurgeTombstonesAsync(string scope, long throughVersion, CancellationToken cancellationToken = default) =>
             authority.PurgeTombstonesAsync(scope, throughVersion, cancellationToken);

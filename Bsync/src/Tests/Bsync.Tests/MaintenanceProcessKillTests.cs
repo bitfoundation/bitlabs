@@ -1,15 +1,9 @@
 using System.Diagnostics;
-using Bsync.Client;
-using Bsync.Clocks;
-using Bsync.Documents;
-using Bsync.Protocol;
-using Bsync.Storage;
-using Bsync.Storage.Sqlite;
-using Bsync.Transport;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
-namespace Bsync.Tests;
+namespace Bit.Bsync.Tests;
 
+[TestClass]
 public sealed class MaintenanceProcessKillTests
 {
     private static Process Start(string path, string mode)
@@ -19,9 +13,9 @@ public sealed class MaintenanceProcessKillTests
         return Process.Start(info)!;
     }
 
-    [Theory]
-    [InlineData("network-owner", "network-held")]
-    [InlineData("maintenance-checkpoint", "maintenance-after-effect")]
+    [TestMethod]
+    [DataRow("network-owner", "network-held")]
+    [DataRow("maintenance-checkpoint", "maintenance-after-effect")]
     public async Task PhysicalOwnershipAndDurableProgressSurviveProcessBoundaries(string mode, string signal)
     {
         var root = Directory.CreateTempSubdirectory("bsync-maintenance-process-").FullName;
@@ -33,58 +27,58 @@ public sealed class MaintenanceProcessKillTests
         {
             var line = await process.StandardOutput.ReadLineAsync(token);
             if (line is null) Assert.Fail("Crash host exited early: " + await process.StandardError.ReadToEndAsync(token));
-            Assert.Equal(signal, line);
-            var account = new AccountScope("crash", "test", "account");
-            await using var catalog = await SqliteOrchestrationStore.OpenAsync(path + ".catalog", account, cancellationToken: token);
-            var locks = new FileAccountResourceLock(path + ".lifetimes");
-            var accounts = new AccountComposition(catalog, locks);
-            var runner = new AccountMaintenance(accounts, catalog);
-            AccountMaintenanceStep[] steps = [new("cleanup", "1", async (_, request, ct) =>
+            Assert.AreEqual(signal, line);
+            var account = new BsyncAccountScope("crash", "test", "account");
+            await using var catalog = await BsyncSqliteOrchestrationStore.OpenAsync(path + ".catalog", account, cancellationToken: token);
+            var locks = new BsyncFileAccountResourceLock(path + ".lifetimes");
+            var accounts = new BsyncAccountComposition(catalog, locks);
+            var runner = new BsyncAccountMaintenance(accounts, catalog);
+            BsyncAccountMaintenanceStep[] steps = [new("cleanup", "1", async (_, request, ct) =>
             {
                 if (mode == "maintenance-checkpoint")
                 {
-                    Assert.Equal("next", request.Continuation);
-                    Assert.Equal("done", (await catalog.ReadAsync("effects/two", ct))!.Payload);
+                    Assert.AreEqual("next", request.Continuation);
+                    Assert.AreEqual("done", (await catalog.ReadAsync("effects/two", ct))!.Payload);
                 }
                 return new(1, 1, null);
             })];
-            Assert.Equal(MaintenanceOutcome.Busy, (await runner.MaintainAsync(account, "plan", steps, TimeSpan.FromSeconds(5), (_, _) => Task.FromResult(false), cancellationToken: token)).Outcome);
+            Assert.AreEqual(BsyncMaintenanceOutcome.Busy, (await runner.MaintainAsync(account, "plan", steps, TimeSpan.FromSeconds(5), (_, _) => Task.FromResult(false), cancellationToken: token)).Outcome);
             await using (var coordinator = accounts.CreateCoordinator())
-                await Assert.ThrowsAsync<AccountResourcesInUseException>(() => coordinator.DeleteAccountAsync(account, cancellationToken: token));
+                await Assert.ThrowsExactlyAsync<BsyncAccountResourcesInUseException>(() => coordinator.DeleteAccountAsync(account, cancellationToken: token));
             if (mode == "network-owner")
             {
                 await using var foreground = await accounts.OpenWorkAsync(account, token);
-                await using var metadata = await SqliteOrchestrationStore.OpenAsync(path, account, cancellationToken: token);
-                Assert.Null(await ExecutionLease.TryAcquireAsync(metadata, "network-owner", TimeSpan.FromSeconds(30), cancellationToken: token));
-                var local = await SqliteLocalStore<CrashNote>.OpenAsync(new() { DataSource = path, Collection = "notes" }, CrashJson.Default.CrashNote, token);
-                var engine = new SyncEngine<CrashNote>(local, new NoNetwork(), new HybridLogicalClock("foreground"), DocumentCloner.Json(CrashJson.Default.CrashNote));
-                Assert.Equal("background", (await engine.GetAsync("seed", token))!.Current.Title);
+                await using var metadata = await BsyncSqliteOrchestrationStore.OpenAsync(path, account, cancellationToken: token);
+                Assert.IsNull(await BsyncExecutionLease.TryAcquireAsync(metadata, "network-owner", TimeSpan.FromSeconds(30), cancellationToken: token));
+                var local = await BsyncSqliteLocalStore<CrashNote>.OpenAsync(new() { DataSource = path, Collection = "notes" }, CrashJson.Default.CrashNote, token);
+                var engine = new BsyncEngine<CrashNote>(local, new NoNetwork(), new BsyncHybridLogicalClock("foreground"), BsyncDocumentCloner.Json(CrashJson.Default.CrashNote));
+                Assert.AreEqual("background", (await engine.GetAsync("seed", token))!.Current.Title);
                 await engine.WriteAsync(new() { Id = "foreground", Title = "local write while network blocked" }, token);
-                Assert.True((await engine.GetAsync("foreground", token))!.IsDirty);
+                Assert.IsTrue((await engine.GetAsync("foreground", token))!.IsDirty);
             }
-            else await Assert.ThrowsAsync<AccountResourcesInUseException>(() => accounts.OpenWorkAsync(account, token));
+            else await Assert.ThrowsExactlyAsync<BsyncAccountResourcesInUseException>(() => accounts.OpenWorkAsync(account, token));
             process.Kill(entireProcessTree: true); await process.WaitForExitAsync(token);
-            AccountMaintenanceResult result;
+            BsyncAccountMaintenanceResult result;
             do
             {
                 result = await runner.MaintainAsync(account, "plan", steps, TimeSpan.FromSeconds(5), (_, _) => Task.FromResult(false), cancellationToken: token);
-                if (result.Outcome == MaintenanceOutcome.Busy) await Task.Delay(25, token); // Actual OS handle cleanup can lag process exit.
-            } while (result.Outcome == MaintenanceOutcome.Busy);
-            Assert.Equal(MaintenanceOutcome.Completed, result.Outcome);
-            if (mode == "maintenance-checkpoint") Assert.Equal(2, (await catalog.ReadPageAsync("effects/", null, 10, token)).Count);
+                if (result.Outcome == BsyncMaintenanceOutcome.Busy) await Task.Delay(25, token); // Actual OS handle cleanup can lag process exit.
+            } while (result.Outcome == BsyncMaintenanceOutcome.Busy);
+            Assert.AreEqual(BsyncMaintenanceOutcome.Completed, result.Outcome);
+            if (mode == "maintenance-checkpoint") Assert.AreEqual(2, (await catalog.ReadPageAsync("effects/", null, 10, token)).Count);
         }
         finally
         {
             if (!process.HasExited) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(); }
-            await SqliteStorePool.DeleteDatabaseAsync(path); await SqliteStorePool.DeleteDatabaseAsync(path + ".catalog");
+            await BsyncSqliteStorePool.DeleteDatabaseAsync(path); await BsyncSqliteStorePool.DeleteDatabaseAsync(path + ".catalog");
             Directory.Delete(root, true);
         }
     }
 
-    private sealed class NoNetwork : ISyncTransport<CrashNote>
+    private sealed class NoNetwork : IBsyncTransport<CrashNote>
     {
-        public Task<PushResult<CrashNote>> PushAsync(PushRequest<CrashNote> request, CancellationToken cancellationToken = default) => throw new InvalidOperationException();
-        public Task<PullResult<CrashNote>> PullAsync(PullRequest request, CancellationToken cancellationToken = default) => throw new InvalidOperationException();
-        public IAsyncEnumerable<StreamEvent<CrashNote>> StreamAsync(Checkpoint since, CancellationToken cancellationToken = default) => throw new InvalidOperationException();
+        public Task<BsyncPushResult<CrashNote>> PushAsync(BsyncPushRequest<CrashNote> request, CancellationToken cancellationToken = default) => throw new InvalidOperationException();
+        public Task<BsyncPullResult<CrashNote>> PullAsync(BsyncPullRequest request, CancellationToken cancellationToken = default) => throw new InvalidOperationException();
+        public IAsyncEnumerable<BsyncStreamEvent<CrashNote>> StreamAsync(BsyncCheckpoint since, CancellationToken cancellationToken = default) => throw new InvalidOperationException();
     }
 }

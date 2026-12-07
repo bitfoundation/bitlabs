@@ -1,9 +1,7 @@
-using Bsync.Storage;
-using Bsync.Storage.Sqlite;
-using Bsync.Tests.TestSupport;
+using Bit.Bsync.Tests.TestSupport;
 using Microsoft.Data.Sqlite;
 
-namespace Bsync.Tests.Sqlite;
+namespace Bit.Bsync.Tests.Sqlite;
 
 /// <summary>A temporary SQLite database file, deleted on dispose.</summary>
 public sealed class SqliteTestDatabase : IDisposable
@@ -19,22 +17,22 @@ public sealed class SqliteTestDatabase : IDisposable
 
     public string Path { get; }
 
-    public Task<SqliteLocalStore<Note>> OpenAsync(string collection = "notes", SqliteDurability durability = SqliteDurability.Full) =>
-        SqliteLocalStore<Note>.OpenAsync(
-            new SqliteLocalStoreOptions { DataSource = Path, Collection = collection, Durability = durability },
+    public Task<BsyncSqliteLocalStore<Note>> OpenAsync(string collection = "notes", BsyncSqliteDurability durability = BsyncSqliteDurability.Full) =>
+        BsyncSqliteLocalStore<Note>.OpenAsync(
+            new BsyncSqliteLocalStoreOptions { DataSource = Path, Collection = collection, Durability = durability },
             NoteJsonContext.Default.Note);
 
-    public SqliteLocalStore<Note> Open(string collection = "notes") => OpenAsync(collection).GetAwaiter().GetResult();
+    public BsyncSqliteLocalStore<Note> Open(string collection = "notes") => OpenAsync(collection).GetAwaiter().GetResult();
 
-    public Task<SqliteLocalStore<Bsync.Testing.ConformanceDocument>> OpenConformanceAsync(IEnumerable<SyncIndex<Bsync.Testing.ConformanceDocument>>? indexes = null) =>
-        SqliteLocalStore<Bsync.Testing.ConformanceDocument>.OpenAsync(
-            new SqliteLocalStoreOptions { DataSource = Path, Collection = "conformance" },
-            Bsync.Testing.ConformanceJsonContext.Default.ConformanceDocument,
+    public Task<BsyncSqliteLocalStore<BsyncConformanceDocument>> OpenConformanceAsync(IEnumerable<BsyncIndex<BsyncConformanceDocument>>? indexes = null) =>
+        BsyncSqliteLocalStore<BsyncConformanceDocument>.OpenAsync(
+            new BsyncSqliteLocalStoreOptions { DataSource = Path, Collection = "conformance" },
+            BsyncConformanceJsonContext.Default.BsyncConformanceDocument,
             indexes ?? []);
 
     public void Dispose()
     {
-        SqliteStorePool.Release(Path);
+        BsyncSqliteStorePool.Release(Path);
         try
         {
             System.IO.Directory.Delete(Directory, recursive: true);

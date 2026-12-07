@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
+  <PropertyGroup><OutputType>Exe</OutputType><RootNamespace>Bit.Bsync.PackageConsumer.Workflows</RootNamespace></PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Bsync.Server.SqlServer" Version="$(BsyncPackageVersion)" />
     <PackageReference Include="Bsync.Server.AspNetCore" Version="$(BsyncPackageVersion)" />

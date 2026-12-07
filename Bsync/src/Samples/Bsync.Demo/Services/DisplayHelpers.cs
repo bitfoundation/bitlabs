@@ -1,6 +1,5 @@
-using Bsync.Clocks;
 
-namespace Bsync.Demo.Services;
+namespace Bit.Bsync.Demo.Services;
 
 /// <summary>Small formatting/colour helpers shared by the demo components.</summary>
 public static class DisplayHelpers
@@ -23,7 +22,7 @@ public static class DisplayHelpers
     }
 
     /// <summary>Formats an HLC timestamp as a compact local time plus its logical counter.</summary>
-    public static string FormatHlc(HlcTimestamp ts)
+    public static string FormatHlc(BsyncHlcTimestamp ts)
     {
         if (ts.WallTime == 0)
         {

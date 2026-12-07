@@ -3,11 +3,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Bsync.Client;
-using Bsync.Server.AspNetCore.Blobs;
-using Bsync.Storage;
 
-namespace Bsync.Samples.Tasks.Server;
+namespace Bit.Bsync.Samples.Tasks.Server;
 
 /// <summary>Immutable service identity and verified bytes. Logical IDs alone are not stable blob versions.</summary>
 public sealed record ExternalFileVersion(string FileId, string Version, string Sha256, long Size, string ContentType);
@@ -15,7 +12,7 @@ public sealed record ExternalFileVersion(string FileId, string Version, string S
 /// <summary>
 /// Host adapter contract: immutable versions, trustworthy full SHA-256/length, idempotent completion by operation ID,
 /// and completion lookup are mandatory for this recipe. Implementations acquire service credentials at call time.
-/// Neither version IDs nor hashes authorize a reader. Configure SyncBlobEndpoints with a server-side IBlobAccess.
+/// Neither version IDs nor hashes authorize a reader. Configure BsyncBlobEndpoints with a server-side IBsyncBlobAccess.
 /// </summary>
 public interface IVersionedFileService
 {
@@ -31,7 +28,7 @@ public interface IVersionedFileService
 /// and staging directory are server-owned and must be shared by all adapter users. Production integrations must qualify
 /// their real service/CORS/credential implementation; this recipe deliberately uses the protocol's streamed fallback.
 /// </summary>
-public sealed class VersionedFileBlobStore(FileSystemBlobStore staging, IOrchestrationStore metadata, IVersionedFileService service) : IBlobStore
+public sealed class VersionedFileBlobStore(BsyncFileSystemBlobStore staging, IBsyncOrchestrationStore metadata, IVersionedFileService service) : IBsyncBlobStore
 {
     private const string Prefix = "external-file/v1/";
     private static string ProofKey(string upload) => "external-file-proof/v1/" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(upload)));
@@ -40,7 +37,7 @@ public sealed class VersionedFileBlobStore(FileSystemBlobStore staging, IOrchest
         if (hash.Length != 64 || hash.Any(c => !(c is >= '0' and <= '9' or >= 'a' and <= 'f'))) throw new ArgumentException("Expected a SHA-256.", nameof(hash));
         return Prefix + hash;
     }
-    private static ExternalFileMapping? Decode(OrchestrationRecord? record)
+    private static ExternalFileMapping? Decode(BsyncOrchestrationRecord? record)
     {
         if (record is null) return null;
         var mapping = JsonSerializer.Deserialize(record.Payload, ExternalFileJson.Default.ExternalFileMapping) ?? throw new InvalidDataException("Missing file mapping.");
@@ -69,7 +66,7 @@ public sealed class VersionedFileBlobStore(FileSystemBlobStore staging, IOrchest
     public async Task<bool> CompleteAsync(string upload, string sha256, CancellationToken cancellationToken = default)
     {
         var key = Key(sha256);
-        await using var lease = await ExecutionLease.TryAcquireAsync(metadata, "external-file-owner/" + sha256, TimeSpan.FromSeconds(30), cancellationToken: cancellationToken);
+        await using var lease = await BsyncExecutionLease.TryAcquireAsync(metadata, "external-file-owner/" + sha256, TimeSpan.FromSeconds(30), cancellationToken: cancellationToken);
         if (lease is null) throw new IOException("External mapping is owned by another worker.");
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lease.Lost);
         var token = stop.Token;
@@ -134,7 +131,7 @@ public sealed class VersionedFileBlobStore(FileSystemBlobStore staging, IOrchest
     public async Task DeleteAsync(string sha256, CancellationToken cancellationToken = default)
     {
         var key = Key(sha256);
-        await using var lease = await ExecutionLease.TryAcquireAsync(metadata, "external-file-owner/" + sha256, TimeSpan.FromSeconds(30), cancellationToken: cancellationToken);
+        await using var lease = await BsyncExecutionLease.TryAcquireAsync(metadata, "external-file-owner/" + sha256, TimeSpan.FromSeconds(30), cancellationToken: cancellationToken);
         if (lease is null) throw new IOException("External mapping is in use.");
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lease.Lost);
         var token = stop.Token;
