@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Bit.Bsync.Tests.TestSupport;
 
 namespace Bit.Bsync.Tests;
 
@@ -24,7 +25,7 @@ public sealed class PackageSetProcessKillTests
         {
             var line = await process.StandardOutput.ReadLineAsync(timeout.Token);
             Assert.IsTrue(line == "package-boundary", line ?? await process.StandardError.ReadToEndAsync(timeout.Token));
-            process.Kill(true); await process.WaitForExitAsync(timeout.Token);
+            await using var recovered = await CrashedProcess.KillAsync(process, timeout.Token, path);
             await using var metadata = await BsyncSqliteOrchestrationStore.OpenAsync(path, new("crash", "test", "account"));
             var locks = new BsyncFileBlobCacheLock(path + ".locks");
             var cache = new BsyncManagedBlobCache(new BsyncFileBlobCache(path + ".bytes"), metadata, locks, 1024, 1024);

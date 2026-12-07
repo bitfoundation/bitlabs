@@ -26,7 +26,7 @@ public sealed class ChunkedProcessKillTests
             var line = await process.StandardOutput.ReadLineAsync(timeout.Token);
             if (line is null) Assert.Fail("Crash host exited early: " + await process.StandardError.ReadToEndAsync(timeout.Token));
             Assert.AreEqual("chunk-publication", line);
-            await CrashedProcess.KillAsync(process, timeout.Token, path);
+            await using var recovered = await CrashedProcess.KillAsync(process, timeout.Token, path);
             var account = new BsyncAccountScope("crash", "test", "account");
             await using var metadata = await BsyncSqliteOrchestrationStore.OpenAsync(path, account);
             var cache = new BsyncChunkedEncryptedBlobCache(new BsyncBlobCacheChunkStore(new BsyncFileBlobCache(path + ".chunks")), metadata,

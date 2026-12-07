@@ -28,7 +28,7 @@ public sealed class ReadModelProcessKillTests
             Assert.AreEqual(1, protectedPage.ProtectedGenerations);
             Assert.AreEqual(0, protectedPage.RemovedRows);
             Assert.IsTrue(await store.TryWriteAsync([new BsyncOrchestrationMutation("foreground/local-work", null, "pending")], cancellationToken: timeout.Token));
-            await CrashedProcess.KillAsync(process, timeout.Token, path);
+            await using var recovered = await CrashedProcess.KillAsync(process, timeout.Token, path);
             var removed = 0;
             while (removed < 130)
             {

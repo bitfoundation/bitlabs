@@ -23,7 +23,7 @@ public sealed class OrchestrationProcessKillTests
             var line = await process.StandardOutput.ReadLineAsync(timeout.Token);
             if (line is null) Assert.Fail("Crash host exited early: " + await process.StandardError.ReadToEndAsync(timeout.Token));
             Assert.AreEqual("repair-boundary", line);
-            await CrashedProcess.KillAsync(process, timeout.Token, path);
+            await using var recovered = await CrashedProcess.KillAsync(process, timeout.Token, path);
             var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UtcNow.AddMinutes(1));
             await using var metadata = await BsyncSqliteOrchestrationStore.OpenAsync(path, new("crash", "test", "account"), timeProvider: time);
             var locks = new BsyncFileBlobCacheLock(path + ".locks");
@@ -74,7 +74,7 @@ public sealed class OrchestrationProcessKillTests
             var line = await process.StandardOutput.ReadLineAsync(timeout.Token);
             if (line is null) Assert.Fail("Crash host exited early: " + await process.StandardError.ReadToEndAsync(timeout.Token));
             Assert.AreEqual("effect " + killedStep, line);
-            await CrashedProcess.KillAsync(process, timeout.Token, path);
+            await using var recovered = await CrashedProcess.KillAsync(process, timeout.Token, path);
             var account = new BsyncAccountScope("crash", "test", "account");
             // Both store and lease observe a controlled clock after the killed owner's 30-second lease expiration.
             var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UtcNow.AddMinutes(1));
@@ -120,7 +120,7 @@ public sealed class OrchestrationProcessKillTests
             {
                 Assert.IsNotNull(local);
                 Assert.IsNull(await locks.TryAcquireAsync(account, exclusive: true, timeout.Token));
-                await CrashedProcess.KillAsync(process, timeout.Token);
+                await using var recovered = await CrashedProcess.KillAsync(process, timeout.Token);
                 Assert.IsNull(await locks.TryAcquireAsync(account, exclusive: true, timeout.Token));
             }
             IAsyncDisposable? exclusive;
@@ -158,7 +158,7 @@ public sealed class OrchestrationProcessKillTests
             var before = (await cache.GetEntryAsync(hash)).Owners;
             Assert.ContainsSingle(p => p.StartsWith("reader-v2/", StringComparison.Ordinal), before);
             Assert.ContainsSingle(p => p.StartsWith("snapshot-v2/", StringComparison.Ordinal), before);
-            await CrashedProcess.KillAsync(process, timeout.Token, path);
+            await using var recovered = await CrashedProcess.KillAsync(process, timeout.Token, path);
             // Windows can signal process exit before asynchronous file-handle cleanup is observable.
             // Wait for actual lock release, not an arbitrary delay, before testing the nonblocking reconciliation pass.
             foreach (var owner in before.Where(p => p.StartsWith("reader-v2/", StringComparison.Ordinal) || p.StartsWith("snapshot-v2/", StringComparison.Ordinal)))
@@ -201,7 +201,7 @@ public sealed class OrchestrationProcessKillTests
             var locks = new BsyncFileBlobCacheLock(path + ".locks");
             using (var blocked = new CancellationTokenSource(TimeSpan.FromMilliseconds(100)))
                 await Assert.ThrowsAsync<OperationCanceledException>(async () => await locks.AcquireAsync("metadata", blocked.Token));
-            await CrashedProcess.KillAsync(process, timeout.Token, path);
+            await using var recovered = await CrashedProcess.KillAsync(process, timeout.Token, path);
             await using var acquired = await locks.AcquireAsync("metadata", timeout.Token);
             await using var metadata = await BsyncSqliteOrchestrationStore.OpenAsync(path, new("crash", "test", "account"));
             var cursor = int.Parse((await metadata.ReadAsync("cursor"))!.Payload, System.Globalization.CultureInfo.InvariantCulture);

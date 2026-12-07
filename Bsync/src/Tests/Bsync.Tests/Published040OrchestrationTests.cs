@@ -67,7 +67,11 @@ public sealed class Published040OrchestrationTests
         {
             var name = entry.FullName.Replace('\\', '/');
             var target = Path.GetFullPath(Path.Combine(directory, name));
-            Assert.IsTrue(target.StartsWith(root, StringComparison.Ordinal), entry.FullName);
+            if (!target.StartsWith(root, StringComparison.Ordinal))
+            {
+                // Zip Slip: an entry such as ../x must not land outside the extraction directory.
+                throw new InvalidDataException($"The fixture entry '{entry.FullName}' leaves the extraction directory.");
+            }
             if (name.EndsWith('/'))
             {
                 Directory.CreateDirectory(target);

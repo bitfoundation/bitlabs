@@ -16,7 +16,14 @@ public sealed class ProcessKillTests(TestContext output) : IDisposable
 {
     private readonly SqliteTestDatabase _database = new();
 
-    public void Dispose() => _database.Dispose();
+    // The recovered database stays open until the test ends (see CrashedProcess).
+    private CrashedProcess.Recovered? _recovered;
+
+    public void Dispose()
+    {
+        _recovered?.Dispose();
+        _database.Dispose();
+    }
 
     [TestMethod(DisplayName = "T16 T17 T51 I01 I12: every acknowledged local write survives a kill, with its pending intent")]
     [DataRow(3)]
@@ -99,7 +106,7 @@ public sealed class ProcessKillTests(TestContext output) : IDisposable
             lines.Add(line);
         }
 
-        await CrashedProcess.KillAsync(process, timeout.Token, _database.Path);
+        _recovered = await CrashedProcess.KillAsync(process, timeout.Token, _database.Path);
 
         // Lines already buffered before the kill are also acknowledged commits.
         while (await process.StandardOutput.ReadLineAsync(timeout.Token) is { } rest)

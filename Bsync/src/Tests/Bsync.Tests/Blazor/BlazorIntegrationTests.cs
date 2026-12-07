@@ -735,8 +735,18 @@ public sealed class BlazorIntegrationTests
         await harness.Collection.SaveAsync(new Note { Id = "n1" });
         await WaitUntil(() => harness.Collection.Status.State == BsyncState.Follower, "follower");
         var before = Volatile.Read(ref notifications);
-        harness.Time.Advance(TimeSpan.FromSeconds(2));
-        await WaitUntil(() => Volatile.Read(ref notifications) > before, "follower refresh");
+        // The follower's refresh timer may be scheduled just after this point, so a single advance can come too early;
+        // keep advancing the fake clock (real time only bounds the wait) until the periodic refresh is observed.
+        await WaitUntil(() =>
+        {
+            if (Volatile.Read(ref notifications) > before)
+            {
+                return true;
+            }
+
+            harness.Time.Advance(TimeSpan.FromSeconds(2));
+            return false;
+        }, "follower refresh");
 
         Assert.AreEqual(0, harness.Transport.Attempts);
         Assert.IsEmpty(harness.Server.Server.Snapshot());

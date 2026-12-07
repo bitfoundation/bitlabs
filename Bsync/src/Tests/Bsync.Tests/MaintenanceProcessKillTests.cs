@@ -58,7 +58,7 @@ public sealed class MaintenanceProcessKillTests
                 Assert.IsTrue((await engine.GetAsync("foreground", token))!.IsDirty);
             }
             else await Assert.ThrowsExactlyAsync<BsyncAccountResourcesInUseException>(() => accounts.OpenWorkAsync(account, token));
-            await CrashedProcess.KillAsync(process, token, path);
+            await using var recovered = await CrashedProcess.KillAsync(process, token, path);
             BsyncAccountMaintenanceResult result;
             do
             {
