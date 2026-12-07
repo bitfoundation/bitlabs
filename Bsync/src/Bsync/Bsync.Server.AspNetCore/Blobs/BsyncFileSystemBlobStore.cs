@@ -29,7 +29,7 @@ public sealed class BsyncFileSystemBlobStore : IBsyncBlobStore
     /// </summary>
     private async Task<IAsyncDisposable> LockAsync(string upload, CancellationToken cancellationToken)
     {
-        var path = Path.Combine(_uploads, upload + ".lock");
+        var path = UploadPath(upload, ".lock");
         for (var delay = 5; ; delay = Math.Min(delay * 2, 100))
         {
             try
@@ -44,14 +44,19 @@ public sealed class BsyncFileSystemBlobStore : IBsyncBlobStore
     }
 
     /// <summary>A file-name-safe key for one caller scope's upload of a hash (one partial upload per scope and content).</summary>
-    public static string UploadKey(string scope, string sha256) =>
-        $"{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(scope)))[..32]}-{sha256}";
+    /// <exception cref="ArgumentException"><paramref name="sha256"/> is not a lowercase hexadecimal SHA-256.</exception>
+    public static string UploadKey(string scope, string sha256)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        return $"{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(scope)))[..32]}-{Hash(sha256)}";
+    }
 
     /// <summary>The file of a partial upload (for stores that keep only partial uploads here, such as the S3 store).</summary>
-    public string UploadFile(string upload) => Path.Combine(_uploads, upload + ".part");
+    /// <exception cref="ArgumentException"><paramref name="upload"/> is not an upload key (<see cref="UploadKey"/>).</exception>
+    public string UploadFile(string upload) => UploadPath(upload, ".part");
 
     /// <summary>The completion marker of an upload: its verified hash and size, until access is recorded (A13).</summary>
-    private string CompletedFile(string upload) => Path.Combine(_uploads, upload + ".done");
+    private string CompletedFile(string upload) => UploadPath(upload, ".done");
 
     /// <inheritdoc />
     public Task<bool> ExistsAsync(string sha256, CancellationToken cancellationToken = default) => Task.FromResult(File.Exists(ObjectPath(sha256)));
@@ -141,7 +146,8 @@ public sealed class BsyncFileSystemBlobStore : IBsyncBlobStore
     public async Task<long?> GetCompletedSizeAsync(string upload, string sha256, CancellationToken cancellationToken = default)
     {
         var marker = CompletedFile(upload);
-        if (!File.Exists(marker) || !File.Exists(ObjectPath(sha256)))
+        var target = ObjectPath(sha256);
+        if (!File.Exists(marker) || !File.Exists(target))
         {
             return null;
         }
@@ -230,5 +236,52 @@ public sealed class BsyncFileSystemBlobStore : IBsyncBlobStore
         return string.Equals(Convert.ToHexStringLower(await SHA256.HashDataAsync(file, cancellationToken).ConfigureAwait(false)), sha256, StringComparison.Ordinal);
     }
 
-    private string ObjectPath(string sha256) => Path.Combine(_objects, sha256[..2], sha256);
+    private string ObjectPath(string sha256)
+    {
+        var hash = Hash(sha256);
+        return Contained(_objects, Path.Combine(_objects, hash[..2], hash));
+    }
+
+    private string UploadPath(string upload, string extension) => Contained(_uploads, Path.Combine(_uploads, UploadName(upload) + extension));
+
+    /// <summary>
+    /// A content hash names files, so only the 64 lowercase hexadecimal digits of a SHA-256 are accepted: no separators,
+    /// dots or drive letters can reach a path (the routes pass the hash from the URL, where <c>%5C</c> decodes to a
+    /// backslash).
+    /// </summary>
+    private static string Hash(string sha256)
+    {
+        ArgumentNullException.ThrowIfNull(sha256);
+        if (sha256.Length != 64 || !sha256.All(char.IsAsciiHexDigitLower))
+        {
+            throw new ArgumentException("Expected a lowercase hexadecimal SHA-256.", nameof(sha256));
+        }
+
+        return sha256;
+    }
+
+    /// <summary>An upload key is a file name of letters, digits, '-' and '_' (see <see cref="UploadKey"/>).</summary>
+    private static string UploadName(string upload)
+    {
+        ArgumentNullException.ThrowIfNull(upload);
+        if (upload.Length is 0 or > 200 || !upload.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
+        {
+            throw new ArgumentException("Expected an upload key.", nameof(upload));
+        }
+
+        return upload;
+    }
+
+    /// <summary>Refuses a path that would leave <paramref name="root"/> (a second guard after the name checks).</summary>
+    private static string Contained(string root, string path)
+    {
+        var full = Path.GetFullPath(path);
+        var prefix = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)) + Path.DirectorySeparatorChar;
+        if (!full.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            throw new ArgumentException("The blob path leaves the store's directory.", nameof(path));
+        }
+
+        return full;
+    }
 }

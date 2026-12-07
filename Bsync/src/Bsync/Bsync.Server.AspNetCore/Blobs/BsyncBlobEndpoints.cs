@@ -274,7 +274,14 @@ internal static class BsyncBlobEndpoints
 
     private static KeyValuePair<string, object?> Result(string result) => new("bsync.result", result);
 
-    private static string Sha(HttpContext http) => (string)http.Request.RouteValues["sha256"]!;
+    /// <summary>The route's content hash, which <see cref="Caller"/> has checked is 64 lowercase hexadecimal digits.</summary>
+    private static string Sha(HttpContext http) =>
+        http.Request.RouteValues["sha256"] is string sha256 && IsSha256(sha256)
+            ? sha256
+            : throw new InvalidOperationException("The route's content hash was not validated.");
+
+    /// <summary>A lowercase hexadecimal SHA-256: the only form a hash from the URL may take before it names a file or key.</summary>
+    private static bool IsSha256(string value) => value.Length == 64 && value.All(char.IsAsciiHexDigitLower);
 
     private static Task RefuseAsync(HttpContext http, string endpoint, int status, string? code = null)
     {
@@ -324,7 +331,7 @@ internal static class BsyncBlobEndpoints
     }
 
     private static BsyncCallContext? Caller(HttpContext http, BsyncEndpointOptions options) =>
-        http.Request.RouteValues["sha256"] is string sha256 && sha256.Length == 64 && sha256.All(char.IsAsciiHexDigitLower)
+        http.Request.RouteValues["sha256"] is string sha256 && IsSha256(sha256)
         && options.ResolveScope(http) is { } scope && BsyncIds.IsValid(scope)
             ? new BsyncCallContext(http.User, scope)
             : null;

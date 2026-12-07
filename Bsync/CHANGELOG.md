@@ -26,6 +26,9 @@ User-visible changes per release. Pre-1.0: a minor release may break, a patch re
 - **Browser modules** are TypeScript compiled to `_content/Bsync.Blazor/bit-bsync-*.js` (minified in Release).
 - **Generator:** built against Roslyn 4.8, with analyzer release tracking for BSYNC001 to BSYNC005.
 - **Tests:** MSTest replaces xunit.
+- **Hardening (CodeQL path injection):** `BsyncFileSystemBlobStore` accepts only lowercase hexadecimal SHA-256 hashes and
+  upload keys of letters, digits, `-` and `_`, and refuses any path that would leave its directory (`ArgumentException`).
+  The blob routes already refused malformed hashes with `400`; they now pass only the checked hash on.
 - **Guid keys (O4):** `BsyncEntitySet.GuidFormat` (`"N"`, the default, or `"D"`) is the one string form of a Guid key
   in both directions; a replica write with another form is refused as `invalid-document`, so a row never appears under
   two ids. `BsyncIds.NewGuid(format)` creates a time-ordered (version 7) id offline.

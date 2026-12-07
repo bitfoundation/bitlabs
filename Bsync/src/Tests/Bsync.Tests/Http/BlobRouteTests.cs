@@ -326,6 +326,65 @@ public sealed class BlobRouteTests : IDisposable
         Assert.AreEqual("nosniff", Assert.ContainsSingle(missing.Headers.GetValues("X-Content-Type-Options")));
     }
 
+    [TestMethod(DisplayName = "CodeQL 489/490: a route hash that is not a lowercase SHA-256 is refused before it names a file")]
+    [DataRow("x%5C..%5C..%5C..%5Cescape")]
+    [DataRow("..%5C..%5C..%5Cescape")]
+    [DataRow("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")]
+    [DataRow("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
+    public async Task MalformedRouteHashesAreRefused(string hash)
+    {
+        await using var host = await StartAsync();
+        using var client = host.Client("team-1");
+
+        using var start = await client.PostAsync($"sync/blobs/{hash}/uploads?size=4", null);
+        using var append = await client.PutAsync($"sync/blobs/{hash}/uploads/0", new ByteArrayContent([1, 2, 3, 4]));
+        using var finish = await client.PostAsync($"sync/blobs/{hash}/uploads/finish", null);
+        using var ticket = await client.GetAsync($"sync/blobs/{hash}/download");
+        using var read = await client.GetAsync($"sync/blobs/{hash}");
+
+        foreach (var response in new[] { start, append, finish, ticket, read })
+        {
+            Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode, response.RequestMessage?.RequestUri?.ToString());
+        }
+
+        var written = Directory.EnumerateFiles(Path.GetDirectoryName(_root)!, "*escape*", SearchOption.TopDirectoryOnly)
+            .Concat(Directory.EnumerateFiles(_root, "*", SearchOption.AllDirectories));
+        Assert.IsEmpty(written);
+    }
+
+    [TestMethod(DisplayName = "CodeQL 489/490: the file store refuses hashes and upload keys that could leave its directory")]
+    public async Task FileStoreRefusesPathsOutsideItsDirectory()
+    {
+        var store = new BsyncFileSystemBlobStore(Path.Combine(_root, "store"));
+        var hash = new string('a', 64);
+        string[] uploads = [@"..\..\escape", "../../escape", "x/y", "a.b", "", "C:escape"];
+        string[] hashes = [@"..\..\" + new string('a', 58), new string('A', 64), new string('a', 63), "../" + new string('a', 61)];
+
+        foreach (var upload in uploads)
+        {
+            Assert.ThrowsExactly<ArgumentException>(() => store.UploadFile(upload), upload);
+            await Assert.ThrowsExactlyAsync<ArgumentException>(() => store.GetReceivedAsync(upload), upload);
+            await Assert.ThrowsExactlyAsync<ArgumentException>(() => store.AppendAsync(upload, 0, new MemoryStream([1]), 10), upload);
+            await Assert.ThrowsExactlyAsync<ArgumentException>(() => store.CompleteAsync(upload, hash), upload);
+            await Assert.ThrowsExactlyAsync<ArgumentException>(() => store.ForgetCompletedAsync(upload), upload);
+        }
+
+        foreach (var bad in hashes)
+        {
+            Assert.ThrowsExactly<ArgumentException>(() => BsyncFileSystemBlobStore.UploadKey("team-1", bad), bad);
+            await Assert.ThrowsExactlyAsync<ArgumentException>(() => store.ExistsAsync(bad), bad);
+            await Assert.ThrowsExactlyAsync<ArgumentException>(() => store.OpenReadAsync(bad), bad);
+            await Assert.ThrowsExactlyAsync<ArgumentException>(() => store.DeleteAsync(bad), bad);
+            await Assert.ThrowsExactlyAsync<ArgumentException>(() => store.GetCompletedSizeAsync(BsyncFileSystemBlobStore.UploadKey("team-1", hash), bad), bad);
+        }
+
+        // Valid names still work.
+        var key = BsyncFileSystemBlobStore.UploadKey("team-1", hash);
+        Assert.AreEqual(1L, await store.AppendAsync(key, 0, new MemoryStream([1]), 10));
+        Assert.IsFalse(await store.ExistsAsync(hash));
+        Assert.IsEmpty(Directory.EnumerateFiles(_root, "*escape*", SearchOption.AllDirectories));
+    }
+
     private static byte[] Content(int length, int seed)
     {
         var bytes = new byte[length];
