@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Explorer
+
+- Multi-select: `Ctrl+click` toggles a row, `Shift+click` / `Shift+↑ ↓` selects a range from the anchor, `Ctrl+↑ ↓`
+  moves the focus and `Ctrl+Space` toggles the focused row, `Ctrl+A` selects all and `Esc` clears. Cut / Copy /
+  Paste, Delete (one confirmation listing them), drag and drop, Copy Path and Copy Relative Path act on all the
+  selected files and folders, and `Enter` opens the selected files. Pasted or moved items stay selected.
+
 ## 0.26.0
 
 ### Search
