@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.27.0
+
 ### Explorer
 
 - Multi-select: `Ctrl+click` toggles a row, `Shift+click` / `Shift+↑ ↓` selects a range from the anchor, `Ctrl+↑ ↓`
