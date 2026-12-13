@@ -852,7 +852,7 @@ impl App {
             let y = r.top + i as i32 * rh22 - scroll;
             let rr = rect(r.left, y, r.right, y + rh22);
             let hovered = self.hover == Hit::ExplorerRow(i);
-            let selected = sel == Some(i) || (sel.is_none() && open_path.as_deref() == Some(row.path.as_str()));
+            let selected = self.ex.is_selected(i) || (sel.is_none() && open_path.as_deref() == Some(row.path.as_str()));
             self.row_bg(g, &rr, selected, sel == Some(i), hovered, area_focused);
             if row.dir && self.ex.drop_dir.as_deref() == Some(row.path.as_str()) {
                 g.fill(&rr, crate::theme::blend_colorref(self.t.sidebar, self.t.accent, 0.3));
@@ -3463,11 +3463,7 @@ impl App {
             }
             Hit::ActivityView(v) => self.set_side_view(v),
             Hit::ExplorerHeader => {}
-            Hit::ExplorerRow(i) => {
-                // dragging the row onto a folder moves it there
-                self.explorer_drag_start(i, x, y);
-                self.explorer_activate(i, false);
-            }
+            Hit::ExplorerRow(i) => self.explorer_press(i, x, y, ctrl, shift),
             Hit::TabClose(i) if self.tabs.get(i).map(|t| t.pinned).unwrap_or(false) => self.set_tab_pinned(i, false),
             Hit::TabClose(i) => self.close_tab(i),
             Hit::BranchesHeader => self.toggle_branches_section(),
@@ -3916,7 +3912,13 @@ impl App {
         if self.folder().is_some() && (contains(&self.l.explorer, x, y) || contains(&self.l.explorer_header, x, y)) {
             let i = match hit {
                 Hit::ExplorerRow(i) => {
-                    self.explorer_select(i);
+                    // right-clicking a selected row keeps the multi-selection (its menu acts on all)
+                    if self.ex.in_multi(i) {
+                        self.ex.sel = Some(self.ex.rows[i].path.clone());
+                        self.focus = Focus::Explorer;
+                    } else {
+                        self.explorer_select(i);
+                    }
                     i
                 }
                 _ => usize::MAX,
@@ -4403,7 +4405,7 @@ impl App {
             _ => match self.focus {
                 Focus::Changes => self.changes_key(vk, ctrl, shift),
                 Focus::Branches => self.branches_key(vk, ctrl, shift),
-                Focus::Explorer => self.explorer_key(vk, ctrl),
+                Focus::Explorer => self.explorer_key(vk, ctrl, shift),
                 Focus::Search => self.search_key(vk),
                 Focus::Graph => self.graph_key(vk),
                 Focus::Main => self.main_key(vk, ctrl),
@@ -4502,7 +4504,7 @@ impl App {
         }
     }
 
-    fn explorer_key(&mut self, vk: u16, ctrl: bool) {
+    fn explorer_key(&mut self, vk: u16, ctrl: bool, shift: bool) {
         let n = self.ex.rows.len();
         if n == 0 || !self.explorer_active() {
             return;
@@ -4519,11 +4521,22 @@ impl App {
             _ => None,
         };
         if let Some(i) = next {
-            self.explorer_select(i);
+            // Shift extends the selection from the anchor; Ctrl moves the focus only
+            if ctrl && !shift {
+                self.ex.focus_only(i);
+            } else {
+                self.explorer_select_ex(i, false, shift);
+            }
             self.reveal_row(Area::Explorer, i);
             return;
         }
         match vk {
+            0x41 if ctrl => self.explorer_select_all(),
+            // Ctrl+Space toggles the focused row in the selection
+            0x20 if ctrl => self.explorer_select_ex(c, true, false),
+            0x1B if !self.ex.multi.is_empty() => self.explorer_select(c),
+            // Enter opens the selected files in kept tabs (a folder of a multi-selection is skipped)
+            0x0D if self.ex.in_multi(c) => self.explorer_open_selected(),
             // Enter opens a file in a kept tab, Space in the preview tab
             0x0D => self.explorer_activate(c, true),
             0x20 => self.explorer_activate(c, false),

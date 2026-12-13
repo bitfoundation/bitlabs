@@ -51,21 +51,28 @@ pub struct Explorer {
     pub rows: Vec<ERow>,
     /// Expanded folders.
     pub open: HashSet<String>,
-    /// Selected row, by path.
+    /// Focused row, by path. It is the selected row unless `multi` holds the selection.
     pub sel: Option<String>,
+    /// Multi-selection (Ctrl / Shift click, row paths); empty: the focused row alone is selected.
+    pub multi: HashSet<String>,
+    /// Anchor of a Shift range selection (row path).
+    pub anchor: Option<String>,
     /// Ignored paths from `git ls-files --ignored --directory` (folders without the trailing '/').
     pub ignored: HashSet<String>,
     /// Git status of changed files: (kind, letter).
     pub deco: HashMap<String, (Kind, char)>,
     /// Folders that contain changes, with the kind used for their color.
     pub dir_deco: HashMap<String, Kind>,
-    /// Copied (false) or cut (true) file or folder that Paste puts into a folder.
-    pub clip: Option<(String, bool)>,
-    /// A row being dragged, and the folder it would move into ("" the root, None no valid
+    /// Copied (false) or cut (true) files and folders that Paste puts into a folder.
+    pub clip: Option<(Vec<String>, bool)>,
+    /// Rows being dragged, and the folder they would move into ("" the root, None no valid
     /// folder under the mouse); `dragging` once the mouse moved far enough.
-    pub drag_src: Option<String>,
+    pub drag_src: Vec<String>,
     pub drop_dir: Option<String>,
     dragging: bool,
+    /// A plain click on a row of the multi-selection: on mouse up, unless the click started a
+    /// drag (which moves the whole selection), that row is selected alone.
+    pending_click: Option<usize>,
     /// Type to navigate: the letters typed so far and the message time of the last one.
     type_prefix: String,
     type_time: i32,
@@ -97,7 +104,96 @@ impl Explorer {
 
     /// `path` was cut and not pasted yet (it is dimmed).
     pub fn is_cut(&self, path: &str) -> bool {
-        matches!(&self.clip, Some((p, true)) if p == path)
+        matches!(&self.clip, Some((p, true)) if p.iter().any(|p| p == path))
+    }
+
+    /// Row `i` is selected (part of the multi-selection, or the focused row without one).
+    pub fn is_selected(&self, i: usize) -> bool {
+        if self.multi.is_empty() {
+            self.sel_index() == Some(i)
+        } else {
+            self.rows.get(i).is_some_and(|r| self.multi.contains(&r.path))
+        }
+    }
+
+    /// Row `i` is one of two or more selected rows: its commands act on all of them.
+    pub fn in_multi(&self, i: usize) -> bool {
+        self.multi.len() > 1 && self.rows.get(i).is_some_and(|r| self.multi.contains(&r.path))
+    }
+
+    /// The selected rows, in row order.
+    pub fn selected(&self) -> Vec<ERow> {
+        if self.multi.is_empty() {
+            self.sel_index().map(|i| self.rows[i].clone()).into_iter().collect()
+        } else {
+            self.rows.iter().filter(|r| self.multi.contains(&r.path)).cloned().collect()
+        }
+    }
+
+    /// The rows a command on row `i` acts on: the multi-selection when `i` is part of it,
+    /// otherwise row `i` alone. Rows inside a selected folder are left out (the folder takes
+    /// them along).
+    pub fn targets(&self, i: usize) -> Vec<ERow> {
+        let rows = if self.in_multi(i) { self.selected() } else { self.rows.get(i).cloned().into_iter().collect() };
+        let paths: Vec<String> = rows.iter().map(|r| r.path.clone()).collect();
+        rows.into_iter().filter(|r| !paths.iter().any(|p| p != &r.path && is_under(&r.path, p))).collect()
+    }
+
+    /// Click / arrow selection, like VS Code's lists: Ctrl toggles row `i` in the selection,
+    /// Shift selects the range from the anchor, neither selects it alone. Row `i` gets the focus.
+    pub fn select(&mut self, i: usize, ctrl: bool, shift: bool) {
+        let Some(path) = self.rows.get(i).map(|r| r.path.clone()) else { return };
+        if shift {
+            let a = self.anchor.as_ref().and_then(|p| self.rows.iter().position(|r| &r.path == p)).or(self.sel_index()).unwrap_or(i);
+            let (lo, hi) = (a.min(i), a.max(i));
+            self.anchor = Some(self.rows[a].path.clone());
+            self.multi = self.rows[lo..=hi].iter().map(|r| r.path.clone()).collect();
+        } else if ctrl {
+            // the focused row was selected alone: it stays selected next to the new one
+            if self.multi.is_empty() {
+                if let Some(k) = self.sel_index() {
+                    self.multi.insert(self.rows[k].path.clone());
+                }
+            }
+            if !self.multi.remove(&path) {
+                self.multi.insert(path.clone());
+            }
+            self.anchor = Some(path.clone());
+        } else {
+            self.multi.clear();
+            self.anchor = Some(path.clone());
+        }
+        self.sel = Some(path);
+    }
+
+    /// Ctrl+arrow keys: moves the focus to row `i` and keeps the selection.
+    pub fn focus_only(&mut self, i: usize) {
+        let Some(path) = self.rows.get(i).map(|r| r.path.clone()) else { return };
+        if self.multi.is_empty() {
+            if let Some(k) = self.sel_index() {
+                self.multi.insert(self.rows[k].path.clone());
+            }
+        }
+        self.sel = Some(path);
+    }
+
+    /// Ctrl+A: selects every row shown.
+    pub fn select_all(&mut self) {
+        self.multi = self.rows.iter().map(|r| r.path.clone()).collect();
+        if self.sel_index().is_none() {
+            self.sel = self.rows.first().map(|r| r.path.clone());
+        }
+    }
+
+    /// After the rows were rebuilt: the multi-selection keeps the rows still shown (a folder
+    /// compacted into a row stands for that row).
+    fn retain_multi(&mut self) {
+        if self.multi.is_empty() {
+            return;
+        }
+        let shown: HashSet<&str> = self.rows.iter().map(|r| r.path.as_str()).collect();
+        let multi = std::mem::take(&mut self.multi);
+        self.multi = multi.into_iter().filter_map(|p| if shown.contains(p.as_str()) { Some(p) } else { self.rows.iter().find(|r| r.covers(&p)).map(|r| r.path.clone()) }).collect();
     }
 }
 
@@ -156,6 +252,20 @@ fn copy_all(from: &Path, to: &Path, depth: u32) -> std::io::Result<()> {
 
 fn join(rel: &str, name: &str) -> String {
     if rel.is_empty() { name.to_string() } else { format!("{rel}/{name}") }
+}
+
+/// The folder holding `rel` ("" the root).
+fn parent_of(rel: &str) -> &str {
+    rel.rsplit_once('/').map(|(p, _)| p).unwrap_or("")
+}
+
+/// The paths of a multi-selection for a dialog, one per line (at most 10, then "and N more").
+fn path_list(paths: &[String]) -> String {
+    let mut s = paths.iter().take(10).map(String::as_str).collect::<Vec<_>>().join("\n");
+    if paths.len() > 10 {
+        s += &format!("\n...and {} more", paths.len() - 10);
+    }
+    s
 }
 
 /// Entries of a folder: folders first, then files, each sorted by name (case-insensitive).
@@ -365,15 +475,55 @@ impl App {
         self.ex.deco = deco;
         self.ex.dir_deco = dir_deco;
         self.ex.rows = build_rows(&root, &self.ex.open);
+        self.ex.retain_multi();
         self.clamp_scroll(Area::Explorer);
         self.invalidate();
     }
 
+    /// Selects row `i` alone and gives it the focus.
     pub fn explorer_select(&mut self, i: usize) {
-        if let Some(r) = self.ex.rows.get(i) {
-            self.ex.sel = Some(r.path.clone());
+        self.explorer_select_ex(i, false, false);
+    }
+
+    /// Selects row `i` with Ctrl (toggle) or Shift (range) held, like a click.
+    pub fn explorer_select_ex(&mut self, i: usize, ctrl: bool, shift: bool) {
+        if i < self.ex.rows.len() {
+            self.ex.select(i, ctrl, shift);
             self.focus = Focus::Explorer;
+            self.invalidate();
         }
+    }
+
+    /// Mouse down on row `i`. Ctrl / Shift change the selection without opening anything. A
+    /// plain click opens the row, except on a row of the multi-selection: that waits for the
+    /// mouse up, since dragging it moves the whole selection.
+    pub fn explorer_press(&mut self, i: usize, x: i32, y: i32, ctrl: bool, shift: bool) {
+        if ctrl || shift {
+            self.explorer_select_ex(i, ctrl, shift);
+            self.explorer_drag_start(i, x, y);
+        } else if self.ex.in_multi(i) {
+            self.ex.sel = Some(self.ex.rows[i].path.clone());
+            self.focus = Focus::Explorer;
+            self.explorer_drag_start(i, x, y);
+            self.ex.pending_click = Some(i);
+        } else {
+            // dragging the row onto a folder moves it there
+            self.explorer_drag_start(i, x, y);
+            self.explorer_activate(i, false);
+        }
+    }
+
+    /// Opens the files among the selected rows in kept-open tabs (Enter, or Open in the
+    /// context menu of a multi-selection).
+    pub fn explorer_open_selected(&mut self) {
+        let files: Vec<String> = self.ex.selected().into_iter().filter(|r| !r.dir).map(|r| r.path).collect();
+        if files.is_empty() {
+            return;
+        }
+        for f in files {
+            self.open_file_viewer(f, true);
+        }
+        self.focus = Focus::Main;
     }
 
     /// Collapses / expands the folder at row `i` (`expand`: None toggles).
@@ -461,8 +611,42 @@ impl App {
         });
     }
 
+    /// Context menu of a multi-selection (row `i` is one of its rows).
+    fn explorer_multi_menu(&mut self, i: usize, m: &mut Menu) -> Vec<MenuItem> {
+        let sel = self.ex.selected();
+        let Some(root) = self.folder() else { return Vec::new() };
+        let files = sel.iter().filter(|r| !r.dir).count();
+        let rel = sel.iter().map(|r| r.path.clone()).collect::<Vec<_>>().join("\r\n");
+        let abs = sel.iter().map(|r| root.join(&r.path).display().to_string().replace('/', "\\")).collect::<Vec<_>>().join("\r\n");
+        vec![
+            m.it_if(if files > 1 { "Open Files\tEnter" } else { "Open\tEnter" }, files > 0, |a| a.explorer_open_selected()),
+            MenuItem::Sep,
+            m.it("Cut\tCtrl+X", move |a| a.explorer_clip(i, true)),
+            m.it("Copy\tCtrl+C", move |a| a.explorer_clip(i, false)),
+            m.it_if("Paste\tCtrl+V", self.ex.clip.is_some(), move |a| a.explorer_paste(i)),
+            MenuItem::Sep,
+            m.it("Copy Path", move |a| win::set_clipboard(a.hwnd, &abs)),
+            m.it("Copy Relative Path", move |a| win::set_clipboard(a.hwnd, &rel)),
+            MenuItem::Sep,
+            m.it(&format!("Delete {} Items\tDel", sel.len()), move |a| a.explorer_delete(i)),
+            MenuItem::Sep,
+            m.it("Select All\tCtrl+A", |a| a.explorer_select_all()),
+            m.it("Refresh Explorer\tF5", |a| a.refresh()),
+            m.it("Collapse Folders in Explorer", |a| a.explorer_collapse_all()),
+        ]
+    }
+
+    pub fn explorer_select_all(&mut self) {
+        self.ex.select_all();
+        self.focus = Focus::Explorer;
+        self.invalidate();
+    }
+
     /// Context menu of Explorer row `i` (usize::MAX: empty space).
     pub fn explorer_menu(&mut self, i: usize, m: &mut Menu) -> Vec<MenuItem> {
+        if self.ex.in_multi(i) {
+            return self.explorer_multi_menu(i, m);
+        }
         let mut v = vec![m.it("New File...", move |a| a.explorer_new(i, false)), m.it("New Folder...", move |a| a.explorer_new(i, true)), MenuItem::Sep];
         let root = self.folder();
         if let (Some(r), Some(root)) = (self.ex.rows.get(i).cloned(), root.clone()) {
@@ -597,9 +781,29 @@ impl App {
             p = parent;
         }
         self.ex.sel = Some(rel.to_string());
+        self.ex.multi.clear();
+        self.ex.anchor = Some(rel.to_string());
         self.rebuild_explorer();
         if let Some(i) = self.ex.sel_index() {
             self.reveal_row(Area::Explorer, i);
+        }
+    }
+
+    /// Like `explorer_reveal` for several paths (pasted or moved ones): all of them are
+    /// selected, the first one has the focus.
+    fn explorer_reveal_all(&mut self, paths: &[String]) {
+        let Some(first) = paths.first() else { return };
+        self.explorer_reveal(first);
+        if paths.len() > 1 {
+            for p in paths {
+                let mut p = p.as_str();
+                while let Some((parent, _)) = p.rsplit_once('/') {
+                    self.ex.open.insert(parent.to_string());
+                    p = parent;
+                }
+            }
+            self.ex.multi = paths.iter().cloned().collect();
+            self.rebuild_explorer();
         }
     }
 
@@ -752,52 +956,93 @@ impl App {
         self.invalidate();
     }
 
-    /// "Delete" (Del) of row `i`: moves it to the Recycle Bin after a confirmation and
-    /// closes its tabs.
+    /// "Delete" (Del) of row `i` (with the rest of the multi-selection when it is part of
+    /// one): moves it to the Recycle Bin after a confirmation and closes its tabs.
     pub fn explorer_delete(&mut self, i: usize) {
-        let Some(r) = self.ex.rows.get(i).cloned() else { return };
-        let name = short_name(&r.path);
-        let message = if r.dir { format!("Are you sure you want to delete '{name}' and its contents?") } else { format!("Are you sure you want to delete '{name}'?") };
+        let rows = self.ex.targets(i);
+        let Some(r) = rows.first() else { return };
+        let message = match rows.len() {
+            1 if r.dir => format!("Are you sure you want to delete '{}' and its contents?", short_name(&r.path)),
+            1 => format!("Are you sure you want to delete '{}'?", short_name(&r.path)),
+            n if rows.iter().any(|r| r.dir) => format!("Are you sure you want to delete the following {n} files and folders and their contents?"),
+            n => format!("Are you sure you want to delete the following {n} files?"),
+        };
+        let paths: Vec<String> = rows.iter().map(|r| r.path.clone()).collect();
         // like VS Code, unsaved edits of the files deleted are mentioned (their tabs stay open)
-        let unsaved = (0..self.tabs.len()).filter(|&k| self.tab_dirty(k) && self.tabs[k].key.strip_prefix("file:").is_some_and(|p| rebase_path(p, &r.path, "").is_some())).count();
-        let restore = if r.dir { "You can restore this folder from the Recycle Bin." } else { "You can restore this file from the Recycle Bin." };
-        let detail = match unsaved {
+        let unsaved = (0..self.tabs.len()).filter(|&k| self.tab_dirty(k) && self.tabs[k].key.strip_prefix("file:").is_some_and(|p| paths.iter().any(|d| is_under(p, d)))).count();
+        let restore = match (rows.len(), r.dir) {
+            (1, true) => "You can restore this folder from the Recycle Bin.",
+            (1, false) => "You can restore this file from the Recycle Bin.",
+            _ => "You can restore these files and folders from the Recycle Bin.",
+        };
+        let mut detail = if rows.len() > 1 { format!("{}\n\n", path_list(&paths)) } else { String::new() };
+        detail += &match unsaved {
             0 => restore.to_string(),
             1 => format!("{restore} You are deleting a file with unsaved changes. Its tab keeps them."),
             n => format!("{restore} You are deleting {n} files with unsaved changes. Their tabs keep them."),
         };
-        let detail = detail.as_str();
-        self.confirm(&message, detail, &["Move to Recycle Bin"], move |a, _| {
+        self.confirm(&message, &detail, &["Move to Recycle Bin"], move |a, _| {
             let Some(root) = a.folder() else { return };
-            let abs = root.join(&r.path);
-            if recycle(&abs) {
-                return a.explorer_deleted(i, &r.path);
+            let abs: Vec<std::path::PathBuf> = paths.iter().map(|p| root.join(p)).collect();
+            // one shell call for many (one per file is slow); declined deleting for good (no
+            // Recycle Bin there): not asked again
+            if abs.len() > 1 && recycle_many(&abs) == Some(false) {
+                let done: Vec<String> = paths.iter().filter(|p| std::fs::symlink_metadata(root.join(p)).is_err()).cloned().collect();
+                return a.explorer_deleted(&done);
+            }
+            // the shell stops at the first failure: the rest get their own try
+            let failed: Vec<String> = paths.iter().filter(|p| std::fs::symlink_metadata(root.join(p)).is_ok() && !recycle(&root.join(p))).cloned().collect();
+            let done: Vec<String> = paths.iter().filter(|p| !failed.contains(p)).cloned().collect();
+            if !done.is_empty() {
+                a.explorer_deleted(&done);
+            }
+            if failed.is_empty() {
+                return;
             }
             // the dialog promised the Recycle Bin: deleting for good needs its own yes
-            a.confirm("Failed to delete using the Recycle Bin. Do you want to permanently delete instead?", &format!("'{}' can't be restored after this.", r.path), &["Delete Permanently"], move |a, _| {
-                if !delete_permanently(&abs) {
-                    return a.error(format!("Unable to delete '{}'.", r.path));
+            let detail = match failed.len() {
+                1 => format!("'{}' can't be restored after this.", failed[0]),
+                _ => format!("{}\n\nThey can't be restored after this.", path_list(&failed)),
+            };
+            a.confirm("Failed to delete using the Recycle Bin. Do you want to permanently delete instead?", &detail, &["Delete Permanently"], move |a, _| {
+                let Some(root) = a.folder() else { return };
+                let (done, left): (Vec<String>, Vec<String>) = failed.into_iter().partition(|p| delete_permanently(&root.join(p)));
+                if !done.is_empty() {
+                    a.explorer_deleted(&done);
                 }
-                a.explorer_deleted(i, &r.path);
+                if !left.is_empty() {
+                    a.error(format!("Unable to delete {}.", left.iter().map(|p| format!("'{p}'")).collect::<Vec<_>>().join(", ")));
+                }
             });
         });
     }
 
-    /// After deleting `path` (row `i`): closes its tabs and selects the row that takes its place.
-    fn explorer_deleted(&mut self, i: usize, path: &str) {
+    /// After deleting `paths`: closes their tabs and selects the row that takes their place.
+    fn explorer_deleted(&mut self, paths: &[String]) {
+        let gone = |p: &str| paths.iter().any(|d| is_under(p, d));
         // close the tabs of the deleted files; ones with unsaved changes stay open (saving
         // creates the file again), like VS Code
         for k in (0..self.tabs.len()).rev() {
-            let gone = self.tabs[k].key.strip_prefix("file:").is_some_and(|p| rebase_path(p, path, "").is_some());
-            if gone && !self.tab_dirty(k) {
+            let closed = self.tabs[k].key.strip_prefix("file:").is_some_and(gone);
+            if closed && !self.tab_dirty(k) {
                 self.close_tab_now(k);
             }
         }
-        let prefix = format!("{path}/");
-        self.ex.open.retain(|p| p != path && !p.starts_with(&prefix));
-        // select the row that takes its place
-        let next = self.ex.rows.iter().skip(i + 1).find(|x| !x.path.starts_with(&prefix)).or_else(|| if i > 0 { self.ex.rows.get(i - 1) } else { None }).map(|x| x.path.clone());
-        self.ex.sel = next;
+        self.ex.open.retain(|p| !gone(p));
+        if let Some((list, _)) = &mut self.ex.clip {
+            list.retain(|p| !gone(p));
+            if list.is_empty() {
+                self.ex.clip = None;
+            }
+        }
+        // select the row that takes their place: the next one left, else the one before
+        let hit: Vec<usize> = (0..self.ex.rows.len()).filter(|&k| gone(&self.ex.rows[k].path)).collect();
+        if let (Some(&lo), Some(&hi)) = (hit.first(), hit.last()) {
+            let next = self.ex.rows.iter().skip(hi + 1).find(|x| !gone(&x.path)).or_else(|| (0..lo).rev().map(|k| &self.ex.rows[k]).find(|x| !gone(&x.path))).map(|x| x.path.clone());
+            self.ex.sel = next.clone();
+            self.ex.anchor = next;
+            self.ex.multi.clear();
+        }
         self.rebuild_explorer();
         self.refresh();
     }
@@ -811,6 +1056,11 @@ impl App {
         }
         let Some(rel) = self.tabs.get(self.tab_active).and_then(|t| crate::tabs::key_path(&t.key)).map(String::from) else { return };
         if let Some(i) = self.ex.rows.iter().position(|r| r.path == rel) {
+            // a file of the multi-selection (opened from it) keeps the selection
+            if !self.ex.multi.contains(&rel) {
+                self.ex.multi.clear();
+                self.ex.anchor = Some(rel.clone());
+            }
             self.ex.sel = Some(rel);
             self.reveal_row(Area::Explorer, i);
             self.invalidate();
@@ -844,108 +1094,162 @@ impl App {
         true
     }
 
-    /// Cut (Ctrl+X) or Copy (Ctrl+C) of row `i`: Paste then moves or copies it.
+    /// Cut (Ctrl+X) or Copy (Ctrl+C) of row `i` (with the rest of the multi-selection when it
+    /// is part of one): Paste then moves or copies them.
     pub fn explorer_clip(&mut self, i: usize, cut: bool) {
-        if let Some(r) = self.ex.rows.get(i) {
-            self.ex.clip = Some((r.path.clone(), cut));
+        let paths: Vec<String> = self.ex.targets(i).into_iter().map(|r| r.path).collect();
+        if !paths.is_empty() {
+            self.ex.clip = Some((paths, cut));
             self.invalidate();
         }
     }
 
     /// Paste (Ctrl+V) onto row `i` (usize::MAX: the root): copies or moves what was copied or
-    /// cut into that folder, or a file's folder. Like VS Code, pasting onto the copied item
-    /// itself puts the copy next to it.
+    /// cut into that folder, or a file's folder. Like VS Code, pasting onto a copied item
+    /// itself puts the copies next to it.
     pub fn explorer_paste(&mut self, i: usize) {
-        let Some((src, cut)) = self.ex.clip.clone() else { return };
+        let Some((srcs, cut)) = self.ex.clip.clone() else { return };
         let dir = match self.ex.rows.get(i) {
-            Some(r) if r.path == src => src.rsplit_once('/').map(|(p, _)| p.to_string()).unwrap_or_default(),
+            Some(r) if srcs.contains(&r.path) => parent_of(&r.path).to_string(),
             _ => self.explorer_dir_of(i),
         };
-        self.explorer_transfer(src, dir, !cut);
+        self.explorer_transfer(srcs, dir, !cut);
     }
 
-    /// Copies (`copy`) or moves `src` into folder `dir` ("" the root). A copy onto a name that
+    /// Copies (`copy`) or moves `srcs` into folder `dir` ("" the root). A copy onto a name that
     /// exists gets VS Code's "name copy.ext" naming; a move onto one asks to replace it. Moved
-    /// files keep their open tabs, like Rename.
-    fn explorer_transfer(&mut self, src: String, dir: String, copy: bool) {
+    /// files keep their open tabs, like Rename. What was pasted or moved is selected after.
+    fn explorer_transfer(&mut self, srcs: Vec<String>, dir: String, copy: bool) {
         let Some(root) = self.folder() else { return };
-        let from = root.join(&src);
-        if std::fs::symlink_metadata(&from).is_err() {
-            self.ex.clip = None;
-            return self.error(format!("'{src}' no longer exists."));
-        }
-        if rebase_path(&dir, &src, "").is_some() {
-            return self.error(format!("Unable to {} '{}': the destination folder is a subfolder of the source folder.", if copy { "paste" } else { "move" }, short_name(&src)));
-        }
-        let is_dir = from.is_dir();
-        let mut name = short_name(&src).to_string();
-        if copy {
-            while std::fs::symlink_metadata(root.join(join(&dir, &name))).is_ok() {
-                name = copy_name(&name, is_dir);
+        let (srcs, gone): (Vec<String>, Vec<String>) = srcs.into_iter().partition(|s| std::fs::symlink_metadata(root.join(s)).is_ok());
+        if !gone.is_empty() {
+            if let Some((list, _)) = &mut self.ex.clip {
+                list.retain(|p| !gone.contains(p));
+                if list.is_empty() {
+                    self.ex.clip = None;
+                }
             }
-            let to = join(&dir, &name);
-            let target = root.join(&to);
+            if srcs.is_empty() {
+                return self.error(format!("'{}' no longer exists.", gone[0]));
+            }
+        }
+        if let Some(s) = srcs.iter().find(|s| is_under(&dir, s)) {
+            return self.error(format!("Unable to {} '{}': the destination folder is a subfolder of the source folder.", if copy { "paste" } else { "move" }, short_name(s)));
+        }
+        if copy {
+            // names given to earlier copies of this paste are taken too (they're copied later)
+            let mut taken: HashSet<String> = HashSet::new();
+            let mut jobs = Vec::new();
+            for s in &srcs {
+                let from = root.join(s);
+                let is_dir = from.is_dir();
+                let mut name = short_name(s).to_string();
+                while taken.contains(&name.to_lowercase()) || std::fs::symlink_metadata(root.join(join(&dir, &name))).is_ok() {
+                    name = copy_name(&name, is_dir);
+                }
+                taken.insert(name.to_lowercase());
+                let to = join(&dir, &name);
+                jobs.push((from, root.join(&to), to));
+            }
             // a large folder takes a while: copied off the UI thread, the Explorer shows it after
             let (tx, hwnd) = (self.tx.clone(), self.hwnd as isize);
             std::thread::spawn(move || {
-                let r = copy_all(&from, &target, 0);
-                let then: Then = Box::new(move |a: &mut App| match r {
-                    Ok(()) => a.explorer_reveal(&to),
-                    Err(e) => a.error(format!("Unable to paste '{to}': {e}")),
+                let mut done = Vec::new();
+                let mut err = None;
+                for (from, target, to) in jobs {
+                    match copy_all(&from, &target, 0) {
+                        Ok(()) => done.push(to),
+                        Err(e) => {
+                            err = Some(format!("Unable to paste '{to}': {e}"));
+                            break;
+                        }
+                    }
+                }
+                let then: Then = Box::new(move |a: &mut App| {
+                    a.explorer_reveal_all(&done);
+                    if let Some(e) = err {
+                        a.error(e);
+                    }
                 });
                 let _ = tx.send(JobResult::Op { title: String::new(), root: None, result: Ok(String::new()), then: Some(then), on_err: None });
                 post(hwnd);
             });
             return;
         }
-        let parent = src.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
-        if parent == dir {
+        // the ones already in that folder stay where they are
+        let moves: Vec<(String, String)> = srcs.iter().filter(|s| parent_of(s) != dir).map(|s| (s.clone(), join(&dir, short_name(s)))).collect();
+        if moves.is_empty() {
             return;
         }
-        let to = join(&dir, &name);
-        if std::fs::symlink_metadata(root.join(&to)).is_ok() {
-            let msg = format!("A file or folder with the name '{name}' already exists in the destination folder. Do you want to replace it?");
-            self.confirm(&msg, "The file or folder there is moved to the Recycle Bin.", &["Replace"], move |a, _| {
-                let Some(root) = a.folder() else { return };
-                if !recycle(&root.join(&to)) {
-                    return a.error(format!("Unable to replace '{to}'."));
-                }
-                a.explorer_moved(&src, &to);
-            });
-            return;
+        let mut names = HashSet::new();
+        if let Some((s, _)) = moves.iter().find(|(_, to)| !names.insert(to.to_lowercase())) {
+            return self.error(format!("Unable to move '{s}': another file or folder with the name '{}' is moved into the destination folder too.", short_name(s)));
         }
-        self.explorer_moved(&src, &to);
+        let clash: Vec<String> = moves.iter().filter(|(_, to)| std::fs::symlink_metadata(root.join(to)).is_ok()).map(|(_, to)| to.clone()).collect();
+        if clash.is_empty() {
+            return self.explorer_moved(moves);
+        }
+        let (msg, detail) = match clash.len() {
+            1 => (
+                format!("A file or folder with the name '{}' already exists in the destination folder. Do you want to replace it?", short_name(&clash[0])),
+                "The file or folder there is moved to the Recycle Bin.".to_string(),
+            ),
+            n => (format!("{n} files or folders with the same names already exist in the destination folder. Do you want to replace them?"), format!("{}\n\nThe files and folders there are moved to the Recycle Bin.", path_list(&clash))),
+        };
+        self.confirm(&msg, &detail, &["Replace"], move |a, _| {
+            let Some(root) = a.folder() else { return };
+            if let Some(to) = clash.iter().find(|to| !recycle(&root.join(to))) {
+                return a.error(format!("Unable to replace '{to}'."));
+            }
+            a.explorer_moved(moves);
+        });
     }
 
-    /// Moves `src` to `to` (the folder `to` goes into exists); open tabs follow it.
-    fn explorer_moved(&mut self, src: &str, to: &str) {
+    /// Moves each `(src, to)` (the folder `to` goes into exists); open tabs follow them.
+    fn explorer_moved(&mut self, moves: Vec<(String, String)>) {
         let Some(root) = self.folder() else { return };
-        if let Err(e) = std::fs::rename(root.join(src), root.join(to)) {
-            return self.error(format!("Unable to move '{src}': {e}"));
+        let mut done = Vec::new();
+        let mut err = None;
+        for (src, to) in &moves {
+            if let Err(e) = std::fs::rename(root.join(src), root.join(to)) {
+                err = Some(format!("Unable to move '{src}': {e}"));
+                break;
+            }
+            if let Some((list, _)) = &mut self.ex.clip {
+                list.retain(|p| p != src);
+                if list.is_empty() {
+                    self.ex.clip = None;
+                }
+            }
+            self.ex.open = self.ex.open.iter().map(|p| rebase_path(p, src, to).unwrap_or_else(|| p.clone())).collect();
+            self.renamed_in_tabs(src, to);
+            done.push(to.clone());
         }
-        if self.ex.clip.as_ref().is_some_and(|(p, _)| p == src) {
-            self.ex.clip = None;
-        }
-        self.ex.open = self.ex.open.iter().map(|p| rebase_path(p, src, to).unwrap_or_else(|| p.clone())).collect();
-        self.renamed_in_tabs(src, to);
-        self.explorer_reveal(to);
+        self.explorer_reveal_all(&done);
         self.refresh();
+        if let Some(e) = err {
+            self.error(e);
+        }
     }
 
-    /// The mouse went down on row `i`: it may be dragged onto a folder.
+    /// The mouse went down on row `i`: it may be dragged onto a folder, with the rest of the
+    /// multi-selection when it is part of one.
     pub fn explorer_drag_start(&mut self, i: usize, x: i32, y: i32) {
-        self.ex.drag_src = self.ex.rows.get(i).map(|r| r.path.clone());
+        self.ex.drag_src = self.ex.targets(i).into_iter().map(|r| r.path).collect();
         self.ex.drop_dir = None;
         self.ex.dragging = false;
-        if self.ex.drag_src.is_some() {
+        self.ex.pending_click = None;
+        if !self.ex.drag_src.is_empty() {
             self.drag = Some(Drag::Explorer(x, y));
         }
     }
 
-    /// Dragging a row: finds the folder under the mouse it would move into (a file row stands
+    /// Dragging rows: finds the folder under the mouse they would move into (a file row stands
     /// for its folder, the space below the rows for the root), scrolling at the list's edges.
     pub fn explorer_drag(&mut self, sx: i32, sy: i32, x: i32, y: i32) {
-        let Some(src) = self.ex.drag_src.clone() else { return };
+        if self.ex.drag_src.is_empty() {
+            return;
+        }
         if !self.ex.dragging {
             if (x - sx).abs().max((y - sy).abs()) < self.s(6) {
                 return;
@@ -968,28 +1272,40 @@ impl App {
             Some(row) => Some(row.path.rsplit_once('/').map(|(p, _)| p.to_string()).unwrap_or_default()),
             None => Some(String::new()),
         };
-        // its own folder, itself and the folders inside it are no place to move it to
-        let parent = src.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
-        let target = target.filter(|t| t != parent && rebase_path(t, &src, "").is_none());
+        // the folder they are all in, the rows themselves and the folders inside them are no
+        // place to move them to
+        let src = &self.ex.drag_src;
+        let target = target.filter(|t| !src.iter().all(|s| parent_of(s) == t) && !src.iter().any(|s| is_under(t, s)));
         if target != self.ex.drop_dir {
             self.ex.drop_dir = target;
             self.invalidate();
         }
     }
 
-    /// The mouse button went up after a drag: moves the row into the folder under the mouse,
-    /// after asking like VS Code's `explorer.confirmDragAndDrop`; with Ctrl held it is copied.
+    /// The mouse button went up after a drag: moves the rows into the folder under the mouse,
+    /// after asking like VS Code's `explorer.confirmDragAndDrop`; with Ctrl held they are
+    /// copied. Without a drag, a plain click on a row of the multi-selection selects it alone.
     pub fn explorer_drop(&mut self) {
-        let (src, dir) = (self.ex.drag_src.take(), self.ex.drop_dir.take());
+        let (src, dir) = (std::mem::take(&mut self.ex.drag_src), self.ex.drop_dir.take());
         let dragging = std::mem::take(&mut self.ex.dragging);
+        let click = self.ex.pending_click.take();
         self.invalidate();
-        let (Some(src), Some(dir), true) = (src, dir, dragging) else { return };
+        if !dragging {
+            if let Some(i) = click {
+                self.explorer_activate(i, false);
+            }
+            return;
+        }
+        let Some(dir) = dir.filter(|_| !src.is_empty()) else { return };
         if crate::key_down(windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL) {
             return self.explorer_transfer(src, dir, true);
         }
         let into = if dir.is_empty() { self.folder().and_then(|f| f.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default() } else { short_name(&dir).to_string() };
-        let msg = format!("Are you sure you want to move '{}' into '{into}'?", short_name(&src));
-        self.confirm(&msg, "", &["Move"], move |a, _| a.explorer_transfer(src, dir, false));
+        let (msg, detail) = match src.len() {
+            1 => (format!("Are you sure you want to move '{}' into '{into}'?", short_name(&src[0])), String::new()),
+            n => (format!("Are you sure you want to move the following {n} files and folders into '{into}'?"), path_list(&src)),
+        };
+        self.confirm(&msg, &detail, &["Move"], move |a, _| a.explorer_transfer(src, dir, false));
     }
 
     /// "Find in Folder..." (Shift+Alt+F) of row `i`: the Search view, limited to that folder
@@ -1129,6 +1445,66 @@ mod tests {
         // an existing target is not overwritten
         assert!(copy_all(&dir.join("a"), &dir.join("a copy"), 0).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multi_selection_like_vs_code() {
+        let row = |path: &str, depth: u8, dir: bool| ERow { path: path.into(), name: short_name(path).into(), depth, dir };
+        let rows = vec![row("src", 0, true), row("src/a.rs", 1, false), row("src/b.rs", 1, false), row("A.md", 0, false), row("b.txt", 0, false)];
+        let mut ex = Explorer { rows, ..Default::default() };
+        let sel = |ex: &Explorer| (0..ex.rows.len()).filter(|&i| ex.is_selected(i)).collect::<Vec<_>>();
+        ex.select(1, false, false);
+        assert_eq!(sel(&ex), [1]);
+        // Ctrl adds a row and keeps the one selected before
+        ex.select(3, true, false);
+        assert_eq!(sel(&ex), [1, 3]);
+        assert_eq!(ex.sel_index(), Some(3));
+        // Ctrl again takes it out
+        ex.select(3, true, false);
+        assert_eq!(sel(&ex), [1]);
+        // Shift selects the range from the anchor (the last Ctrl-clicked row)
+        ex.select(1, false, false);
+        ex.select(4, false, true);
+        assert_eq!(sel(&ex), [1, 2, 3, 4]);
+        ex.select(0, false, true);
+        assert_eq!(sel(&ex), [0, 1]);
+        // a selected folder takes the rows inside it along
+        let t: Vec<String> = ex.targets(1).into_iter().map(|r| r.path).collect();
+        assert_eq!(t, ["src"]);
+        // a row outside the multi-selection acts alone
+        assert_eq!(ex.targets(4).len(), 1);
+        // Ctrl+arrows move the focus and keep the selection
+        ex.select(3, false, false);
+        ex.focus_only(4);
+        assert_eq!(sel(&ex), [3]);
+        assert_eq!(ex.sel_index(), Some(4));
+        ex.select_all();
+        assert_eq!(sel(&ex), [0, 1, 2, 3, 4]);
+        // a plain click selects the row alone
+        ex.select(2, false, false);
+        assert_eq!(sel(&ex), [2]);
+        assert!(!ex.in_multi(2));
+    }
+
+    #[test]
+    fn multi_selection_follows_rebuilt_rows() {
+        let row = |path: &str, name: &str, dir: bool| ERow { path: path.into(), name: name.into(), depth: 0, dir };
+        let mut ex = Explorer { rows: vec![row("src/a/b", "src/a/b", true), row("x.txt", "x.txt", false)], ..Default::default() };
+        // a folder compacted into a row stands for it; paths no longer shown are dropped
+        ex.multi = ["src/a".to_string(), "x.txt".to_string(), "gone.txt".to_string()].into();
+        ex.retain_multi();
+        let mut m: Vec<&str> = ex.multi.iter().map(String::as_str).collect();
+        m.sort();
+        assert_eq!(m, ["src/a/b", "x.txt"]);
+    }
+
+    #[test]
+    fn lists_paths_for_dialogs() {
+        let paths: Vec<String> = (0..12).map(|i| format!("f{i}")).collect();
+        assert_eq!(path_list(&paths[..2]), "f0\nf1");
+        assert!(path_list(&paths).ends_with("f9\n...and 2 more"));
+        assert_eq!(parent_of("a/b/c"), "a/b");
+        assert_eq!(parent_of("c"), "");
     }
 
     #[test]
