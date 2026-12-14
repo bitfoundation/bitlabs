@@ -277,7 +277,9 @@ impl App {
             windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p);
             windows_sys::Win32::Graphics::Gdi::ScreenToClient(self.hwnd, &mut p);
         }
-        self.hover_link(p.x, p.y);
+        // the link is in the editor group under the pointer
+        let k = if self.drag.is_none() && self.overlay.is_none() { self.group_at(p.x, p.y).unwrap_or(self.grp.active) } else { self.grp.active };
+        self.with_group(k, |a| a.hover_link(p.x, p.y));
     }
 
     /// Ctrl+click: opens the link under the pointer, if there is one.

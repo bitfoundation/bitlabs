@@ -144,7 +144,11 @@ impl App {
 
     /// Terminal grid area inside `term_area_of`.
     pub fn term_rect_of(&self, editor: bool) -> RECT {
-        let b = self.term_area_of(editor);
+        self.term_rect_in(self.term_area_of(editor))
+    }
+
+    /// Terminal grid area inside terminal area `b`.
+    fn term_rect_in(&self, b: RECT) -> RECT {
         rect(b.left + self.s(20), b.top + self.s(2), b.right - self.s(14), b.bottom - self.s(2))
     }
 
@@ -155,7 +159,12 @@ impl App {
 
     /// Grid size for a terminal in the editor area or the panel; None while that area is hidden.
     fn grid_size_of(&self, editor: bool) -> Option<(usize, usize)> {
-        let r = self.term_rect_of(editor);
+        self.grid_size_in(self.term_area_of(editor))
+    }
+
+    /// Grid size for a terminal shown in terminal area `area`.
+    fn grid_size_in(&self, area: RECT) -> Option<(usize, usize)> {
+        let r = self.term_rect_in(area);
         if rw(&r) <= 0 || rh(&r) <= 0 {
             return None;
         }
@@ -268,9 +277,13 @@ impl App {
                 self.show_editor_terminal(id);
                 return;
             }
-            let back = self.term_editor_prev.clone().and_then(|k| self.tabs.iter().position(|t| t.key == k));
+            let back = self.term_editor_prev.clone().and_then(|k| self.find_tab(&k));
             match back {
-                Some(ti) if ti != self.tab_active => self.activate_tab(ti),
+                Some((g, ti)) if g != self.grp.active || ti != self.tab_active => {
+                    self.activate_tab_in(g, ti);
+                    self.focus = Focus::Main;
+                    self.sync_term_focus();
+                }
                 _ if self.st.sidebar_visible => {
                     self.focus = self.side_focus();
                     self.invalidate();
@@ -279,9 +292,9 @@ impl App {
             }
             return;
         }
-        let in_tab = |a: &App, id: u64| a.terms.iter().any(|t| t.id == id && t.editor) && a.tabs.iter().any(|t| t.key == term_key(id));
+        let in_tab = |a: &App, id: u64| a.terms.iter().any(|t| t.id == id && t.editor) && a.find_tab(&term_key(id)).is_some();
         let last = self.term_editor_last.filter(|&id| in_tab(self, id));
-        let first = || self.tabs.iter().find_map(|t| t.key.strip_prefix("term:").and_then(|n| n.parse().ok())).filter(|&id| in_tab(self, id));
+        let first = || self.all_tabs().into_iter().find_map(|(g, i)| self.group_tabs(g)[i].key.strip_prefix("term:").and_then(|n| n.parse().ok())).filter(|&id| in_tab(self, id));
         match last.or_else(first) {
             Some(id) => self.show_editor_terminal(id),
             None => self.new_editor_terminal(None),
@@ -313,9 +326,7 @@ impl App {
             t.sel = None;
             let key = term_key(t.id);
             // the session is a panel terminal now, so closing the tab keeps it running
-            if let Some(ti) = self.tabs.iter().position(|t| t.key == key) {
-                self.close_tab_now(ti);
-            }
+            self.close_key_now(&key);
         }
         self.term_active = i;
         self.show_terminal(true);
@@ -430,8 +441,8 @@ impl App {
         let Some(t) = self.terms.get(i) else { return };
         if t.editor {
             let key = term_key(t.id);
-            if let Some(ti) = self.tabs.iter().position(|t| t.key == key) {
-                self.close_tab_now(ti); // removes the session too (an explicit kill: not asked)
+            if self.find_tab(&key).is_some() {
+                self.close_key_now(&key); // removes the session too (an explicit kill: not asked)
                 return;
             }
         }
@@ -468,7 +479,7 @@ impl App {
         let mut k = 0;
         while k < self.terms.len() {
             let key = term_key(self.terms[k].id);
-            if self.terms[k].editor && !self.tabs.iter().any(|t| t.key == key) {
+            if self.terms[k].editor && self.find_tab(&key).is_none() {
                 self.remove_term(k);
             } else {
                 k += 1;
@@ -480,6 +491,10 @@ impl App {
     /// becomes active while the editor area has focus takes it, and focus leaves a terminal
     /// tab that is no longer shown.
     pub fn sync_term_focus(&mut self) {
+        // the keyboard follows the active editor group only
+        if self.in_other_group() {
+            return;
+        }
         let shown = self.editor_term().is_some();
         if let MainView::Terminal(id) = self.view {
             self.term_editor_last = Some(id);
@@ -564,8 +579,18 @@ impl App {
     pub fn resize_terminal(&mut self) {
         let panel = if self.terminal_visible() { self.grid_size_of(false) } else { None };
         let editor = self.grid_size_of(true);
-        for t in &mut self.terms {
-            let Some((cols, rows)) = (if t.editor { editor } else { panel }) else { continue };
+        // a terminal in an editor group (shown or in a background tab) fits that group's width
+        let groups: Vec<Option<(usize, usize)>> = (0..self.group_count()).map(|k| self.grid_size_in(self.group_rects(k).2)).collect();
+        let sizes: Vec<Option<(usize, usize)>> = self
+            .terms
+            .iter()
+            .map(|t| match t.editor {
+                true => self.find_tab(&term_key(t.id)).map_or(editor, |(k, _)| groups[k]),
+                false => panel,
+            })
+            .collect();
+        for (t, size) in self.terms.iter_mut().zip(sizes) {
+            let Some((cols, rows)) = size else { continue };
             if t.screen.cols != cols || t.screen.rows != rows {
                 // a shrink pushes top lines into a history that may be full
                 let mark = t.screen.history_mark();
@@ -585,7 +610,13 @@ impl App {
         let mut any = false;
         // only output of a terminal on screen repaints: one in the background (a dev server, a
         // Claude Code session in another tab) must not repaint the window at its output rate
-        let shown = [self.panel_term().filter(|_| self.terminal_visible()), self.editor_term()];
+        let mut shown = vec![self.panel_term().filter(|_| self.terminal_visible()), self.editor_term()];
+        // terminals shown in the other editor groups
+        for k in (0..self.group_count()).filter(|&k| k != self.grp.cur) {
+            if let MainView::Terminal(id) = self.group_shown(k) {
+                shown.push(self.term_index(*id));
+            }
+        }
         let mut more = false;
         for (i, t) in self.terms.iter_mut().enumerate() {
             let mark = t.screen.history_mark();
@@ -758,6 +789,13 @@ impl App {
             (0x41, true, true) => Some(Cmd::ClaudeNew),
             (0x4F, true, true) => Some(Cmd::CodexNew),
             (0x55, true, true) => Some(Cmd::CursorNew),
+            // editor groups: Ctrl+1..4 focus one, Ctrl+Alt+Left / Right move a terminal tab
+            (0x31, true, false) if !alt => Some(Cmd::FocusGroup1),
+            (0x32, true, false) if !alt => Some(Cmd::FocusGroup2),
+            (0x33, true, false) if !alt => Some(Cmd::FocusGroup3),
+            (0x34, true, false) if !alt => Some(Cmd::FocusGroup4),
+            (0x25, true, false) if alt && in_editor => Some(Cmd::MoveEditorLeft),
+            (0x27, true, false) if alt && in_editor => Some(Cmd::MoveEditorRight),
             (0x09, true, false) => Some(Cmd::QuickOpenRecentEditor),
             (0x09, true, true) => Some(Cmd::QuickOpenLeastRecentEditor),
             // Ctrl+W / Ctrl+F4 close a terminal tab like any other tab
@@ -1131,7 +1169,10 @@ impl App {
         let focused = self.focus == Focus::Terminal && self.term_editor_focus && unsafe { GetFocus() } == self.hwnd;
         self.term_find_update(i);
         self.paint_term_session(g, i, true, focused);
-        self.paint_term_find(g, true);
+        // the find widget's box is placed in the active editor group
+        if !self.in_other_group() {
+            self.paint_term_find(g, true);
+        }
     }
 
     fn paint_term_session(&self, g: &Gfx, i: usize, editor: bool, focused: bool) {

@@ -566,6 +566,9 @@ impl App {
 
     /// Puts the file of the active tab at the top of the recently opened files.
     pub fn note_history(&mut self) {
+        if self.in_other_group() {
+            return;
+        }
         let Some(rel) = self.tabs.get(self.tab_active).and_then(|t| tab_file(&t.key)).map(String::from) else { return };
         self.load_history();
         let h = &mut self.qo.history;
