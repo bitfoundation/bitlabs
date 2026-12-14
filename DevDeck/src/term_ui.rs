@@ -579,15 +579,17 @@ impl App {
     pub fn resize_terminal(&mut self) {
         let panel = if self.terminal_visible() { self.grid_size_of(false) } else { None };
         let editor = self.grid_size_of(true);
-        // a terminal shown in an editor group fits that group's width
-        let shown: Vec<(u64, Option<(usize, usize)>)> = (0..self.group_count())
-            .filter_map(|k| match self.group_shown(k) {
-                MainView::Terminal(id) => Some((*id, self.grid_size_in(self.group_rects(k).2))),
-                _ => None,
+        // a terminal in an editor group (shown or in a background tab) fits that group's width
+        let groups: Vec<Option<(usize, usize)>> = (0..self.group_count()).map(|k| self.grid_size_in(self.group_rects(k).2)).collect();
+        let sizes: Vec<Option<(usize, usize)>> = self
+            .terms
+            .iter()
+            .map(|t| match t.editor {
+                true => self.find_tab(&term_key(t.id)).map_or(editor, |(k, _)| groups[k]),
+                false => panel,
             })
             .collect();
-        for t in &mut self.terms {
-            let size = if t.editor { shown.iter().find(|(id, _)| *id == t.id).map_or(editor, |s| s.1) } else { panel };
+        for (t, size) in self.terms.iter_mut().zip(sizes) {
             let Some((cols, rows)) = size else { continue };
             if t.screen.cols != cols || t.screen.rows != rows {
                 // a shrink pushes top lines into a history that may be full

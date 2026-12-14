@@ -158,14 +158,16 @@ impl App {
     /// Like `open_tab` with `pin`, but a preview tab stays open next to the new tab instead
     /// of being replaced (for terminals, which aren't "the next file").
     pub fn open_tab_beside(&mut self, key: String) -> bool {
+        // the preview tab is found again by its key afterwards: opening `key` can activate
+        // another group, where the index means another tab
         let old = self.tab_active;
-        let preview = self.tabs.get(old).map(|t| t.preview).unwrap_or(false);
-        if preview {
+        let preview = self.tabs.get(old).filter(|t| t.preview).map(|t| t.key.clone());
+        if preview.is_some() {
             self.tabs[old].preview = false;
         }
         let found = self.open_tab(key, true);
-        if preview {
-            if let Some(t) = self.tabs.get_mut(old) {
+        if let Some((k, i)) = preview.and_then(|p| self.find_tab(&p)) {
+            if let Some(t) = self.group_tab_mut(k, i) {
                 t.preview = true;
             }
         }

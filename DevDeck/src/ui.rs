@@ -3824,8 +3824,18 @@ impl App {
         self.show_menu(x, self.l.title.bottom, items, m);
     }
 
+    /// True when `x`, `y` is over another editor group than the one in `App`: a button pressed
+    /// elsewhere and released there must not act on this group's tab or view with the index or
+    /// position of the other group's (the press is what activates a group).
+    fn over_other_group(&self, x: i32, y: i32) -> bool {
+        self.group_at(x, y).is_some_and(|k| k != self.grp.cur)
+    }
+
     /// Middle click closes a tab.
     pub fn on_mbutton_up(&mut self, x: i32, y: i32) {
+        if self.over_other_group(x, y) {
+            return;
+        }
         if let Hit::Tab(i) | Hit::TabClose(i) = self.hit_test(x, y) {
             // hits are from the last paint: a tab closed since may be gone
             if self.tabs.get(i).is_some_and(|t| !t.pinned) {
@@ -3855,7 +3865,7 @@ impl App {
         self.hide_tip();
         // behind a dialog or picker nothing has a menu: one of its actions could open another
         // dialog in place of this one, whose answer would then be lost
-        if self.overlay.is_some() {
+        if self.overlay.is_some() || self.over_other_group(x, y) {
             return;
         }
         self.wrap_update();
