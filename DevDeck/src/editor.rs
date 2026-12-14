@@ -1565,9 +1565,9 @@ impl App {
         self.tab_file(i).map(|f| f.ed.dirty()).unwrap_or(false)
     }
 
-    /// Keys of the tabs with unsaved changes.
+    /// Keys of the tabs with unsaved changes, in every editor group.
     pub fn dirty_tab_keys(&self) -> Vec<String> {
-        (0..self.tabs.len()).filter(|&i| self.tab_dirty(i)).map(|i| self.tabs[i].key.clone()).collect()
+        self.all_tabs().into_iter().filter(|&(g, i)| self.group_tab_dirty(g, i)).map(|(g, i)| self.group_tabs(g)[i].key.clone()).collect()
     }
 
     /// Saves tab `i`; false (with an error toast) when it failed. Unless `force`, a file
@@ -1632,9 +1632,10 @@ impl App {
         self.save_tab(i, false);
     }
 
+    /// "File: Save All": the tabs of every editor group.
     pub fn save_all(&mut self) {
-        for i in 0..self.tabs.len() {
-            if self.tab_dirty(i) && !self.save_tab(i, false) {
+        for (g, i) in self.all_tabs() {
+            if self.group_tab_dirty(g, i) && !self.with_group(g, |a| a.save_tab(i, false)) {
                 return;
             }
         }
@@ -1677,8 +1678,10 @@ impl App {
             return;
         }
         let (message, save) = if keys.len() == 1 {
-            let i = self.tabs.iter().position(|t| t.key == keys[0]).unwrap_or(0);
-            let name = self.tab_file(i).map(|f| f.title.clone()).unwrap_or_default();
+            let name = match self.find_tab(&keys[0]).map(|(g, i)| self.group_view(g, i)) {
+                Some(MainView::File(f)) => f.title.clone(),
+                _ => String::new(),
+            };
             (format!("Do you want to save the changes you made to {name}?"), "Save")
         } else {
             (format!("Do you want to save the changes to the following {} files?", keys.len()), "Save All")
@@ -1691,12 +1694,13 @@ impl App {
         };
         self.confirm(&message, &detail, &[save, "Don't Save"], move |a, choice| {
             for k in &keys {
-                let Some(i) = a.tabs.iter().position(|t| &t.key == k) else { continue };
+                // the tab may be in another editor group
+                let Some((g, i)) = a.find_tab(k) else { continue };
                 if choice == 0 {
-                    if !a.save_tab(i, false) {
+                    if !a.with_group(g, |a| a.save_tab(i, false)) {
                         return;
                     }
-                } else if let Some(f) = a.tab_file_mut(i) {
+                } else if let MainView::File(f) = a.group_view_mut(g, i) {
                     f.mark_clean();
                 }
             }

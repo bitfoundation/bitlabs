@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Split editor
+
+- Editor groups, like VS Code: the editor area splits into groups side by side, each with its own tabs in the title
+  bar above it, so two or more tabs show at once. *View: Split Editor* (`Ctrl+\`), *Split Right* / *Split Left* in
+  a tab's menu, or dragging a tab onto the left / right quarter of a group moves it into a new group; dragging it onto
+  another group moves it there. *Move into Left / Right Group* (`Ctrl+Alt+Left` / `Ctrl+Alt+Right`), *Focus First
+  ... Fourth Editor Group* (`Ctrl+1` ... `Ctrl+4`), *Focus Next / Previous Editor Group*, *Close Editor Group*,
+  *Join All Editor Groups* and *Reset Editor Group Sizes*. The line between two groups resizes them (double-click
+  sizes them evenly). A tab is shown in one group at a time; closing a group's last tab closes the group.
+
 ## 0.27.0
 
 ### Explorer

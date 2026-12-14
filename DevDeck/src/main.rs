@@ -17,6 +17,7 @@ mod fuzzy;
 mod git;
 mod glob;
 mod graph;
+mod groups;
 mod history;
 mod link;
 mod quickdiff;
@@ -498,7 +499,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_MOUSEMOVE => {
             let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
             TrackMouseEvent(&mut tme);
-            with_app(hwnd, |a| a.on_mouse_move(lo(lp), hi(lp)));
+            with_app(hwnd, |a| a.route_mouse_move(lo(lp), hi(lp)));
             0
         }
         WM_MOUSELEAVE => {
@@ -513,7 +514,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let mut p = POINT { x: 0, y: 0 };
                 GetCursorPos(&mut p);
                 ScreenToClient(hwnd, &mut p);
-                let cur = with_app(hwnd, |a| a.cursor_for(p.x, p.y)).flatten();
+                let cur = with_app(hwnd, |a| a.route_cursor(p.x, p.y)).flatten();
                 if let Some(c) = cur {
                     SetCursor(LoadCursorW(null_mut(), c));
                     return 1;
@@ -523,7 +524,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_LBUTTONDOWN => {
             let (ctrl, shift) = ((wp & 0x0008usize) != 0, (wp & 0x0004usize) != 0);
-            with_app(hwnd, |a| a.on_lbutton_down(lo(lp), hi(lp), ctrl, shift));
+            with_app(hwnd, |a| {
+                // a click in another editor group makes it the active one first
+                a.focus_group_at(lo(lp), hi(lp));
+                a.on_lbutton_down(lo(lp), hi(lp), ctrl, shift)
+            });
             0
         }
         WM_LBUTTONUP => {
@@ -544,13 +549,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_LBUTTONDBLCLK => {
             let (ctrl, shift) = ((wp & 0x0008usize) != 0, (wp & 0x0004usize) != 0);
-            with_app(hwnd, |a| a.on_dblclick(lo(lp), hi(lp), ctrl, shift));
+            with_app(hwnd, |a| {
+                a.focus_group_at(lo(lp), hi(lp));
+                a.on_dblclick(lo(lp), hi(lp), ctrl, shift)
+            });
             0
         }
         // the middle and right buttons go to an application in a terminal that tracks the mouse
         WM_MBUTTONDOWN | WM_RBUTTONDOWN => {
             let button = if msg == WM_MBUTTONDOWN { 1 } else { 2 };
-            with_app(hwnd, |a| a.term_mouse_button(lo(lp), hi(lp), button, true, (wp & 0x0004usize) != 0));
+            with_app(hwnd, |a| {
+                a.focus_group_at(lo(lp), hi(lp));
+                a.term_mouse_button(lo(lp), hi(lp), button, true, (wp & 0x0004usize) != 0)
+            });
             0
         }
         WM_MBUTTONUP => {
@@ -575,7 +586,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             ScreenToClient(hwnd, &mut p);
             let horizontal = msg == WM_MOUSEHWHEEL || (wp & 0x0004usize) != 0;
             let delta = if msg == WM_MOUSEHWHEEL { -delta } else { delta };
-            with_app(hwnd, |a| a.on_wheel(p.x, p.y, delta, horizontal));
+            with_app(hwnd, |a| a.route_wheel(p.x, p.y, delta, horizontal));
             0
         }
         WM_KEYUP if wp as u16 == VK_CONTROL => {

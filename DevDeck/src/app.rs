@@ -338,6 +338,8 @@ pub enum Sash {
     Graph,
     Branches,
     Output,
+    /// The line between editor group `.0` and the next one.
+    Group(usize),
 }
 
 /// Size of the bottom panel (Output / Terminal).
@@ -478,6 +480,10 @@ pub struct Layout {
     pub branches: RECT,
     pub graph_header: RECT,
     pub graph: RECT,
+    /// The editor area: all the editor groups, and their tab strips in the title bar.
+    pub editor: RECT,
+    pub editor_header: RECT,
+    /// The current editor group (see `groups.rs`): its area, tab strip and body.
     pub main: RECT,
     pub main_header: RECT,
     pub main_body: RECT,
@@ -489,7 +495,7 @@ pub struct Layout {
 impl Default for Layout {
     fn default() -> Self {
         let z = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-        Layout { titlebar: z, captions: z, activity: z, sidebar: z, title: z, changes_header: z, explorer_header: z, explorer: z, search: z, edit: z, button: z, changes: z, branches_header: z, branches: z, graph_header: z, graph: z, main: z, main_header: z, main_body: z, output: z, output_body: z, status: z }
+        Layout { titlebar: z, captions: z, activity: z, sidebar: z, title: z, changes_header: z, explorer_header: z, explorer: z, search: z, edit: z, button: z, changes: z, branches_header: z, branches: z, graph_header: z, graph: z, editor: z, editor_header: z, main: z, main_header: z, main_body: z, output: z, output_body: z, status: z }
     }
 }
 
@@ -609,6 +615,18 @@ cmds! {
     QuickOpenRecentEditor => "View: Quick Open Previous Recently Used Editor in Group", "Ctrl+Tab";
     QuickOpenLeastRecentEditor => "View: Quick Open Least Recently Used Editor in Group", "Ctrl+Shift+Tab";
     ReopenClosedEditor => "View: Reopen Closed Editor", "Ctrl+Shift+T";
+    SplitEditor => "View: Split Editor", "Ctrl+\\";
+    MoveEditorLeft => "View: Move Editor into Left Group", "Ctrl+Alt+Left";
+    MoveEditorRight => "View: Move Editor into Right Group", "Ctrl+Alt+Right";
+    FocusGroup1 => "View: Focus First Editor Group", "Ctrl+1";
+    FocusGroup2 => "View: Focus Second Editor Group", "Ctrl+2";
+    FocusGroup3 => "View: Focus Third Editor Group", "Ctrl+3";
+    FocusGroup4 => "View: Focus Fourth Editor Group", "Ctrl+4";
+    FocusNextGroup => "View: Focus Next Editor Group", "";
+    FocusPrevGroup => "View: Focus Previous Editor Group", "";
+    CloseGroup => "View: Close Editor Group", "";
+    JoinAllGroups => "View: Join All Editor Groups", "";
+    EvenGroupSizes => "View: Reset Editor Group Sizes", "";
     TogglePanelMax => "View: Toggle Maximized Panel", "Ctrl+Shift+M";
     PanelRestore => "View: Restore Panel Size", "";
     PanelFullWidth => "View: Panel Full Width", "";
@@ -730,6 +748,9 @@ pub struct App {
     /// Closed tabs "Reopen Closed Editor" can bring back.
     pub reopen: crate::tabs::Reopen,
     pub tab_active: usize,
+    /// Editor groups (the editor area split side by side); `tabs`, `view` and the other
+    /// editor fields hold the state of `grp.cur`.
+    pub grp: crate::groups::Groups,
     pub view_gen: u64,
     pub ops: Vec<String>,
     pub spin: u32,
@@ -906,6 +927,7 @@ impl App {
             tabs: Vec::new(),
             reopen: Default::default(),
             tab_active: 0,
+            grp: Default::default(),
             view_gen: 0,
             ops: Vec::new(),
             spin: 0,
@@ -1155,6 +1177,7 @@ impl App {
         self.branch_anchor = None;
         self.graph_sel = None;
         self.hist = Default::default();
+        self.reset_groups();
         self.tabs.clear();
         self.tab_active = 0;
         self.prune_editor_terms();
@@ -1229,7 +1252,7 @@ impl App {
                         self.rebuild_explorer();
                     }
                     // no status refresh follows here, so open files are reloaded directly
-                    self.reload_text_view_if_changed();
+                    self.each_group(|a| a.reload_text_view_if_changed());
                 }
             }
             return;
@@ -1299,80 +1322,10 @@ impl App {
                 JobResult::Search { gen, query, files, capped } => self.on_search_done(gen, query, files, capped),
                 JobResult::SearchUpdate(u) => self.on_search_update(u),
                 JobResult::View { gen, view, keep_scroll } => {
-                    // route the result to the tab that asked for it (it may be in the background now)
-                    let Some(ti) = self.tabs.iter().position(|t| t.gen == gen) else { continue };
-                    let view = self.prepare_diff_view(ti, view);
-                    // a line typed in Quick Open ("app.rs:120") for the file loading in this tab
-                    let goto = self.take_pending_goto(gen);
-                    let mut view = view;
-                    if ti != self.tab_active {
-                        let t = &mut self.tabs[ti];
-                        // the tab was edited since the reload started: keep the edits
-                        if matches!(&t.view, MainView::File(f) if f.ed.dirty()) {
-                            continue;
-                        }
-                        // a reload of a clean file is an undo step of its view (editor.rs)
-                        if let (true, MainView::File(old), MainView::File(new)) = (keep_scroll, &mut t.view, &mut view) {
-                            if old.reload_from(new) {
-                                continue;
-                            }
-                        }
-                        if !keep_scroll {
-                            t.scroll = 0;
-                            t.hscroll = 0;
-                        }
-                        t.view = view;
-                        continue;
-                    }
-                    // a reload never replaces unsaved edits, whatever it found (the file may be
-                    // gone or too large now); Save asks before overwriting
-                    if keep_scroll && matches!(&self.view, MainView::File(o) if o.ed.dirty()) {
-                        continue;
-                    }
-                    if keep_scroll {
-                        // like VS Code, the reload of a clean file is an undo step: Ctrl+Z brings
-                        // back the text it replaced, and the caret and scroll stay
-                        if let (MainView::File(old), MainView::File(new)) = (&mut self.view, &mut view) {
-                            if old.reload_from(new) {
-                                self.clamp_scroll(Area::Main);
-                                self.invalidate();
-                                continue;
-                            }
-                        }
-                        if let (MainView::File(old), MainView::File(new)) = (&self.view, &mut view) {
-                            // the caret stays where it was
-                            if old.path == new.path && old.ed.editable && new.ed.editable {
-                                let clamp = |p: crate::editor::Pos| {
-                                    let l = p.0.min(new.lines.len() - 1);
-                                    (l, p.1.min(crate::editor::char_len(&new.lines[l])))
-                                };
-                                new.ed.cur = clamp(old.ed.cur);
-                                new.ed.anchor = clamp(old.ed.anchor);
-                            }
-                        }
-                    } else {
-                        self.scroll[Area::Main as usize] = 0;
-                        self.hscroll = 0;
-                    }
-                    // the selections are row numbers: they only mean the same lines in the very
-                    // same diff (a refresh that changed nothing). After staging lines, or in
-                    // compact mode, the rows hold other lines, which S / U / Revert would act on
-                    let same = matches!((&self.view, &view), (MainView::Diff(o), MainView::Diff(n)) if o.path == n.path && o.kind == n.kind && o.rows == n.rows && o.fd == n.fd);
-                    let (prev_sel, prev_tsel) = if let MainView::Diff(d) = &self.view { (d.sel, d.tsel) } else { (None, None) };
-                    self.view = view;
-                    if keep_scroll && same {
-                        if let MainView::Diff(d) = &mut self.view {
-                            d.sel = prev_sel;
-                            d.tsel = prev_tsel;
-                        }
-                    }
-                    if let Some((l, c)) = goto {
-                        self.goto_line(l, c);
-                    }
-                    // a match opened from the Search view
-                    self.take_search_pending(gen);
-                    // a tab reopened with Ctrl+Shift+T
-                    self.take_reopen_pending(gen);
+                    // route the result to the tab that asked for it (it may be in the background
+                    // now, or in another editor group)
+                    let Some((g, ti)) = self.find_tab_by(|t| t.gen == gen) else { continue };
+                    self.with_group(g, |a| a.on_view_loaded(ti, gen, view, keep_scroll));
                 }
                 JobResult::Op { title, root, result, then, on_err } => {
                     if let Some(i) = self.ops.iter().position(|t| *t == title) {
@@ -1409,6 +1362,82 @@ impl App {
         self.invalidate();
     }
 
+    /// A view load finished for tab `ti` of the current group (the load with `gen`).
+    fn on_view_loaded(&mut self, ti: usize, gen: u64, view: MainView, keep_scroll: bool) {
+        let view = self.prepare_diff_view(ti, view);
+        // a line typed in Quick Open ("app.rs:120") for the file loading in this tab
+        let goto = self.take_pending_goto(gen);
+        let mut view = view;
+        if ti != self.tab_active {
+            let t = &mut self.tabs[ti];
+            // the tab was edited since the reload started: keep the edits
+            if matches!(&t.view, MainView::File(f) if f.ed.dirty()) {
+                return;
+            }
+            // a reload of a clean file is an undo step of its view (editor.rs)
+            if let (true, MainView::File(old), MainView::File(new)) = (keep_scroll, &mut t.view, &mut view) {
+                if old.reload_from(new) {
+                    return;
+                }
+            }
+            if !keep_scroll {
+                t.scroll = 0;
+                t.hscroll = 0;
+            }
+            t.view = view;
+            return;
+        }
+        // a reload never replaces unsaved edits, whatever it found (the file may be
+        // gone or too large now); Save asks before overwriting
+        if keep_scroll && matches!(&self.view, MainView::File(o) if o.ed.dirty()) {
+            return;
+        }
+        if keep_scroll {
+            // like VS Code, the reload of a clean file is an undo step: Ctrl+Z brings
+            // back the text it replaced, and the caret and scroll stay
+            if let (MainView::File(old), MainView::File(new)) = (&mut self.view, &mut view) {
+                if old.reload_from(new) {
+                    self.clamp_scroll(Area::Main);
+                    self.invalidate();
+                    return;
+                }
+            }
+            if let (MainView::File(old), MainView::File(new)) = (&self.view, &mut view) {
+                // the caret stays where it was
+                if old.path == new.path && old.ed.editable && new.ed.editable {
+                    let clamp = |p: crate::editor::Pos| {
+                        let l = p.0.min(new.lines.len() - 1);
+                        (l, p.1.min(crate::editor::char_len(&new.lines[l])))
+                    };
+                    new.ed.cur = clamp(old.ed.cur);
+                    new.ed.anchor = clamp(old.ed.anchor);
+                }
+            }
+        } else {
+            self.scroll[Area::Main as usize] = 0;
+            self.hscroll = 0;
+        }
+        // the selections are row numbers: they only mean the same lines in the very
+        // same diff (a refresh that changed nothing). After staging lines, or in
+        // compact mode, the rows hold other lines, which S / U / Revert would act on
+        let same = matches!((&self.view, &view), (MainView::Diff(o), MainView::Diff(n)) if o.path == n.path && o.kind == n.kind && o.rows == n.rows && o.fd == n.fd);
+        let (prev_sel, prev_tsel) = if let MainView::Diff(d) = &self.view { (d.sel, d.tsel) } else { (None, None) };
+        self.view = view;
+        if keep_scroll && same {
+            if let MainView::Diff(d) = &mut self.view {
+                d.sel = prev_sel;
+                d.tsel = prev_tsel;
+            }
+        }
+        if let Some((l, c)) = goto {
+            self.goto_line(l, c);
+        }
+        // a match opened from the Search view
+        self.take_search_pending(gen);
+        // a tab reopened with Ctrl+Shift+T
+        self.take_reopen_pending(gen);
+    }
+
     fn apply_status(&mut self, mut s: Status, refs: Vec<RefInfo>, stashes: Vec<Stash>) {
         let first = self.repo.as_ref().map(|r| !r.loaded).unwrap_or(false);
         crate::scm::regroup_untracked(&mut s, self.st.untracked_separate);
@@ -1443,9 +1472,11 @@ impl App {
         if self.explorer_active() {
             self.rebuild_explorer();
         }
-        self.reload_text_view_if_changed();
-        // the index may have changed: the editor's change markers compare against it again
-        self.qd.stale = true;
+        self.each_group(|a| {
+            a.reload_text_view_if_changed();
+            // the index may have changed: the editor's change markers compare against it again
+            a.qd.stale = true;
+        });
         let r = self.repo.as_ref().unwrap();
         let mut key = format!("{:?}|{:?}|{:?}|{}", r.status.head, r.status.branch, r.status.upstream, self.st.graph_all);
         for rf in &r.refs {
@@ -1466,7 +1497,13 @@ impl App {
                 return;
             }
         }
-        // live-update the open change diff
+        // live-update the open change diffs
+        self.each_group(|a| a.live_update_change_view());
+    }
+
+    /// The status changed: the change diff shown follows it (to its new group when the file
+    /// was staged or unstaged), or says there are no changes left.
+    fn live_update_change_view(&mut self) {
         let current = match &self.view {
             MainView::Diff(d) if d.kind != DiffKind::Commit && d.back.is_none() => d.change.clone(),
             MainView::File(f) => f.change.clone(),
@@ -1481,7 +1518,7 @@ impl App {
             match still {
                 Some(f) => {
                     let key = format!("change:{}:{}", group_id(f.group), f.path);
-                    if f.group != c.group && !self.tabs.iter().any(|t| t.key == key) {
+                    if f.group != c.group && self.find_tab(&key).is_none() {
                         if let Some(t) = self.tabs.get_mut(self.tab_active) {
                             t.key = key;
                         }
@@ -2975,10 +3012,16 @@ impl App {
         let claude = crate::term::CLAUDE.find().is_some();
         let codex = crate::term::CODEX.find().is_some();
         let cursor = crate::term::CURSOR.find().is_some();
+        let groups = self.group_count();
         let installed = |c: &Cmd| match c {
             Cmd::ClaudeOpen | Cmd::ClaudeNew => claude,
             Cmd::CodexOpen | Cmd::CodexNew => codex,
             Cmd::CursorOpen | Cmd::CursorNew => cursor,
+            // the editor group commands that need several groups
+            Cmd::FocusNextGroup | Cmd::FocusPrevGroup | Cmd::CloseGroup | Cmd::JoinAllGroups | Cmd::EvenGroupSizes => groups > 1,
+            Cmd::FocusGroup2 => groups > 1,
+            Cmd::FocusGroup3 => groups > 2,
+            Cmd::FocusGroup4 => groups > 3,
             _ => true,
         };
         let available: Vec<&(Cmd, &str, &str)> = COMMANDS.iter().filter(|(c, _, _)| *c != Cmd::Palette && installed(c)).collect();
@@ -3020,6 +3063,10 @@ impl App {
         if self.editor_cmd(c) {
             return;
         }
+        // editor groups (groups.rs) work with or without a folder
+        if self.group_exec(c) {
+            return;
+        }
         let needs_repo = !matches!(c, Cmd::Palette | Cmd::OpenFolder | Cmd::OpenRecent | Cmd::NewWindow | Cmd::Clone | Cmd::Init | Cmd::ToggleOutput | Cmd::CloseEditor | Cmd::CloseOtherEditors | Cmd::CloseAllEditors | Cmd::KeepEditor | Cmd::PinEditor | Cmd::UnpinEditor | Cmd::NextEditor | Cmd::PrevEditor | Cmd::TogglePanelMax | Cmd::PanelRestore | Cmd::PanelFullWidth | Cmd::PanelFullHeight | Cmd::PanelFullScreen | Cmd::ToggleGraphSection | Cmd::ToggleBranchesSection | Cmd::ToggleTheme | Cmd::ToggleSidebar | Cmd::ShowExplorer | Cmd::ShowScm | Cmd::ToggleSidebarPos | Cmd::ToggleTreeView | Cmd::SearchToggleTree | Cmd::About | Cmd::ClearOutput | Cmd::ToggleInline | Cmd::ToggleCompact | Cmd::NextChange | Cmd::PrevChange | Cmd::ConfigureUser | Cmd::ToggleTerminal | Cmd::NewTerminal | Cmd::NewTerminalEditor | Cmd::ToggleEditorTerminal | Cmd::MoveTerminalToEditor | Cmd::MoveTerminalToPanel | Cmd::KillTerminal | Cmd::FocusNextTerminal | Cmd::FocusPrevTerminal | Cmd::RenameTerminal | Cmd::SelectShell | Cmd::ClearTerminal | Cmd::Find | Cmd::Replace | Cmd::FindNext | Cmd::FindPrev | Cmd::FindNextSel | Cmd::FindPrevSel | Cmd::ReplaceAll | Cmd::ToggleWordWrap | Cmd::AskBeforePublish | Cmd::AskBeforeSync | Cmd::AskBeforeSmartCommit);
         // the editor tab commands work without a folder too
         let needs_repo = needs_repo && !matches!(c, Cmd::QuickOpenRecentEditor | Cmd::QuickOpenLeastRecentEditor | Cmd::ReopenClosedEditor);
@@ -3030,6 +3077,8 @@ impl App {
             return;
         }
         match c {
+            // run by `group_exec` above
+            Cmd::SplitEditor | Cmd::MoveEditorLeft | Cmd::MoveEditorRight | Cmd::FocusGroup1 | Cmd::FocusGroup2 | Cmd::FocusGroup3 | Cmd::FocusGroup4 | Cmd::FocusNextGroup | Cmd::FocusPrevGroup | Cmd::CloseGroup | Cmd::JoinAllGroups | Cmd::EvenGroupSizes => {}
             // run by `scm_exec` above
             Cmd::CommitSignedOff | Cmd::CommitAllSignedOff | Cmd::CommitNoVerify | Cmd::CommitEmpty | Cmd::ToggleAutofetch | Cmd::ToggleInputValidation | Cmd::ToggleUntrackedSeparate | Cmd::ToggleBranchProtection | Cmd::StageAllUntracked | Cmd::DiscardAllUntracked => {}
             Cmd::Palette => self.palette(),
@@ -3170,7 +3219,7 @@ impl App {
             }
             Cmd::CloseEditor => self.close_active_tab(),
             Cmd::CloseOtherEditors => self.close_other_tabs(self.tab_active),
-            Cmd::CloseAllEditors => self.close_all_tabs(),
+            Cmd::CloseAllEditors => self.close_all_editors(),
             Cmd::KeepEditor => self.keep_tab(self.tab_active),
             Cmd::PinEditor => self.set_tab_pinned(self.tab_active, true),
             Cmd::UnpinEditor => self.set_tab_pinned(self.tab_active, false),
@@ -3195,12 +3244,15 @@ impl App {
                 self.st.inline_diff = !self.st.inline_diff;
                 self.st.save();
                 self.rebuild_rows();
+                // the diffs shown in the other editor groups follow
+                self.each_group(|a| a.sync_diff_layout());
             }
             Cmd::ToggleCompact => {
                 self.st.compact_diff = !self.st.compact_diff;
                 self.st.save();
                 self.rebuild_rows();
                 self.clamp_scroll(Area::Main);
+                self.each_group(|a| a.sync_diff_layout());
             }
             Cmd::ToggleGraphAll => {
                 self.st.graph_all = !self.st.graph_all;
@@ -3213,7 +3265,10 @@ impl App {
             Cmd::GraphSearch => self.search_graph(),
             Cmd::GraphClearSearch => self.set_graph_search(None),
             Cmd::CompareRefs => self.compare_refs(),
-            Cmd::ToggleIgnoreWs => self.toggle_ignore_ws(),
+            Cmd::ToggleIgnoreWs => {
+                self.toggle_ignore_ws();
+                self.each_group(|a| a.sync_diff_layout());
+            }
             Cmd::ShowNextChange => self.qd_show_change(1),
             Cmd::ShowPrevChange => self.qd_show_change(-1),
             Cmd::NextChange => self.goto_change(1),

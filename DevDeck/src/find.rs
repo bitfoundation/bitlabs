@@ -1549,7 +1549,8 @@ impl App {
     /// The widget is shown: open, the active view is a file and the editor area is shown (not
     /// covered by a maximized panel).
     pub fn find_visible(&self) -> bool {
-        self.find.open && matches!(self.view, MainView::File(_)) && rh(&self.l.main_body) > self.s(60)
+        // the widget (and its boxes) belongs to the active editor group
+        self.find.open && !self.in_other_group() && matches!(self.view, MainView::File(_)) && rh(&self.l.main_body) > self.s(60)
     }
 
     fn find_editable(&self) -> bool {

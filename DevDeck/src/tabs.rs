@@ -67,7 +67,7 @@ pub struct EditorTab {
 }
 
 /// A number that grows each time a tab is made active.
-fn next_use() -> u64 {
+pub fn next_use() -> u64 {
     static USE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     USE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
@@ -110,7 +110,16 @@ impl App {
     /// refreshed; returns true, so the caller doesn't load it again), else the preview tab
     /// (replaced), else a new tab after the active one. The caller then fills `self.view`.
     pub fn open_tab(&mut self, key: String, pin: bool) -> bool {
-        if let Some(i) = self.tabs.iter().position(|t| t.key == key) {
+        // a tab is in one group: one open in another group is activated there (like VS Code's
+        // workbench.editor.revealIfOpen)
+        let found = self.find_tab(&key);
+        // (while another group is in `App` the active group can't change: a tab open elsewhere
+        // is left where it is rather than opened twice)
+        if found.is_some_and(|(k, _)| self.in_other_group() && k != self.grp.cur) {
+            return true;
+        }
+        if let Some((k, i)) = found {
+            self.set_active_group(k);
             self.activate_tab(i);
             if pin {
                 self.tabs[i].preview = false;
@@ -204,7 +213,7 @@ impl App {
 
     /// Brings the active view up to date after it was in the background: working tree diffs
     /// are reloaded (keeping the scroll position), other diffs follow the inline setting.
-    fn refresh_tab_view(&mut self) {
+    pub(crate) fn refresh_tab_view(&mut self) {
         let change = match &self.view {
             MainView::Diff(d) if d.kind != DiffKind::Commit && d.back.is_none() => d.change.clone(),
             MainView::File(f) => f.change.clone(),
@@ -222,10 +231,10 @@ impl App {
         self.reload_text_view_if_changed();
     }
 
-    /// Tab `i` is a terminal whose shell or coding agent still runs.
-    fn tab_term_running(&self, i: usize) -> bool {
-        match self.tabs.get(i).map(|_| self.tab_view(i)) {
-            Some(MainView::Terminal(id)) => self.term_index(*id).is_some_and(|k| self.terms[k].exited.is_none()),
+    /// Tab `i` of group `g` is a terminal whose shell or coding agent still runs.
+    fn tab_term_running(&self, g: usize, i: usize) -> bool {
+        match self.group_view(g, i) {
+            MainView::Terminal(id) => self.term_index(*id).is_some_and(|k| self.terms[k].exited.is_none()),
             _ => false,
         }
     }
@@ -234,7 +243,7 @@ impl App {
     /// process still runs asks first: Ctrl+W is also "delete word" in many prompts, and closing
     /// kills a coding agent's session. False when it asked (`then` runs on Terminate).
     fn confirm_kill(&mut self, keys: &[String], then: impl FnOnce(&mut App) + 'static) -> bool {
-        let n = keys.iter().filter(|k| self.tabs.iter().position(|t| &t.key == *k).is_some_and(|i| self.tab_term_running(i))).count();
+        let n = keys.iter().filter(|k| self.find_tab(k).is_some_and(|(g, i)| self.tab_term_running(g, i))).count();
         if n == 0 {
             return true;
         }
@@ -247,21 +256,13 @@ impl App {
     pub fn close_tab(&mut self, i: usize) {
         if let Some(key) = self.tabs.get(i).map(|t| t.key.clone()) {
             let k = key.clone();
-            if !self.confirm_kill(&[key], move |a| {
-                if let Some(i) = a.tabs.iter().position(|t| t.key == k) {
-                    a.close_tab_now(i);
-                }
-            }) {
+            if !self.confirm_kill(&[key], move |a| a.close_key_now(&k)) {
                 return;
             }
         }
         if self.tab_dirty(i) {
             let key = self.tabs[i].key.clone();
-            self.confirm_unsaved(vec![key.clone()], move |a| {
-                if let Some(i) = a.tabs.iter().position(|t| t.key == key) {
-                    a.close_tab_now(i);
-                }
-            });
+            self.confirm_unsaved(vec![key.clone()], move |a| a.close_key_now(&key));
             return;
         }
         self.close_tab_now(i);
@@ -280,24 +281,7 @@ impl App {
         self.remember_closed(i);
         if i == self.tab_active {
             self.tabs.remove(i);
-            if self.tabs.is_empty() {
-                self.tab_active = 0;
-                self.view = MainView::Empty;
-                self.scroll[Area::Main as usize] = 0;
-                self.hscroll = 0;
-            } else {
-                // like VS Code (workbench.editor.focusRecentEditorAfterClose): the most
-                // recently used tab takes over
-                let n = (0..self.tabs.len()).max_by_key(|&k| self.tabs[k].used).unwrap_or(0);
-                let t = &mut self.tabs[n];
-                t.used = next_use();
-                self.view = std::mem::replace(&mut t.view, MainView::Empty);
-                self.scroll[Area::Main as usize] = t.scroll;
-                self.hscroll = t.hscroll;
-                self.tab_active = n;
-                self.refresh_tab_view();
-                self.explorer_auto_reveal();
-            }
+            self.activate_recent_tab();
         } else {
             self.tabs.remove(i);
             if i < self.tab_active {
@@ -309,19 +293,56 @@ impl App {
         }
         self.sync_term_focus();
         self.clamp_scroll(Area::Main);
+        // closing the last tab of a group closes the group
+        self.note_group_emptied();
+        self.prune_empty_groups();
         self.invalidate();
+    }
+
+    /// The active tab was taken out of the strip: the most recently used tab takes over (like
+    /// VS Code's workbench.editor.focusRecentEditorAfterClose), or the group shows nothing.
+    pub(crate) fn activate_recent_tab(&mut self) {
+        if self.tabs.is_empty() {
+            self.tab_active = 0;
+            self.view = MainView::Empty;
+            self.scroll[Area::Main as usize] = 0;
+            self.hscroll = 0;
+            return;
+        }
+        let n = (0..self.tabs.len()).max_by_key(|&k| self.tabs[k].used).unwrap_or(0);
+        let t = &mut self.tabs[n];
+        t.used = next_use();
+        self.view = std::mem::replace(&mut t.view, MainView::Empty);
+        self.scroll[Area::Main as usize] = t.scroll;
+        self.hscroll = t.hscroll;
+        self.tab_active = n;
+        self.refresh_tab_view();
+        self.explorer_auto_reveal();
+    }
+
+    /// Closes the tab with `key`, in whichever group it is (unsaved changes are dropped).
+    pub fn close_key_now(&mut self, key: &str) {
+        if let Some((g, i)) = self.find_tab(key) {
+            self.with_group(g, |a| a.close_tab_now(i));
+            self.prune_empty_groups();
+        }
     }
 
     /// `Ctrl+W` / `Ctrl+F4`: closes the active tab unless it is pinned (like VS Code, a pinned
     /// tab is only closed from its menu, or after unpinning it).
     pub fn close_active_tab(&mut self) {
+        // like VS Code, closing in a group without tabs closes the group
+        if self.tabs.is_empty() && self.group_count() > 1 {
+            self.close_group();
+            return;
+        }
         if self.tabs.get(self.tab_active).map(|t| !t.pinned).unwrap_or(false) {
             self.close_tab(self.tab_active);
         }
     }
 
     /// Closes the tabs with the given keys (asking first when some have unsaved changes).
-    fn close_keys(&mut self, keys: Vec<String>) {
+    pub(crate) fn close_keys(&mut self, keys: Vec<String>) {
         let k = keys.clone();
         if !self.confirm_kill(&keys, move |a| a.close_keys_unsaved(k)) {
             return;
@@ -330,7 +351,7 @@ impl App {
     }
 
     fn close_keys_unsaved(&mut self, keys: Vec<String>) {
-        let dirty: Vec<String> = keys.iter().filter(|k| self.tabs.iter().position(|t| &t.key == *k).map(|i| self.tab_dirty(i)).unwrap_or(false)).cloned().collect();
+        let dirty: Vec<String> = keys.iter().filter(|k| self.find_tab(k).is_some_and(|(g, i)| self.group_tab_dirty(g, i))).cloned().collect();
         if !dirty.is_empty() {
             self.confirm_unsaved(dirty, move |a| a.close_keys_now(&keys));
             return;
@@ -344,9 +365,7 @@ impl App {
         let mut keys = keys.to_vec();
         keys.sort_by_key(|k| Some(k) == active.as_ref());
         for k in &keys {
-            if let Some(i) = self.tabs.iter().position(|t| &t.key == k) {
-                self.close_tab_now(i);
-            }
+            self.close_key_now(k);
         }
         self.invalidate();
     }
@@ -378,9 +397,15 @@ impl App {
         self.close_keys(keys);
     }
 
-    /// "Close All": closes every unpinned tab.
+    /// "Close All" of a tab's menu: closes every unpinned tab of its group.
     pub fn close_all_tabs(&mut self) {
         let keys = self.unpinned_keys(0..self.tabs.len(), usize::MAX);
+        self.close_keys(keys);
+    }
+
+    /// "View: Close All Editors" (Ctrl+Shift+W): closes every unpinned tab of every group.
+    pub fn close_all_editors(&mut self) {
+        let keys: Vec<String> = self.all_tabs().into_iter().map(|(g, i)| &self.group_tabs(g)[i]).filter(|t| !t.pinned).map(|t| t.key.clone()).collect();
         self.close_keys(keys);
     }
 
@@ -540,7 +565,7 @@ impl App {
     pub fn reopen_closed_editor(&mut self) {
         let root = self.folder();
         while let Some(c) = self.reopen.stack.pop() {
-            if c.root != root || self.tabs.iter().any(|t| t.key == c.key) {
+            if c.root != root || self.find_tab(&c.key).is_some() {
                 continue;
             }
             if self.reopen_tab(&c) {
@@ -655,6 +680,12 @@ impl App {
             MenuItem::Sep,
             m.it_if("Keep Open", preview, move |a| a.keep_tab(i)),
             if pinned { m.it("Unpin", move |a| a.set_tab_pinned(i, false)) } else { m.it("Pin", move |a| a.set_tab_pinned(i, true)) },
+            MenuItem::Sep,
+            // editor groups (groups.rs): the tab moves, it is shown in one group at a time
+            m.it("Split Right\tCtrl+\\", move |a| a.split_tab(i, true)),
+            m.it("Split Left", move |a| a.split_tab(i, false)),
+            m.it_if("Move into Left Group\tCtrl+Alt+Left", self.grp.active > 0 || n > 1, move |a| a.move_tab_dir(i, false)),
+            m.it_if("Move into Right Group\tCtrl+Alt+Right", self.grp.active + 1 < self.group_count() || n > 1, move |a| a.move_tab_dir(i, true)),
         ];
         if let MainView::Terminal(id) = *self.tab_view(i) {
             v.push(MenuItem::Sep);

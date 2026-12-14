@@ -887,8 +887,7 @@ impl App {
         // saved (a tab opened since, without edits, is the file as searched)
         let mut tabs = Vec::new();
         let mut dirty = HashSet::new();
-        for i in 0..self.tabs.len() {
-            let Some(f) = self.tab_file(i) else { continue };
+        for f in self.all_file_views() {
             let d = f.ed.dirty();
             if d {
                 dirty.insert(f.path.clone());
@@ -898,7 +897,7 @@ impl App {
                 tabs.push((f.path.clone(), d.then(|| f.lines.clone())));
             }
         }
-        self.srch.vers = (0..self.tabs.len()).filter_map(|i| self.tab_file(i)).map(|f| (f.path.clone(), f.ed.version)).collect();
+        self.srch.vers = self.all_file_views().into_iter().map(|f| (f.path.clone(), f.ed.version)).collect();
         // on disk: the paths the file watcher reported since the search (a file with unsaved
         // changes is searched as it is in its tab)
         let names = self.take_watched_changes();
@@ -1041,9 +1040,9 @@ impl App {
         }
         let root = root.unwrap();
         // files with unsaved changes are searched as they are in their tab
-        let buffers: HashMap<String, Vec<String>> = (0..self.tabs.len()).filter_map(|i| self.tab_file(i)).filter(|f| f.ed.dirty()).map(|f| (f.path.clone(), f.lines.clone())).collect();
+        let buffers: HashMap<String, Vec<String>> = self.all_file_views().into_iter().filter(|f| f.ed.dirty()).map(|f| (f.path.clone(), f.lines.clone())).collect();
         // what the search sees, for following the files that change after it
-        self.srch.vers = (0..self.tabs.len()).filter_map(|i| self.tab_file(i)).map(|f| (f.path.clone(), f.ed.version)).collect();
+        self.srch.vers = self.all_file_views().into_iter().map(|f| (f.path.clone(), f.ed.version)).collect();
         self.srch.stamp = Some(SystemTime::now());
         self.watch_changes(true);
         self.srch.running = true;
@@ -1461,14 +1460,11 @@ impl App {
             let key = format!("file:{path}");
             // a tab without unsaved changes whose file changed on disk holds old text: the file
             // is replaced on disk, and the tab reloads it
-            let tab = self
-                .tabs
-                .iter()
-                .position(|t| t.key == key)
-                .filter(|&i| self.tab_file(i).is_some_and(|f| f.ed.editable && (f.ed.dirty() || !crate::editor::changed_on_disk(&root, f))));
-            let new_lines = if let Some(i) = tab {
-                let was_dirty = self.tab_dirty(i);
-                let Some(f) = self.tab_file_mut(i) else { continue };
+            // (the tab may be in another editor group)
+            let tab = self.find_tab(&key).filter(|&(g, i)| matches!(self.group_view(g, i), MainView::File(f) if f.ed.editable && (f.ed.dirty() || !crate::editor::changed_on_disk(&root, f))));
+            let new_lines = if let Some((g, i)) = tab {
+                let was_dirty = self.group_tab_dirty(g, i);
+                let MainView::File(f) = self.group_view_mut(g, i) else { continue };
                 if !fresh(&mut search, &f.lines) {
                     stale.push(path);
                     continue;
@@ -1484,13 +1480,13 @@ impl App {
                 f.move_to(a, false);
                 f.move_to(c, true);
                 let lines = f.lines.clone();
-                if let Some(t) = self.tabs.get_mut(i) {
+                if let Some(t) = self.group_tab_mut(g, i) {
                     t.preview = false;
                 }
                 count += n;
                 files += 1;
                 if !was_dirty {
-                    self.save_tab(i, false);
+                    self.with_group(g, |a| a.save_tab(i, false));
                 }
                 lines
             } else {
@@ -1499,7 +1495,7 @@ impl App {
                         if n > 0 {
                             count += n;
                             files += 1;
-                            reload_active |= self.tabs.get(self.tab_active).is_some_and(|t| t.key == key);
+                            reload_active |= self.find_tab(&key).is_some();
                         }
                         lines
                     }
@@ -1545,7 +1541,7 @@ impl App {
             self.info(format!("Replaced {count} occurrence{} across {files} file{}.", if count == 1 { "" } else { "s" }, if files == 1 { "" } else { "s" }));
         }
         if reload_active {
-            self.reload_text_view_if_changed();
+            self.each_group(|a| a.reload_text_view_if_changed());
         }
         self.refresh();
         self.srch.rebuild_rows();

@@ -921,8 +921,14 @@ impl App {
         }
     }
 
-    /// Points the file tabs under `old` to `new` (unsaved edits are kept).
+    /// Points the file tabs under `old` to `new` (unsaved edits are kept), in every editor
+    /// group.
     fn renamed_in_tabs(&mut self, old: &str, new: &str) {
+        self.each_group(|a| a.renamed_in_group(old, new));
+        self.invalidate();
+    }
+
+    fn renamed_in_group(&mut self, old: &str, new: &str) {
         for i in 0..self.tabs.len() {
             // by the tab's key: a file tab still loading, or showing a message (binary, too
             // large), follows too
@@ -953,7 +959,6 @@ impl App {
                 _ => {}
             }
         }
-        self.invalidate();
     }
 
     /// "Delete" (Del) of row `i` (with the rest of the multi-selection when it is part of
@@ -969,7 +974,7 @@ impl App {
         };
         let paths: Vec<String> = rows.iter().map(|r| r.path.clone()).collect();
         // like VS Code, unsaved edits of the files deleted are mentioned (their tabs stay open)
-        let unsaved = (0..self.tabs.len()).filter(|&k| self.tab_dirty(k) && self.tabs[k].key.strip_prefix("file:").is_some_and(|p| paths.iter().any(|d| is_under(p, d)))).count();
+        let unsaved = self.all_tabs().into_iter().filter(|&(g, k)| self.group_tab_dirty(g, k) && self.group_tabs(g)[k].key.strip_prefix("file:").is_some_and(|p| paths.iter().any(|d| is_under(p, d)))).count();
         let restore = match (rows.len(), r.dir) {
             (1, true) => "You can restore this folder from the Recycle Bin.",
             (1, false) => "You can restore this file from the Recycle Bin.",
@@ -1022,12 +1027,14 @@ impl App {
         let gone = |p: &str| paths.iter().any(|d| is_under(p, d));
         // close the tabs of the deleted files; ones with unsaved changes stay open (saving
         // creates the file again), like VS Code
-        for k in (0..self.tabs.len()).rev() {
-            let closed = self.tabs[k].key.strip_prefix("file:").is_some_and(gone);
-            if closed && !self.tab_dirty(k) {
-                self.close_tab_now(k);
+        self.each_group(|a| {
+            for k in (0..a.tabs.len()).rev() {
+                let closed = a.tabs[k].key.strip_prefix("file:").is_some_and(gone);
+                if closed && !a.tab_dirty(k) {
+                    a.close_tab_now(k);
+                }
             }
-        }
+        });
         self.ex.open.retain(|p| !gone(p));
         if let Some((list, _)) = &mut self.ex.clip {
             list.retain(|p| !gone(p));
@@ -1051,7 +1058,8 @@ impl App {
     /// (or its changes), the Explorer, if shown, expands its folders, selects it and scrolls it
     /// into view, without taking the keyboard.
     pub fn explorer_auto_reveal(&mut self) {
-        if !self.explorer_active() {
+        // only the active editor group's tab is revealed
+        if !self.explorer_active() || self.in_other_group() {
             return;
         }
         let Some(rel) = self.tabs.get(self.tab_active).and_then(|t| crate::tabs::key_path(&t.key)).map(String::from) else { return };

@@ -237,8 +237,12 @@ impl App {
         // (in the activity bar's column) and the caption buttons
         l.main_header = if rh(&l.main) > 0 { rect(l.main.left.max(ab), 0, l.main.right.min(l.captions.left), th) } else { rect(0, 0, 0, 0) };
         l.main_body = l.main;
+        l.editor = l.main;
+        l.editor_header = l.main_header;
         l.output_body = rect(l.output.left, l.output.top + self.s(35), l.output.right, l.output.bottom);
         self.l = l;
+        // the editor area's columns, one per editor group
+        self.layout_groups();
         if search && mode != PanelMode::FullScreen {
             self.l.search = self.search_list_rect();
         }
@@ -559,7 +563,8 @@ impl App {
             }
         }
         if !matches!(mode, PanelMode::FullHeight | PanelMode::FullScreen) {
-            self.paint_main(&g);
+            self.paint_groups(&g);
+            self.paint_tab_drop(&g);
         }
         // the side bar's resize sash, over the rows on both sides of its edge
         if mode != PanelMode::FullScreen && self.st.sidebar_visible {
@@ -583,11 +588,7 @@ impl App {
         // after a wheel scroll: hover (highlight, row actions, tooltip) follows what is now under
         // the pointer; one more paint shows it
         if std::mem::take(&mut self.hover_stale) && self.drag.is_none() {
-            let h = self.hit_test(self.mouse.0, self.mouse.1);
-            if h != self.hover {
-                self.set_hover(h);
-                self.invalidate();
-            }
+            self.route_hover();
         }
     }
 
@@ -644,7 +645,7 @@ impl App {
     }
 
     /// Title bar row: app icon, window title, and the minimize / maximize / close buttons.
-    /// The editor tabs are painted into it by `paint_main` (`l.main_header`).
+    /// The editor tabs are painted into it by `paint_main` (`l.main_header` of each group).
     fn paint_titlebar(&mut self, g: &Gfx) {
         let l = self.l;
         let tb = l.titlebar;
@@ -668,7 +669,7 @@ impl App {
             }
         }
         // window title in the wider free part: over the side bar (left or right of the tabs)
-        let hd = l.main_header;
+        let hd = l.editor_header;
         let (hl, hr) = if rw(&hd) > 0 { (hd.left, hd.right) } else { (ab, ab) };
         let left = rect(ab + self.s(2), tb.top, hl - self.s(8), tb.bottom);
         let right = rect(hr + self.s(12), tb.top, l.captions.left - self.s(8), tb.bottom);
@@ -1494,7 +1495,7 @@ impl App {
 
     // ------------------------------------------------------------- main
 
-    fn paint_main(&mut self, g: &Gfx) {
+    pub(crate) fn paint_main(&mut self, g: &Gfx) {
         let l = self.l;
         g.fill(&l.main, self.t.editor);
         // header: editor tabs on the left, actions of the active view on the right
@@ -2602,6 +2603,7 @@ impl App {
                     let delta = match s {
                         Sash::Sidebar if self.st.sidebar_right => start - x,
                         Sash::Sidebar => x - start,
+                        Sash::Group(_) => x - start,
                         _ => y - start,
                     };
                     match s {
@@ -2624,6 +2626,7 @@ impl App {
                             }
                         }
                         Sash::Output => self.st.output_h = ((orig - delta) as f32 / self.scale) as i32,
+                        Sash::Group(k) => self.drag_group_sash(k, start, orig, x),
                     }
                     self.layout();
                 }
@@ -2703,7 +2706,16 @@ impl App {
             return;
         }
         self.hide_tip();
-        let mut tabs: Vec<(usize, RECT)> = self.hits.iter().filter_map(|(r, h)| if let Hit::Tab(t) = h { Some((*t, *r)) } else { None }).collect();
+        self.drag = Some(Drag::Tab(i, start, true));
+        // over another group, or the side of a group's area: dropping it moves it there
+        // (groups.rs), it isn't reordered meanwhile
+        let hd = self.l.main_header;
+        if self.tab_drop_target(x, self.mouse.1).is_some() || x < hd.left || x >= hd.right {
+            self.invalidate();
+            return;
+        }
+        let in_strip = |r: &RECT| r.left >= hd.left && r.right <= hd.right && r.top >= hd.top && r.bottom <= hd.bottom;
+        let mut tabs: Vec<(usize, RECT)> = self.hits.iter().filter_map(|(r, h)| if let Hit::Tab(t) = h { Some((*t, *r)).filter(|(_, r)| in_strip(r)) } else { None }).collect();
         tabs.sort_by_key(|(t, _)| *t);
         let (lo, hi) = self.tab_drag_range(i);
         let mut to = i;
@@ -2725,7 +2737,7 @@ impl App {
                 let mut rs: Vec<RECT> = tabs.iter().map(|(_, r)| *r).collect();
                 let moved = rs.remove(pi);
                 rs.insert(pt, moved);
-                self.hits.retain(|(_, h)| !matches!(h, Hit::Tab(_) | Hit::TabClose(_)));
+                self.hits.retain(|(r, h)| !(matches!(h, Hit::Tab(_) | Hit::TabClose(_)) && in_strip(r)));
                 for (k, r) in rs.iter().enumerate() {
                     let w = r.right - r.left;
                     self.hits.push((rect(x, r.top, x + w, r.bottom), Hit::Tab(first + k)));
@@ -2734,6 +2746,7 @@ impl App {
             }
         }
         self.drag = Some(Drag::Tab(to, start, true));
+        self.invalidate();
     }
 
     // ------------------------------------------------------------- tooltips
@@ -2761,7 +2774,7 @@ impl App {
         unsafe {
             KillTimer(self.hwnd, TIMER_TIP);
         }
-        if self.drag.is_none() && self.tooltip_text(self.hover).is_some() {
+        if self.drag.is_none() && self.group_tooltip(self.hover).is_some() {
             self.tip = Some((self.hover, self.mouse.0, self.mouse.1));
             self.invalidate();
         }
@@ -3064,7 +3077,7 @@ impl App {
         if h != self.hover {
             return;
         }
-        let Some(text) = self.tooltip_text(h) else { return };
+        let Some(text) = self.group_tooltip(h) else { return };
         let c = self.client();
         let pad = self.s(7);
         let max_w = self.s(460).min(rw(&c) - self.s(16));
@@ -3089,7 +3102,7 @@ impl App {
             return Some(IDC_HAND);
         }
         match self.hit_test(x, y) {
-            Hit::Sash(Sash::Sidebar) => Some(IDC_SIZEWE),
+            Hit::Sash(Sash::Sidebar | Sash::Group(_)) => Some(IDC_SIZEWE),
             Hit::Sash(_) => Some(IDC_SIZENS),
             Hit::TermBody | Hit::EditorTerm | Hit::EditorText | Hit::DiffRow(_) | Hit::Find(crate::find::F_FIND_INPUT | crate::find::F_REPLACE_INPUT | crate::term_find::TF_PANEL_INPUT | crate::term_find::TF_EDITOR_INPUT) | Hit::Search(crate::search::S_FIND_INPUT | crate::search::S_REPLACE_INPUT | crate::search::S_INCLUDE_INPUT | crate::search::S_EXCLUDE_INPUT) => Some(IDC_IBEAM),
             // everything that does something when clicked: buttons, links, tabs, list rows
@@ -3361,8 +3374,10 @@ impl App {
                     Sash::Graph => self.l.graph_header.top,
                     Sash::Branches => rh(&self.l.branches),
                     Sash::Output => rh(&self.l.output),
+                    Sash::Group(k) => rw(&self.group_rects(k).0),
                 };
-                self.drag = Some(Drag::Sash(s, if s == Sash::Sidebar { x } else { y }, orig));
+                let horizontal = matches!(s, Sash::Sidebar | Sash::Group(_));
+                self.drag = Some(Drag::Sash(s, if horizontal { x } else { y }, orig));
             }
             Hit::Thumb(a) => self.drag = Some(Drag::Thumb(a, y, self.scroll[a as usize])),
             Hit::HThumb => self.drag = Some(Drag::HThumb(x, self.hscroll)),
@@ -3671,6 +3686,10 @@ impl App {
             self.drag = None;
             self.explorer_drop();
         }
+        // a tab dropped on another editor group, or on the side of one
+        if let Some(Drag::Tab(i, _, true)) = self.drag {
+            self.drop_tab(i, x, y);
+        }
         self.drag = None;
         self.invalidate();
     }
@@ -3678,6 +3697,8 @@ impl App {
     pub fn on_dblclick(&mut self, x: i32, y: i32, ctrl: bool, shift: bool) {
         self.wrap_update();
         match self.hit_test(x, y) {
+            // like VS Code, double-clicking the line between two editor groups sizes them evenly
+            Hit::Sash(Sash::Group(_)) => self.even_group_sizes(),
             // like VS Code: the first click opened a preview tab, the double click keeps it open
             Hit::FileRow(_) | Hit::GraphRow(_) | Hit::Tab(_) => self.keep_tab(self.tab_active),
             Hit::ExplorerRow(i) if self.ex.rows.get(i).map(|r| !r.dir).unwrap_or(false) => {
@@ -4266,6 +4287,13 @@ impl App {
             (0x09, true, true) => Some(Cmd::QuickOpenLeastRecentEditor),     // Ctrl+Shift+Tab
             (0x54, true, true) => Some(Cmd::ReopenClosedEditor),             // Ctrl+Shift+T
             (0xC0, true, true) => Some(Cmd::ToggleEditorTerminal),           // Ctrl+Shift+`
+            (0xDC, true, false) if !alt => Some(Cmd::SplitEditor),            // Ctrl+\
+            (0x31, true, false) if !alt => Some(Cmd::FocusGroup1),            // Ctrl+1
+            (0x32, true, false) if !alt => Some(Cmd::FocusGroup2),            // Ctrl+2
+            (0x33, true, false) if !alt => Some(Cmd::FocusGroup3),            // Ctrl+3
+            (0x34, true, false) if !alt => Some(Cmd::FocusGroup4),            // Ctrl+4
+            (0x25, true, false) if alt => Some(Cmd::MoveEditorLeft),          // Ctrl+Alt+Left
+            (0x27, true, false) if alt => Some(Cmd::MoveEditorRight),         // Ctrl+Alt+Right
             (0x76, false, false) => Some(Cmd::NextChange),                   // F7
             (0x76, false, true) => Some(Cmd::PrevChange),
             // Ctrl+Alt+Enter is Replace All (in the find widget and the Search view), never Commit
@@ -4374,6 +4402,11 @@ impl App {
             return;
         }
         let alt = unsafe { (GetKeyState(0x12) as u16 & 0x8000) != 0 };
+        // Ctrl+Alt+Left / Right move the editor between groups, before the editor reads them
+        // as Ctrl+Left / Right
+        if ctrl && alt && matches!(vk, 0x25 | 0x27) && self.global_key(vk, ctrl, shift) {
+            return;
+        }
         if self.find_view_key(vk, ctrl, shift, alt) {
             return;
         }
