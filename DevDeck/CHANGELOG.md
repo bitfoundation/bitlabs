@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.28.0
+
 ### Split editor
 
 - Editor groups, like VS Code: the editor area splits into groups side by side, each with its own tabs in the title
