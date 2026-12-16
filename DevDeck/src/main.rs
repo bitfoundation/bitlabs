@@ -19,6 +19,7 @@ mod glob;
 mod graph;
 mod groups;
 mod history;
+mod nav;
 mod link;
 mod quickdiff;
 mod quickopen;
@@ -29,6 +30,7 @@ mod tabs;
 mod term;
 mod term_find;
 mod term_ui;
+mod textbox;
 mod theme;
 mod ui;
 mod watch;
@@ -110,6 +112,8 @@ fn with_app<R>(hwnd: HWND, f: impl FnOnce(&mut App) -> R) -> Option<R> {
     }
     BUSY.with(|b| b.set(true));
     let r = f(unsafe { &mut *p });
+    // Go Back / Forward follow the editor after everything it handles
+    unsafe { &mut *p }.nav_track();
     BUSY.with(|b| b.set(false));
     // process what was deferred while busy
     loop {
@@ -210,7 +214,7 @@ unsafe fn nc_hit_test(hwnd: HWND, lp: LPARAM, nested: bool) -> LRESULT {
         }
     }
     // fallback from the geometry alone: the caption buttons are the three rightmost cells
-    let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
+    let scale = GetDpiForWindow(hwnd) as f32 / 96.0 * nav::zoom_factor(ZOOM.with(|z| z.get()));
     let (th, cw) = ((app::TITLE_H as f32 * scale).round() as i32, (46.0 * scale).round() as i32);
     if p.y < th && p.x >= c.right - cw * 3 {
         return [HTMINBUTTON, HTMAXBUTTON, HTCLOSE][((p.x - (c.right - cw * 3)) / cw).clamp(0, 2) as usize] as LRESULT;
@@ -381,8 +385,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     a.editor_char(wp as u16);
                     true
                 } else {
-                    // type to navigate in the Explorer tree
-                    !alt && a.explorer_type(wp as u16, unsafe { GetMessageTime() })
+                    // type to navigate in the Explorer tree and the other side-bar lists
+                    let time = unsafe { GetMessageTime() };
+                    !alt && (a.explorer_type(wp as u16, time) || a.list_type(wp as u16, time))
                 }
             })
             .unwrap_or(false);
@@ -580,8 +585,31 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             });
             0
         }
+        // the mouse's back and forward buttons: Go Back / Go Forward (handled on the button's
+        // release; TRUE keeps DefWindowProc from sending WM_APPCOMMAND for it too)
+        WM_XBUTTONDOWN | WM_XBUTTONUP | WM_XBUTTONDBLCLK => {
+            let button = (wp >> 16) & 0xFFFF;
+            if msg == WM_XBUTTONUP && (button == 1 || button == 2) {
+                with_app(hwnd, |a| a.exec(if button == 1 { app::Cmd::NavigateBack } else { app::Cmd::NavigateForward }));
+            }
+            1
+        }
+        // the Browser Back / Forward keys of some keyboards
+        WM_APPCOMMAND => {
+            let cmd = ((lp >> 16) & 0x0FFF) as u32;
+            if cmd == 1 || cmd == 2 {
+                with_app(hwnd, |a| a.exec(if cmd == 1 { app::Cmd::NavigateBack } else { app::Cmd::NavigateForward }));
+                return 1;
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
             let delta = ((wp >> 16) & 0xFFFF) as i16 as i32;
+            // Ctrl+wheel zooms the window
+            if msg == WM_MOUSEWHEEL && (wp & 0x0008usize) != 0 {
+                with_app(hwnd, |a| a.zoom_wheel(delta));
+                return 0;
+            }
             let mut p = POINT { x: lo(lp), y: hi(lp) };
             ScreenToClient(hwnd, &mut p);
             let horizontal = msg == WM_MOUSEHWHEEL || (wp & 0x0004usize) != 0;
@@ -686,9 +714,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     }
 }
 
+thread_local! {
+    /// The zoom level, for `nc_hit_test` while the app is busy.
+    static ZOOM: Cell<i32> = const { Cell::new(0) };
+}
+
 fn apply_dpi(a: &mut App, dpi: u32) {
+    ZOOM.with(|z| z.set(a.st.zoom));
     a.dpi = dpi;
-    a.scale = dpi as f32 / 96.0;
+    a.scale = dpi as f32 / 96.0 * nav::zoom_factor(a.st.zoom);
     a.fonts = win::Fonts::new(a.scale);
     set_edit_fonts(a);
     a.release_buffer();
@@ -743,6 +777,12 @@ unsafe extern "system" fn commit_edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp:
             if (ctrl || vk >= VK_F1 && vk <= VK_F12) && with_app(main, |a| a.global_key(vk, ctrl, shift)).unwrap_or(false) {
                 // the shortcut's control char (Ctrl+H is a backspace) doesn't reach the box
                 win::drop_char(hwnd);
+                return 0;
+            }
+            // Tab / Shift+Tab: on to the next / previous place, like VS Code's commit input
+            if vk == VK_TAB && !ctrl && !key_down(VK_MENU) {
+                win::drop_char(hwnd);
+                with_app(main, |a| a.focus_cycle(shift));
                 return 0;
             }
             // earlier commit messages (see `scm.rs`)
@@ -821,7 +861,8 @@ unsafe extern "system" fn overlay_edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp
             }
         }
         WM_CHAR => {
-            if wp == 0x0D || wp == 0x1B || wp == 0x01 || wp == 0x7F {
+            // Enter, Escape, Tab, Ctrl+A and Ctrl+Backspace are keys, not text
+            if wp == 0x0D || wp == 0x1B || wp == 0x09 || wp == 0x01 || wp == 0x7F {
                 return 0;
             }
         }
@@ -957,6 +998,7 @@ fn main() {
         // recomputes the frame without the native caption (see `nc_calc_size`)
         SetWindowPos(hwnd, null_mut(), 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         let dpi = GetDpiForWindow(hwnd);
+        ZOOM.with(|z| z.set(st.zoom));
         let mut app = Box::new(App::new(hwnd, dpi, st));
         app.git_version = git::version();
 
@@ -967,6 +1009,9 @@ fn main() {
         let main_ptr = hwnd as usize;
         SetWindowSubclass(app.commit_edit, Some(commit_edit_proc), 1, main_ptr);
         SetWindowSubclass(app.overlay_edit, Some(overlay_edit_proc), 2, main_ptr);
+        // word keys, double-click and undo / redo of the boxes (`textbox.rs`)
+        textbox::install(app.commit_edit, false);
+        textbox::install(app.overlay_edit, true);
         set_edit_fonts(&app);
         app.apply_theme();
 

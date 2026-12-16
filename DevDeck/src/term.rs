@@ -1808,14 +1808,14 @@ pub fn ansi_color(idx: u8, dark: bool) -> u32 {
 
 // ----------------------------------------------------------------- input
 
-/// History lines a wheel `delta` scrolls (3 a 120 notch, > 0 goes up). `acc` keeps the part of a
-/// line not scrolled yet, so the small deltas of a precision touchpad add up; turning the wheel
-/// back drops it.
-pub fn wheel_lines(acc: &mut i32, delta: i32) -> i32 {
+/// History lines a wheel `delta` scrolls (`per_notch` a 120 notch, > 0 goes up). `acc` keeps
+/// the part of a line not scrolled yet, so the small deltas of a precision touchpad add up;
+/// turning the wheel back drops it.
+pub fn wheel_lines(acc: &mut i32, delta: i32, per_notch: i32) -> i32 {
     if (*acc > 0 && delta < 0) || (*acc < 0 && delta > 0) {
         *acc = 0;
     }
-    *acc = acc.saturating_add(delta.saturating_mul(3));
+    *acc = acc.saturating_add(delta.saturating_mul(per_notch));
     let lines = *acc / 120;
     *acc %= 120;
     lines
@@ -2110,17 +2110,17 @@ mod tests {
     #[test]
     fn wheel_adds_up_small_deltas() {
         let mut acc = 0;
-        assert_eq!(wheel_lines(&mut acc, 120), 3);
-        assert_eq!(wheel_lines(&mut acc, -240), -6);
+        assert_eq!(wheel_lines(&mut acc, 120, 3), 3);
+        assert_eq!(wheel_lines(&mut acc, -240, 3), -6);
         // a precision touchpad's small deltas: 30 * 3 = 90 per 120, one line per 40
-        let lines: i32 = (0..8).map(|_| wheel_lines(&mut acc, 30)).sum();
+        let lines: i32 = (0..8).map(|_| wheel_lines(&mut acc, 30, 3)).sum();
         assert_eq!(lines, 6);
-        assert_eq!(wheel_lines(&mut acc, 20), 0);
-        assert_eq!(wheel_lines(&mut acc, 20), 1);
+        assert_eq!(wheel_lines(&mut acc, 20, 3), 0);
+        assert_eq!(wheel_lines(&mut acc, 20, 3), 1);
         // turning back drops what was left of the other direction
-        assert_eq!(wheel_lines(&mut acc, 30), 0);
-        assert_eq!(wheel_lines(&mut acc, -30), 0);
-        assert_eq!(wheel_lines(&mut acc, -20), -1);
+        assert_eq!(wheel_lines(&mut acc, 30, 3), 0);
+        assert_eq!(wheel_lines(&mut acc, -30, 3), 0);
+        assert_eq!(wheel_lines(&mut acc, -20, 3), -1);
     }
 
     /// C0 controls inside an escape sequence run and the sequence goes on (like xterm).

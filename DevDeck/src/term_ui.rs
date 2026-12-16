@@ -805,7 +805,11 @@ impl App {
             // in an editor tab these switch editors, in the panel they switch terminals
             (0x22, true, false) => Some(if in_editor { Cmd::NextEditor } else { Cmd::FocusNextTerminal }),
             (0x21, true, false) => Some(if in_editor { Cmd::PrevEditor } else { Cmd::FocusPrevTerminal }),
-            _ => None,
+            // F6 / Shift+F6: the next / previous part of the window
+            (0x75, false, false) if !alt => Some(Cmd::FocusNextPart),
+            (0x75, false, true) if !alt => Some(Cmd::FocusPrevPart),
+            // zoom (Ctrl+= / Ctrl+- / Ctrl+0), which VS Code's commandsToSkipShell has too
+            _ => crate::nav::zoom_key(vk, ctrl, alt),
         };
         // keys handled here must not also reach the shell as the WM_CHAR TranslateMessage queued
         // (Ctrl+B ^B, Ctrl+J LF, Ctrl+Shift+M CR...)
@@ -846,9 +850,24 @@ impl App {
             self.term_write(seq);
             return true;
         }
-        if shift && (vk == 0x21 || vk == 0x22) {
+        if shift && !ctrl && !alt && (vk == 0x21 || vk == 0x22) {
             let page = self.term().map(|t| t.screen.rows).unwrap_or(10);
             self.term_scroll_by(if vk == 0x21 { page as i32 } else { -(page as i32) });
+            return true;
+        }
+        // VS Code's scroll keys: Ctrl+Home / Ctrl+End to the top / bottom of the scrollback,
+        // Ctrl+Alt+PageUp / PageDown a line; a full-screen app (alternate screen) keeps them
+        let alt_screen = self.term().map(|t| t.screen.in_alt_screen()).unwrap_or(true);
+        let scroll = match (vk, ctrl, shift, alt) {
+            (0x24, true, false, false) => Some(i32::MAX / 2),
+            (0x23, true, false, false) => Some(-(i32::MAX / 2)),
+            (0x21, true, false, true) => Some(1),
+            (0x22, true, false, true) => Some(-1),
+            _ => None,
+        };
+        if let Some(lines) = scroll.filter(|_| !alt_screen) {
+            win::drop_char(self.hwnd);
+            self.term_scroll_by(lines);
             return true;
         }
         let app_cursor = self.term().map(|t| t.screen.app_cursor).unwrap_or(false);
@@ -897,7 +916,7 @@ impl App {
         }
     }
 
-    /// Mouse wheel over terminal `i` at `x`, `y`: 3 lines a notch, and the part of a line that
+    /// Mouse wheel over terminal `i` at `x`, `y`: the Windows setting's lines a notch, and the part of a line that
     /// small (touchpad) deltas add up to is kept for the next one. An application that tracks
     /// the mouse gets a wheel button per notch instead (Shift+wheel still scrolls the history).
     pub fn term_wheel(&mut self, i: usize, delta: i32, x: i32, y: i32) {
@@ -915,7 +934,9 @@ impl App {
             return;
         }
         let Some(t) = self.terms.get_mut(i) else { return };
-        let lines = term::wheel_lines(&mut t.wheel_acc, delta);
+        // the Windows setting's lines a notch (a screen less a line for "one screen at a time")
+        let per_notch = win::wheel_scroll_lines().unwrap_or((t.screen.rows as i32 - 1).max(1));
+        let lines = term::wheel_lines(&mut t.wheel_acc, delta, per_notch);
         if lines != 0 {
             self.term_scroll_at(i, lines);
         }
@@ -1095,6 +1116,7 @@ impl App {
 
     pub fn term_select_word(&mut self, x: i32, y: i32) {
         let Some((line, col)) = self.term_pos_at(x, y) else { return };
+        self.term_dbl = Some((unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetMessageTime() } as u32, line));
         let Some(t) = self.term_mut() else { return };
         let Some(l) = t.screen.line(line) else { return };
         let is_word = |c: char| !c.is_whitespace() && !"\"'()[]{}<>|,;`".contains(c);
@@ -1111,6 +1133,21 @@ impl App {
         }
         t.sel = Some(((line, s), (line, e)));
         self.invalidate();
+    }
+
+    /// A click on terminal line `line` soon after a double-click on it (a triple click): selects
+    /// the line. True when it was one.
+    pub fn term_triple_click(&mut self, line: usize) -> bool {
+        let now = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetMessageTime() } as u32;
+        let triple = matches!(self.term_dbl.take(), Some((t, l)) if l == line && now.wrapping_sub(t) <= unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() });
+        if !triple {
+            return false;
+        }
+        let Some(t) = self.term_mut() else { return false };
+        let Some(n) = t.screen.line(line).map(|l| l.len()) else { return false };
+        t.sel = Some(((line, 0), (line, n)));
+        self.invalidate();
+        true
     }
 
     /// Title for terminal `i`: its name, plus the title the shell set when that says more.

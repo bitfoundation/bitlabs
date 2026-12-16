@@ -145,9 +145,14 @@ the startup crash (`DrawTextW` reading past non NUL-terminated strings) was foun
 | `F5` | Refresh |
 | `F7` / `Shift+F7` | Next / previous change (next / previous conflict in a file with merge conflicts) |
 | `Alt+F5` / `Shift+Alt+F5` (editor) | Show next / previous change (quick diff) |
-| `Tab` / `Shift+Tab` | Cycle focus: Changes, Graph, Branches, Diff (backwards with Shift) |
-| `Shift+F10` / Menu key | Context menu of the selected row |
+| `Tab` / `Shift+Tab` | Cycle focus: commit box, Changes, Graph, Branches, editor (Search view: its boxes, the results, the editor; backwards with Shift) |
+| `F6` / `Shift+F6` | Focus the next / previous part: side bar, editor area, terminal panel (also from a terminal) |
+| `Alt+←` / `Alt+→`, mouse back / forward buttons | Go back / forward through the tabs and places shown (a caret jump of more than 10 lines is a place) |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0`, `Ctrl+wheel` | Zoom in / out / reset (also from a terminal; remembered) |
+| `Shift+F10` / Menu key | Context menu of the selected row, at the caret in the editor, or on the selected diff row |
 | `↑ ↓ Enter Space` | Navigate and open in lists (Enter on a branch checks it out) |
+| `PageUp` / `PageDown` (lists) | Move by the rows in view |
+| Typing letters (lists) | Go to the next row whose name starts with them (Explorer, Changes, Branches, Search results) |
 | `← →` (changes tree, branches) | Collapse / expand folder or group, or go to the parent |
 | `F2` (branches) | Rename branch |
 | `Shift+↑ ↓`, `Ctrl+A`, `Ctrl+Space`, `Esc` (branches) | Extend the selection, select all, toggle the focused ref, keep only the focused ref |
@@ -156,9 +161,10 @@ the startup crash (`DrawTextW` reading past non NUL-terminated strings) was foun
 | `Ctrl+C` (diff) | Copy selected lines |
 | `Backspace` (diff) | Back to commit |
 | `Del` (changes) | Discard |
+| `Esc` (changes) | Keep only the focused file of a multi-selection |
 | `Ctrl+B` | Toggle side bar (also from a terminal) |
 | `Ctrl+Shift+E` | Show Explorer (also from a terminal) |
-| `F2` / `Del` (Explorer) | Rename / delete the selected file or folder (`Del`: all the selected ones) |
+| `F2` / `Del` (Explorer) | Rename / delete the selected file or folder (`Del`: all the selected ones, to the Recycle Bin; `Shift+Del`: permanently) |
 | `Ctrl+click` / `Shift+click`, `Shift+↑ ↓`, `Ctrl+Space`, `Ctrl+A` (Explorer) | Multi-select files and folders |
 | `Ctrl+P` / `Ctrl+E` | Go to file (`name:line` jumps to a line; `Ctrl+P` again selects the next file, and releasing `Ctrl` opens it) |
 | `Ctrl+G` | Go to line / column in the active file |
@@ -182,7 +188,11 @@ the startup crash (`DrawTextW` reading past non NUL-terminated strings) was foun
 | `Ctrl+]` / `Ctrl+[` (editor) | Indent / outdent line |
 | `Ctrl+Shift+\` (editor) | Go to the matching bracket |
 | `Ctrl+U` (editor) | Cursor undo |
+| `Insert` (editor) | Toggle overtype mode (`OVR` in the status bar): typing and pasting replace the text after the caret |
 | `↑` / `↓` (commit box, at its start / end) | Previous / next commit message |
+| `Ctrl+←` / `Ctrl+→` (with `Shift`: select), `Ctrl+Backspace` / `Ctrl+Del` (text boxes) | Move / delete by words, like the editor, in the commit box, the find, replace and Search boxes, the quick pick and input boxes, and the terminal's find box |
+| `Ctrl+Z` / `Ctrl+Y` (`Ctrl+Shift+Z`) (text boxes) | Undo / redo, typing grouped by words |
+| `Ctrl+Enter` (find, replace and Search boxes) | New line in the query (shown as `↵`); pasting several lines keeps them all |
 | `Esc` (graph) | Clear the graph search |
 | `Ctrl+X` / `Ctrl+C` / `Ctrl+V` (Explorer) | Cut / copy / paste files and folders |
 | `Shift+Alt+F` (Explorer) | Find in folder |
@@ -198,6 +208,7 @@ the startup crash (`DrawTextW` reading past non NUL-terminated strings) was foun
 | `Ctrl+J` | Toggle Output |
 | ``Ctrl+` `` | Toggle integrated terminal |
 | `Ctrl+F` (terminal) | Find in the terminal |
+| `Ctrl+Home` / `Ctrl+End`, `Ctrl+Alt+PageUp` / `Ctrl+Alt+PageDown` (terminal) | Scroll to the top / bottom, a line up / down (`Shift+PageUp` / `Shift+PageDown`: a page) |
 | `Enter` / `Shift+Enter`, `Shift+F3` / `F3` (terminal find) | Previous (up) / next (down) match |
 | `Ctrl+Shift+M` | Toggle maximized panel |
 | ``Ctrl+Alt+` `` | New terminal |
@@ -208,12 +219,14 @@ the startup crash (`DrawTextW` reading past non NUL-terminated strings) was foun
 | `Ctrl+Shift+U` | New Cursor Agent session in a new tab (when installed) |
 | `Ctrl+Shift+C` | External terminal in repo |
 
-Settings (theme, layout, side bar position, word wrap, recent folders) are stored in `%APPDATA%\DevDeck\settings.ini`. Settings from the app's previous name, GitGui (`%APPDATA%\GitGui`), are copied over on the first start.
+Settings (theme, layout, side bar position, word wrap, zoom, recent folders) are stored in `%APPDATA%\DevDeck\settings.ini`. Settings from the app's previous name, GitGui (`%APPDATA%\GitGui`), are copied over on the first start.
 
 ## Source layout
 
 ```
 src/main.rs      window, message loop, re-entrancy-safe dispatch, edit subclasses
+src/textbox.rs   text boxes (EDIT controls): word moves / deletes, double-click words, undo / redo, multi-line queries
+src/nav.rs       Go Back / Forward, zoom, overtype mode, Tab / F6 focus order
 src/app.rs       state, background jobs, all git commands
 src/ui.rs        layout, GDI painting, hit testing, mouse/keyboard, menus
 src/branches.rs  Branches view rows and branch actions / context menus
