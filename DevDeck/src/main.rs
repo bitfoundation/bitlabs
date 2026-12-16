@@ -11,6 +11,7 @@ mod diff;
 mod diffui;
 mod editlines;
 mod editor;
+mod env;
 mod explorer;
 mod find;
 mod fuzzy;
@@ -962,6 +963,8 @@ fn main() {
         }
     }
     let target = targets.into_iter().next();
+    // what the registry's variables are now, so that terminals see the ones changed later
+    env::init();
 
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);

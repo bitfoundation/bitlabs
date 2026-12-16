@@ -187,6 +187,9 @@ impl App {
     /// Starts `shell` on a new pseudo console sized to the area it will be shown in, in `dir`
     /// (None: the open folder).
     fn spawn_session(&mut self, shell: Shell, editor: bool, dir: Option<PathBuf>) -> TermSession {
+        // a variable an installer changed since DevDeck started (e.g. a new PATH folder) reaches
+        // the new session as it would a terminal started now
+        crate::env::refresh();
         let cwd = dir.clone().or_else(|| self.folder()).or_else(|| std::env::var_os("USERPROFILE").map(Into::into)).unwrap_or_else(|| ".".into());
         let (cols, rows) = self.grid_size_of(editor).unwrap_or((80, 24));
         let id = self.term_next_id;
@@ -528,6 +531,9 @@ impl App {
     /// Ctrl+Shift+A "Claude Code: New Session", Ctrl+Shift+O "Codex: New Session", Ctrl+Shift+U
     /// "Cursor Agent: New Session": starts the agent in a new editor tab.
     pub fn new_agent_session(&mut self, agent: &term::Agent) {
+        // the PATH as it is now: an update may have put the CLI in a new folder (Codex's
+        // installer does), and the old copy is still where it was
+        crate::env::refresh();
         match agent.find() {
             Some(shell) => self.new_editor_terminal(Some(shell)),
             None => self.agent_missing(agent),

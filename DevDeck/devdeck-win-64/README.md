@@ -88,6 +88,7 @@ the startup crash (`DrawTextW` reading past non NUL-terminated strings) was foun
 - **Integrated terminal** (``Ctrl+` ``): the panel has OUTPUT and TERMINAL tabs, like VS Code.
   - Runs on Windows ConPTY (the API VS Code and Windows Terminal use) with a built-in VT/xterm emulator: 16, 256 and true-color, bold, dim, underline, inverse, the alternate screen (pagers, vim), scroll regions, bracketed paste, application cursor keys and the window title.
   - Profiles are detected automatically: PowerShell 7, Windows PowerShell, Command Prompt, Git Bash and WSL. Pick one from the dropdown or with *Terminal: Select Default Profile*.
+  - Each new terminal (and agent session) gets the user's and the system's environment variables as they are now, like Windows Terminal, so a `PATH` or other variable changed by an installer or updater after DevDeck started applies without restarting it. Variables set by the shell DevDeck was started from, and the folders it added to `PATH`, are kept.
   - Starts in the repository folder, with 3,000 lines of scrollback (wheel or Shift+PgUp/PgDn).
   - Mouse selection (double-click selects a word). `Ctrl+C` copies the selection, otherwise it sends ^C. `Ctrl+V` / `Shift+Insert` paste, and right-click copies or pastes like Windows Terminal.
   - Find (`Ctrl+F`, *Terminal: Focus Find*): searches the scrollback and screen (wrapped lines joined) with Match Case / Whole Word / Regular Expression (`Alt+C` / `Alt+W` / `Alt+R`), highlights every match with an "N of M" count and scroll-bar marks; `Enter` / `Shift+F3` go to the match above, `Shift+Enter` / `F3` below, `Escape` closes.
@@ -251,6 +252,7 @@ src/search.rs    Search view: find / replace in files (background search, result
 src/glob.rs      glob patterns of the Search view's include / exclude boxes
 src/wrap.rs      word wrap: where lines break, visual rows of file views and diffs
 src/cli.rs       command line parsing / path resolution
+src/env.rs       environment variables changed since start (new PATH folders) for new terminals
 src/watch.rs     ReadDirectoryChangesW watcher
 src/win.rs       Win32/GDI helpers (fonts, drawing, menus, clipboard, dark mode)
 src/theme.rs     Dark/Light Modern colors

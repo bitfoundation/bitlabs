@@ -49,6 +49,14 @@
 - The terminal scrolls to the top / bottom with `Ctrl+Home` / `Ctrl+End` and by a line with `Ctrl+Alt+PageUp` /
   `Ctrl+Alt+PageDown`, like VS Code (a full-screen app still gets these keys).
 
+### Terminal and coding agents
+
+- New terminals and Claude Code / Codex / Cursor Agent sessions get the environment variables as they are now,
+  like Windows Terminal: a variable that an installer or updater changed after DevDeck started (such as the Codex
+  installer putting its folder first on the user `PATH`) no longer needs a restart of DevDeck. Codex updated by its
+  own installer kept starting the old WinGet copy until then. Variables set by the shell DevDeck was started from,
+  and the folders it added to `PATH`, stay.
+
 ## 0.28.0
 
 ### Split editor
