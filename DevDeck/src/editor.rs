@@ -341,6 +341,91 @@ fn next_word(line: &str, col: usize) -> Option<Word> {
     (kind != 0).then(|| Word { start: run_start(line, kind, i, line.len()), end: i, kind, next: 0 })
 }
 
+/// Ctrl+Left (VS Code's cursorWordLeft) in `lines`: the start of the word before `p`, skipping
+/// a single separator between words (`a.b.c|` goes to `c`, `b`, `a`); from a line's start, the
+/// last word of the line above.
+pub fn word_left<S: AsRef<str>>(lines: &[S], p: Pos) -> Pos {
+    let (l, c) = if p.1 == 0 && p.0 > 0 { (p.0 - 1, char_len(lines[p.0 - 1].as_ref())) } else { p };
+    let line = lines[l].as_ref();
+    let mut w = prev_word(line, c);
+    if let Some(x) = w.filter(|x| x.lone_separator()) {
+        w = prev_word(line, x.start);
+    }
+    (l, w.map_or(0, |w| w.start))
+}
+
+/// Ctrl+Right (VS Code's cursorWordEndRight) in `lines`: the end of the word after `p`,
+/// skipping a single separator between words; from a line's end, the first word of the line
+/// below.
+pub fn word_right<S: AsRef<str>>(lines: &[S], p: Pos) -> Pos {
+    let (l, c) = if p.1 >= char_len(lines[p.0].as_ref()) && p.0 + 1 < lines.len() { (p.0 + 1, 0) } else { p };
+    let line = lines[l].as_ref();
+    let mut w = next_word(line, c);
+    if let Some(x) = w.filter(|x| x.lone_separator()) {
+        w = next_word(line, x.end);
+    }
+    (l, w.map_or(char_len(line), |w| w.end))
+}
+
+/// Where Ctrl+Backspace (VS Code's deleteWordLeft) deletes from, back from `cur` in `lines`;
+/// None at the start of the text.
+pub fn word_delete_left<S: AsRef<str>>(lines: &[S], cur: Pos) -> Option<Pos> {
+    // like VS Code, two or more spaces / tabs before the caret go alone (not with the word
+    // before them)
+    let line = lines[cur.0].as_ref();
+    let ws = line[..bidx(line, cur.1)].chars().rev().take_while(|c| *c == ' ' || *c == '\t').count();
+    if ws >= 2 {
+        Some((cur.0, cur.1 - ws))
+    } else if cur.1 > 0 {
+        // to the start of the word before (a separator alone is a word here, unlike Ctrl+Left)
+        Some((cur.0, prev_word(line, cur.1).map_or(0, |w| w.start)))
+    } else if cur.0 > 0 {
+        Some((cur.0 - 1, char_len(lines[cur.0 - 1].as_ref())))
+    } else {
+        None
+    }
+}
+
+/// Where Ctrl+Delete (VS Code's deleteWordRight) deletes to, on from `cur` in `lines`; None at
+/// the end of the text.
+pub fn word_delete_right<S: AsRef<str>>(lines: &[S], cur: Pos) -> Option<Pos> {
+    // like VS Code, spaces / tabs after the caret go alone (not with the word after them)
+    let line = lines[cur.0].as_ref();
+    let ws = line[bidx(line, cur.1)..].chars().take_while(|c| *c == ' ' || *c == '\t').count();
+    let len = char_len(line);
+    if ws > 0 {
+        Some((cur.0, cur.1 + ws))
+    } else if cur.1 < len {
+        // to the end of the word after
+        Some((cur.0, next_word(line, cur.1).map_or(len, |w| w.end)))
+    } else if cur.0 + 1 < lines.len() {
+        // at a line's end: the line break and the indentation after it
+        let next = lines[cur.0 + 1].as_ref();
+        Some((cur.0 + 1, next_word(next, 0).map_or(char_len(next), |w| w.start)))
+    } else {
+        None
+    }
+}
+
+/// The word (or run of spaces / punctuation) at char column `col` of a non-empty `line`, as
+/// (start, end) columns: what a double-click selects.
+pub fn word_at(line: &str, col: usize) -> (usize, usize) {
+    let chars: Vec<char> = line.chars().collect();
+    if chars.is_empty() {
+        return (0, 0);
+    }
+    let at = col.min(chars.len() - 1);
+    let c = class(chars[at]);
+    let (mut s, mut e) = (at, at + 1);
+    while s > 0 && class(chars[s - 1]) == c {
+        s -= 1;
+    }
+    while e < chars.len() && class(chars[e]) == c {
+        e += 1;
+    }
+    (s, e)
+}
+
 /// Position after `text` inserted at `start`.
 pub fn end_of(start: Pos, text: &str) -> Pos {
     match text.rsplit_once('\n') {
@@ -576,8 +661,11 @@ impl FileView {
         }
         let merged = match ed.undo.last_mut() {
             Some(last) if !ed.seal && last.kind == kind => match kind {
-                EditKind::Type if old.is_empty() && !text.contains('\n') && end_of(last.at, &last.new) == a => {
+                // typing, also over the text after the caret (overtype mode): the replaced text
+                // follows the last step's in the old text
+                EditKind::Type if !text.contains('\n') && !old.contains('\n') && end_of(last.at, &last.new) == a => {
                     last.new.push_str(text);
+                    last.old.push_str(&old);
                     true
                 }
                 EditKind::Back if text.is_empty() && last.new.is_empty() && b == last.at && !old.contains('\n') => {
@@ -753,29 +841,28 @@ impl FileView {
         self.insert(text, kind);
     }
 
-    /// Ctrl+Left (VS Code's cursorWordLeft): the start of the word before `p`, skipping a
-    /// single separator between words (`a.b.c|` goes to `c`, `b`, `a`); from a line's start,
-    /// the last word of the line above.
-    pub fn word_left(&self, p: Pos) -> Pos {
-        let (l, c) = if p.1 == 0 && p.0 > 0 { (p.0 - 1, char_len(&self.lines[p.0 - 1])) } else { p };
-        let line = &self.lines[l];
-        let mut w = prev_word(line, c);
-        if let Some(x) = w.filter(|x| x.lone_separator()) {
-            w = prev_word(line, x.start);
+    /// Typing or pasting in overtype mode (Insert): text on one line replaces as many chars
+    /// after the caret, up to the end of the line; a selection or several lines are inserted
+    /// as usual, like VS Code.
+    pub fn overtype_text(&mut self, text: &str) {
+        let cur = self.ed.cur;
+        if self.sel().is_some() || text.contains('\n') {
+            return self.type_text(text);
         }
-        (l, w.map_or(0, |w| w.start))
+        let n = text.chars().count();
+        let end = (cur.1 + n).min(char_len(&self.lines[cur.0]));
+        let kind = if n == 1 { EditKind::Type } else { EditKind::Other };
+        self.apply(cur, (cur.0, end), text, kind);
     }
 
-    /// Ctrl+Right (VS Code's cursorWordEndRight): the end of the word after `p`, skipping a
-    /// single separator between words; from a line's end, the first word of the line below.
+    /// Ctrl+Left (VS Code's cursorWordLeft): see `word_left`.
+    pub fn word_left(&self, p: Pos) -> Pos {
+        word_left(&self.lines, p)
+    }
+
+    /// Ctrl+Right (VS Code's cursorWordEndRight): see `word_right`.
     pub fn word_right(&self, p: Pos) -> Pos {
-        let (l, c) = if p.1 >= char_len(&self.lines[p.0]) && p.0 + 1 < self.lines.len() { (p.0 + 1, 0) } else { p };
-        let line = &self.lines[l];
-        let mut w = next_word(line, c);
-        if let Some(x) = w.filter(|x| x.lone_separator()) {
-            w = next_word(line, x.end);
-        }
-        (l, w.map_or(char_len(line), |w| w.end))
+        word_right(&self.lines, p)
     }
 
     /// Up / Down (`delta` rows, a page for Page Up / Down): the position `delta` visual rows
@@ -868,20 +955,11 @@ impl FileView {
     /// Selects the word (or run of spaces / punctuation) at `p`.
     pub fn select_word(&mut self, p: Pos) {
         let p = self.clamp(p);
-        let chars: Vec<char> = self.lines[p.0].chars().collect();
-        if chars.is_empty() {
+        if self.lines[p.0].is_empty() {
             self.move_to(p, false);
             return;
         }
-        let at = if p.1 < chars.len() { p.1 } else { p.1 - 1 };
-        let c = class(chars[at]);
-        let (mut s, mut e) = (at, at + 1);
-        while s > 0 && class(chars[s - 1]) == c {
-            s -= 1;
-        }
-        while e < chars.len() && class(chars[e]) == c {
-            e += 1;
-        }
+        let (s, e) = word_at(&self.lines[p.0], p.1);
         self.ed.anchor = (p.0, s);
         self.ed.cur = (p.0, e);
         self.ed.seal = true;
@@ -911,20 +989,9 @@ impl FileView {
         }
         let cur = self.ed.cur;
         let from = if word {
-            // like VS Code, two or more spaces / tabs before the caret go alone (not with the
-            // word before them)
-            let line = &self.lines[cur.0];
-            let ws = line[..bidx(line, cur.1)].chars().rev().take_while(|c| *c == ' ' || *c == '\t').count();
-            if ws >= 2 {
-                (cur.0, cur.1 - ws)
-            } else if cur.1 > 0 {
-                // VS Code's deleteWordLeft: to the start of the word before (a separator alone
-                // is a word here, unlike Ctrl+Left)
-                (cur.0, prev_word(line, cur.1).map_or(0, |w| w.start))
-            } else if cur.0 > 0 {
-                (cur.0 - 1, char_len(&self.lines[cur.0 - 1]))
-            } else {
-                return;
+            match word_delete_left(&self.lines, cur) {
+                Some(p) => p,
+                None => return,
             }
         } else if cur.1 > 0 {
             (cur.0, cur.1 - 1)
@@ -944,21 +1011,9 @@ impl FileView {
         }
         let cur = self.ed.cur;
         let to = if word {
-            // like VS Code, spaces / tabs after the caret go alone (not with the word after them)
-            let line = &self.lines[cur.0];
-            let ws = line[bidx(line, cur.1)..].chars().take_while(|c| *c == ' ' || *c == '\t').count();
-            let len = char_len(line);
-            if ws > 0 {
-                (cur.0, cur.1 + ws)
-            } else if cur.1 < len {
-                // VS Code's deleteWordRight: to the end of the word after
-                (cur.0, next_word(line, cur.1).map_or(len, |w| w.end))
-            } else if cur.0 + 1 < self.lines.len() {
-                // at a line's end: the line break and the indentation after it
-                let next = &self.lines[cur.0 + 1];
-                (cur.0 + 1, next_word(next, 0).map_or(char_len(next), |w| w.start))
-            } else {
-                return;
+            match word_delete_right(&self.lines, cur) {
+                Some(p) => p,
+                None => return,
             }
         } else if cur.1 < char_len(&self.lines[cur.0]) {
             (cur.0, cur.1 + 1)
@@ -1165,6 +1220,34 @@ impl App {
         self.l.main_body.left + self.gutter_w(n) + self.s(4) - self.hscroll
     }
 
+    /// A client point on the caret's row, just right of the caret (for Shift+F10 and the Menu
+    /// key), once the caret is scrolled into view; None without an editable file.
+    pub fn editor_caret_point(&mut self) -> Option<(i32, i32)> {
+        let MainView::File(f) = &self.view else { return None };
+        if !f.ed.editable {
+            return None;
+        }
+        self.reveal_caret();
+        let MainView::File(f) = &self.view else { return None };
+        let (cur, n) = (f.ed.cur, f.lines.len());
+        let line = &f.lines[cur.0];
+        let mw = self.fonts.mono_w;
+        let (v, x) = match self.wrap_cols().filter(|_| self.wrap_map().is_some()) {
+            Some(cols) => {
+                let segs = f.segs(cur.0, Some(cols));
+                let k = crate::wrap::seg_of(&segs, cur.1);
+                let g = segs[k];
+                (crate::wrap::vrow(self.wrap_map(), cur.0) + k, (g.x + vcol(line, cur.1)).saturating_sub(g.vs) as i32 * mw)
+            }
+            None => (crate::wrap::vrow(self.wrap_map(), cur.0), vcol(line, cur.1) as i32 * mw),
+        };
+        let body = self.l.main_body;
+        let lh = self.line_h();
+        let y = body.top + self.s(4) + v as i32 * lh - self.scroll[Area::Main as usize] + lh / 2;
+        let x = self.text_x0(n) + x + mw;
+        Some((x.clamp(body.left, body.right - self.s(14)), y.clamp(body.top, body.bottom - 1)))
+    }
+
     /// Scrolls so the caret is visible.
     pub fn reveal_caret(&mut self) {
         let (line, x, n) = match &self.view {
@@ -1241,6 +1324,30 @@ impl App {
         }
         let Some(p) = self.editor_pos_at(x, y) else { return };
         let now = unsafe { GetMessageTime() } as u32;
+        // a click on a line number selects the line (Shift: extends the selection by lines),
+        // like VS Code
+        let n = match &self.view {
+            MainView::File(f) => f.lines.len(),
+            _ => 0,
+        };
+        if x < self.l.main_body.left + self.gutter_w(n) {
+            if let Some(f) = self.fv() {
+                let last = f.lines.len() - 1;
+                let line_end = |l: usize| if l < last { (l + 1, 0) } else { (l, char_len(&f.lines[l])) };
+                if shift {
+                    let a = f.ed.anchor;
+                    let (anchor, cur) = if p.0 >= a.0 { ((a.0, 0), line_end(p.0)) } else { (line_end(a.0), (p.0, 0)) };
+                    f.ed.anchor = anchor;
+                    f.ed.cur = cur;
+                    f.ed.seal = true;
+                } else {
+                    f.select_line(p.0);
+                }
+                f.ed.want_vcol = None;
+            }
+            self.invalidate();
+            return;
+        }
         if let Some(f) = self.fv() {
             let triple = matches!(f.ed.dbl_at.take(), Some((t, l)) if l == p.0 && now.wrapping_sub(t) <= unsafe { GetDoubleClickTime() });
             if triple && !shift {
@@ -1284,6 +1391,7 @@ impl App {
 
     /// Typed character (WM_CHAR).
     pub fn editor_char(&mut self, unit: u16) {
+        let overtype = self.overtype;
         let Some(f) = self.fv() else { return };
         if (0xD800..0xDC00).contains(&unit) {
             f.ed.surrogate = unit;
@@ -1305,7 +1413,13 @@ impl App {
         if (ch as u32) < 0x20 || ch == '\u{7F}' {
             return;
         }
-        f.type_text(ch.encode_utf8(&mut [0u8; 4]));
+        let mut buf = [0u8; 4];
+        let text = ch.encode_utf8(&mut buf);
+        if overtype {
+            f.overtype_text(text);
+        } else {
+            f.type_text(text);
+        }
         self.after_edit();
     }
 
@@ -1445,6 +1559,12 @@ impl App {
             }
             (0x56, true) if !shift => return self.editor_paste(),
             (0x2D, false) if shift => return self.editor_paste(),
+            // Insert: overtype mode on / off (VS Code's editor.action.toggleOvertypeInsertMode)
+            (0x2D, false) => {
+                self.overtype = !self.overtype;
+                self.invalidate();
+                return true;
+            }
             // VS Code's line commands (editlines.rs)
             (0x4B, true) if shift => return self.editor_cmd(Cmd::DeleteLines), // Ctrl+Shift+K
             (0x4C, true) if !shift => return self.editor_cmd(Cmd::ExpandLineSelection), // Ctrl+L
@@ -1476,13 +1596,19 @@ impl App {
         let text = raw.replace("\r\n", "\n").replace('\r', "\n");
         let seq = LINE_CLIP.load(std::sync::atomic::Ordering::Relaxed);
         let whole_line = seq != 0 && seq == clipboard_seq();
+        let overtype = self.overtype;
         if let Some(f) = self.fv() {
             if whole_line && f.sel().is_none() {
                 f.paste_line(&text);
                 self.after_edit();
                 return true;
             }
-            f.type_text(&text);
+            // overtype mode replaces the text after the caret (VS Code's editor.overtypeOnPaste)
+            if overtype {
+                f.overtype_text(&text);
+            } else {
+                f.type_text(&text);
+            }
             if text.chars().count() == 1 {
                 f.ed.seal = true;
             }
@@ -1815,13 +1941,27 @@ impl App {
                     g.hline((x0 + vcol(line, l.s) as i32 * mw).max(clip.left), (x0 + vcol(line, l.e) as i32 * mw).min(clip.right), y + lh - 2, self.t.fg);
                 }
                 if focused && caret_seg == Some(k) {
-                    caret = Some((x0 + vcol(line, cur.1) as i32 * mw, y, clip));
+                    // overtype mode: a block over the char after the caret (its cells)
+                    let next = line.chars().nth(cur.1);
+                    let cells = match next {
+                        Some(_) => (vcol(line, cur.1 + 1) - vcol(line, cur.1)).max(1),
+                        None => 1,
+                    };
+                    caret = Some((x0 + vcol(line, cur.1) as i32 * mw, y, clip, next.filter(|c| *c != '\t'), cells as i32));
                 }
             }
         }
-        if let Some((x, y, c)) = caret {
+        if let Some((x, y, c, ch, cells)) = caret {
             if x >= c.left - 1 && x < c.right.max(c.left + 1) {
-                g.fill(&rect(x, y, x + self.s(2).max(2), y + lh), self.t.fg_strong);
+                if self.overtype {
+                    let r = rect(x, y, (x + cells * mw).min(c.right), y + lh);
+                    g.fill(&r, self.t.fg_strong);
+                    if let Some(ch) = ch {
+                        g.text_cells(x, y + self.s(1), &[ch], cells * mw, self.fonts.mono, self.t.editor, &r);
+                    }
+                } else {
+                    g.fill(&rect(x, y, x + self.s(2).max(2), y + lh), self.t.fg_strong);
+                }
             }
         }
         self.qd_paint_gutter(g);
@@ -1871,6 +2011,42 @@ pub(crate) mod tests {
         f.redo();
         assert_eq!(text(&f), "axyzb");
         assert_eq!(f.ed.cur, (0, 4));
+    }
+
+    #[test]
+    fn overtype_replaces_the_chars_after_the_caret() {
+        let mut f = view("abcd\nx");
+        f.move_to((0, 1), false);
+        for c in ["X", "Y"] {
+            f.overtype_text(c);
+        }
+        assert_eq!(text(&f), "aXYd\nx");
+        assert_eq!(f.ed.cur, (0, 3));
+        // past the end of the line it inserts
+        f.overtype_text("Z");
+        f.overtype_text("W");
+        assert_eq!(text(&f), "aXYZW\nx");
+        // the typing is one undo step that brings the old text back
+        f.undo();
+        assert_eq!(text(&f), "abcd\nx");
+        assert_eq!(f.ed.cur, (0, 1));
+        f.redo();
+        assert_eq!(text(&f), "aXYZW\nx");
+        // pasted text replaces as many chars, up to the end of the line
+        f.move_to((0, 0), false);
+        f.overtype_text("12");
+        assert_eq!(text(&f), "12YZW\nx");
+        f.move_to((0, 4), false);
+        f.overtype_text("345");
+        assert_eq!(text(&f), "12YZ345\nx");
+        // a selection or several lines are inserted as usual
+        f.move_to((0, 0), false);
+        f.move_to((0, 2), true);
+        f.overtype_text("q");
+        assert_eq!(text(&f), "qYZ345\nx");
+        f.move_to((0, 0), false);
+        f.overtype_text("a\nb");
+        assert_eq!(text(&f), "a\nbqYZ345\nx");
     }
 
     #[test]

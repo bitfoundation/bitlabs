@@ -443,6 +443,17 @@ pub enum Hit {
     CaptionClose,
 }
 
+/// The tabs of the tab strip that don't all fit: the first one shown and the last one that can
+/// be first (with the strip full), as painted; `held`: the tab that was active when the wheel
+/// scrolled the strip, which keeps the strip where the wheel left it while that tab stays active
+/// (else the strip scrolls to show the active tab).
+#[derive(Clone, Copy, Default)]
+pub struct TabScroll {
+    pub first: usize,
+    pub max_first: usize,
+    pub held: Option<usize>,
+}
+
 pub enum Drag {
     Sash(Sash, i32, i32),
     Thumb(Area, i32, i32),
@@ -457,6 +468,8 @@ pub enum Drag {
     /// Dragging an Explorer row onto a folder (moves it there): where the drag started. The
     /// dragged path and the folder under the mouse are in `Explorer`.
     Explorer(i32, i32),
+    /// Selecting in the input box of a terminal's find widget (its `Hit::Find` value).
+    TermFind(u8),
 }
 
 #[derive(Clone, Copy)]
@@ -692,6 +705,14 @@ cmds! {
     ShowNextChange => "Show Next Change", "Alt+F5";
     ShowPrevChange => "Show Previous Change", "Shift+Alt+F5";
     FocusCommit => "Source Control: Focus Commit Message", "Ctrl+Shift+G";
+    NavigateBack => "Go Back", "Alt+Left";
+    NavigateForward => "Go Forward", "Alt+Right";
+    ZoomIn => "View: Zoom In", "Ctrl+=";
+    ZoomOut => "View: Zoom Out", "Ctrl+-";
+    ZoomReset => "View: Reset Zoom", "Ctrl+0";
+    ToggleOvertype => "Toggle Overtype/Insert Mode", "Insert";
+    FocusNextPart => "View: Focus Next Part", "F6";
+    FocusPrevPart => "View: Focus Previous Part", "Shift+F6";
     ClearOutput => "Output: Clear", "";
     About => "Help: About", "";
 }
@@ -748,6 +769,19 @@ pub struct App {
     /// Closed tabs "Reopen Closed Editor" can bring back.
     pub reopen: crate::tabs::Reopen,
     pub tab_active: usize,
+    /// The tab strip scrolled sideways (`paint_tabs`).
+    pub tab_scroll: TabScroll,
+    /// Wheel movement over the tab strip not scrolled yet (in 1/120 notches).
+    pub tab_wheel: i32,
+    /// Type to navigate in the Changes, Branches and Search lists: the letters typed and when
+    /// (the Explorer keeps its own).
+    pub type_prefix: String,
+    pub type_time: i32,
+    /// When and on which terminal line a double-click selected a word (a third click there
+    /// selects the line).
+    pub term_dbl: Option<(u32, usize)>,
+    /// The same for the diff viewer's rows.
+    pub diff_dbl: Option<(u32, usize)>,
     /// Editor groups (the editor area split side by side); `tabs`, `view` and the other
     /// editor fields hold the state of `grp.cur`.
     pub grp: crate::groups::Groups,
@@ -832,6 +866,10 @@ pub struct App {
     pub title_icon: (windows_sys::Win32::UI::WindowsAndMessaging::HICON, i32),
     pub term_surrogate: u16,
     pub shells: Vec<crate::term::Shell>,
+    /// Typing replaces the char after the caret (Insert toggles it), for every editor.
+    pub overtype: bool,
+    /// Go Back / Go Forward (nav.rs).
+    pub nav: crate::nav::Nav,
 }
 
 /// `<remote> <branch>:<upstream branch>` for pushing the current branch, like VS Code: a bare
@@ -888,7 +926,7 @@ impl App {
                 }
             })
             .unwrap();
-        let scale = dpi as f32 / 96.0;
+        let scale = dpi as f32 / 96.0 * crate::nav::zoom_factor(st.zoom);
         let t = if st.dark { Theme::dark() } else { Theme::light() };
         let mut srch = crate::search::SearchView::default();
         srch.tree = st.search_tree;
@@ -927,6 +965,12 @@ impl App {
             tabs: Vec::new(),
             reopen: Default::default(),
             tab_active: 0,
+            tab_scroll: TabScroll::default(),
+            tab_wheel: 0,
+            type_prefix: String::new(),
+            type_time: 0,
+            term_dbl: None,
+            diff_dbl: None,
             grp: Default::default(),
             view_gen: 0,
             ops: Vec::new(),
@@ -985,6 +1029,8 @@ impl App {
             title_icon: (std::ptr::null_mut(), 0),
             term_surrogate: 0,
             shells: Vec::new(),
+            overtype: false,
+            nav: Default::default(),
         }
     }
 
@@ -1436,6 +1482,8 @@ impl App {
         self.take_search_pending(gen);
         // a tab reopened with Ctrl+Shift+T
         self.take_reopen_pending(gen);
+        // a place gone back to with Go Back / Forward
+        self.nav_loaded(gen);
     }
 
     fn apply_status(&mut self, mut s: Status, refs: Vec<RefInfo>, stashes: Vec<Stash>) {
@@ -3067,6 +3115,10 @@ impl App {
         if self.group_exec(c) {
             return;
         }
+        // Go Back / Forward, zoom and overtype (nav.rs)
+        if self.nav_exec(c) {
+            return;
+        }
         let needs_repo = !matches!(c, Cmd::Palette | Cmd::OpenFolder | Cmd::OpenRecent | Cmd::NewWindow | Cmd::Clone | Cmd::Init | Cmd::ToggleOutput | Cmd::CloseEditor | Cmd::CloseOtherEditors | Cmd::CloseAllEditors | Cmd::KeepEditor | Cmd::PinEditor | Cmd::UnpinEditor | Cmd::NextEditor | Cmd::PrevEditor | Cmd::TogglePanelMax | Cmd::PanelRestore | Cmd::PanelFullWidth | Cmd::PanelFullHeight | Cmd::PanelFullScreen | Cmd::ToggleGraphSection | Cmd::ToggleBranchesSection | Cmd::ToggleTheme | Cmd::ToggleSidebar | Cmd::ShowExplorer | Cmd::ShowScm | Cmd::ToggleSidebarPos | Cmd::ToggleTreeView | Cmd::SearchToggleTree | Cmd::About | Cmd::ClearOutput | Cmd::ToggleInline | Cmd::ToggleCompact | Cmd::NextChange | Cmd::PrevChange | Cmd::ConfigureUser | Cmd::ToggleTerminal | Cmd::NewTerminal | Cmd::NewTerminalEditor | Cmd::ToggleEditorTerminal | Cmd::MoveTerminalToEditor | Cmd::MoveTerminalToPanel | Cmd::KillTerminal | Cmd::FocusNextTerminal | Cmd::FocusPrevTerminal | Cmd::RenameTerminal | Cmd::SelectShell | Cmd::ClearTerminal | Cmd::Find | Cmd::Replace | Cmd::FindNext | Cmd::FindPrev | Cmd::FindNextSel | Cmd::FindPrevSel | Cmd::ReplaceAll | Cmd::ToggleWordWrap | Cmd::AskBeforePublish | Cmd::AskBeforeSync | Cmd::AskBeforeSmartCommit);
         // the editor tab commands work without a folder too
         let needs_repo = needs_repo && !matches!(c, Cmd::QuickOpenRecentEditor | Cmd::QuickOpenLeastRecentEditor | Cmd::ReopenClosedEditor);
@@ -3079,6 +3131,8 @@ impl App {
         match c {
             // run by `group_exec` above
             Cmd::SplitEditor | Cmd::MoveEditorLeft | Cmd::MoveEditorRight | Cmd::FocusGroup1 | Cmd::FocusGroup2 | Cmd::FocusGroup3 | Cmd::FocusGroup4 | Cmd::FocusNextGroup | Cmd::FocusPrevGroup | Cmd::CloseGroup | Cmd::JoinAllGroups | Cmd::EvenGroupSizes => {}
+            // run by `nav_exec` above
+            Cmd::NavigateBack | Cmd::NavigateForward | Cmd::ZoomIn | Cmd::ZoomOut | Cmd::ZoomReset | Cmd::ToggleOvertype | Cmd::FocusNextPart | Cmd::FocusPrevPart => {}
             // run by `scm_exec` above
             Cmd::CommitSignedOff | Cmd::CommitAllSignedOff | Cmd::CommitNoVerify | Cmd::CommitEmpty | Cmd::ToggleAutofetch | Cmd::ToggleInputValidation | Cmd::ToggleUntrackedSeparate | Cmd::ToggleBranchProtection | Cmd::StageAllUntracked | Cmd::DiscardAllUntracked => {}
             Cmd::Palette => self.palette(),

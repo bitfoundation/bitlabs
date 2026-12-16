@@ -62,6 +62,8 @@ pub struct Settings {
     pub panel_terminal: bool,
     pub terminal_shell: String,
     pub window: Option<(i32, i32, i32, i32, bool)>,
+    /// Zoom level of the window (VS Code's `window.zoomLevel`, see nav.rs).
+    pub zoom: i32,
     /// The values as loaded or last saved: saving writes only what this window changed since
     /// and keeps the rest from the file, so closing one window doesn't undo a setting (theme,
     /// layout ...) another window changed meanwhile.
@@ -109,6 +111,7 @@ impl Default for Settings {
             panel_terminal: false,
             terminal_shell: String::new(),
             window: None,
+            zoom: 0,
             base: Default::default(),
         }
     }
@@ -168,6 +171,7 @@ impl Settings {
                 "terminal_paste_warning" => s.terminal_paste_warning = b,
                 "panel_terminal" => s.panel_terminal = b,
                 "terminal_shell" => s.terminal_shell = v.to_string(),
+                "zoom_level" => s.zoom = v.parse().unwrap_or(0).clamp(crate::nav::ZOOM_MIN, crate::nav::ZOOM_MAX),
                 "recent" => s.recent = v.split('|').filter(|x| !x.is_empty()).map(String::from).collect(),
                 "recent_cmds" => s.recent_cmds = v.split('|').filter(|x| !x.is_empty()).map(String::from).collect(),
                 "window" => {
@@ -219,6 +223,7 @@ impl Settings {
             ("terminal_paste_warning", b(self.terminal_paste_warning)),
             ("panel_terminal", b(self.panel_terminal)),
             ("terminal_shell", self.terminal_shell.clone()),
+            ("zoom_level", self.zoom.to_string()),
         ];
         if let Some((x, y, w, h, m)) = self.window {
             v.push(("window", format!("{x},{y},{w},{h},{}", if m { 1 } else { 0 })));

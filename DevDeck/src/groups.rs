@@ -32,6 +32,7 @@ pub struct EditorGroup {
     pub id: u64,
     pub tabs: Vec<EditorTab>,
     pub tab_active: usize,
+    pub tab_scroll: TabScroll,
     pub view: MainView,
     pub scroll: i32,
     pub hscroll: i32,
@@ -49,7 +50,7 @@ pub struct EditorGroup {
 impl EditorGroup {
     fn new(id: u64, size: f32) -> EditorGroup {
         let z = rect(0, 0, 0, 0);
-        EditorGroup { id, tabs: Vec::new(), tab_active: 0, view: MainView::Empty, scroll: 0, hscroll: 0, wrap: None, qd: QuickDiff::default(), file_cols: Cell::new((0, 0, 0)), main: z, header: z, body: z, size }
+        EditorGroup { id, tabs: Vec::new(), tab_active: 0, tab_scroll: TabScroll::default(), view: MainView::Empty, scroll: 0, hscroll: 0, wrap: None, qd: QuickDiff::default(), file_cols: Cell::new((0, 0, 0)), main: z, header: z, body: z, size }
     }
 }
 
@@ -91,6 +92,7 @@ impl App {
         let g = &mut self.grp.list[k];
         std::mem::swap(&mut self.tabs, &mut g.tabs);
         std::mem::swap(&mut self.tab_active, &mut g.tab_active);
+        std::mem::swap(&mut self.tab_scroll, &mut g.tab_scroll);
         std::mem::swap(&mut self.view, &mut g.view);
         std::mem::swap(&mut self.scroll[Area::Main as usize], &mut g.scroll);
         std::mem::swap(&mut self.hscroll, &mut g.hscroll);

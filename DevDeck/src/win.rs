@@ -648,6 +648,19 @@ pub fn client_to_screen(hwnd: HWND, x: i32, y: i32) -> (i32, i32) {
     (p.x, p.y)
 }
 
+/// Lines a notch of the mouse wheel scrolls, from the Windows setting ("Roll the mouse wheel to
+/// scroll: multiple lines at a time", 3 by default); None for "one screen at a time".
+pub fn wheel_scroll_lines() -> Option<i32> {
+    let mut n: u32 = 3;
+    unsafe {
+        if SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &mut n as *mut u32 as *mut c_void, 0) == 0 {
+            n = 3;
+        }
+    }
+    // WHEEL_PAGESCROLL
+    (n != u32::MAX).then_some(n.min(100) as i32)
+}
+
 /// Removes the WM_CHAR that TranslateMessage already queued for the key being handled, so a
 /// key consumed in WM_KEYDOWN does not also type its character.
 pub fn drop_char(hwnd: HWND) {

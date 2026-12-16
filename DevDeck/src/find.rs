@@ -1587,6 +1587,8 @@ impl App {
             for (k, cue) in [(0usize, "Find"), (1, "Replace")] {
                 let h = CreateWindowExW(0, class.as_ptr(), empty.as_ptr(), WS_CHILD | ES_AUTOHSCROLL as u32, 0, 0, 10, 10, self.hwnd, (102 + k) as HMENU, hinst, std::ptr::null());
                 SetWindowSubclass(h, Some(find_edit_proc), 3 + k, self.hwnd as usize);
+                crate::textbox::install(h, false);
+                crate::textbox::allow_newlines(h);
                 SendMessageW(h, WM_SETFONT, self.fonts.ui as WPARAM, 1);
                 let c = win::wz(cue);
                 SendMessageW(h, 0x1501 /* EM_SETCUEBANNER */, 1, c.as_ptr() as isize);
@@ -1739,7 +1741,7 @@ impl App {
             self.find.replace = true;
         }
         self.find_edits();
-        win::set_text(self.find.find_edit, &self.find.query.clone());
+        crate::textbox::set_query_text(self.find.find_edit, &self.find.query.clone());
         self.find_update();
         let to_replace = replace && editable && !self.find.query.is_empty();
         self.find_focus_edit(to_replace);
@@ -1767,7 +1769,7 @@ impl App {
 
     /// Typing in the find box: finds as you type from where the search started.
     pub fn find_query_changed(&mut self) {
-        let t = win::get_text(self.find.find_edit);
+        let t = crate::textbox::query_text(self.find.find_edit);
         if t == self.find.query {
             return;
         }
@@ -1913,7 +1915,7 @@ impl App {
             }
             self.find.open = true;
             self.find_edits();
-            win::set_text(self.find.find_edit, &self.find.query.clone());
+            crate::textbox::set_query_text(self.find.find_edit, &self.find.query.clone());
         }
         self.find.remember();
         // an empty match at the caret is the current one, so that the next match is another one
@@ -1949,7 +1951,7 @@ impl App {
         self.find.query = if self.find.regex { escape_regex(&s) } else { s };
         self.find.compiled = false;
         if !self.find.find_edit.is_null() {
-            win::set_text(self.find.find_edit, &self.find.query.clone());
+            crate::textbox::set_query_text(self.find.find_edit, &self.find.query.clone());
         }
         let was_open = self.find.open;
         self.find.open = true;
@@ -2024,7 +2026,7 @@ impl App {
         if self.find.repl_edit.is_null() {
             String::new()
         } else {
-            win::get_text(self.find.repl_edit).replace("\r\n", "\n")
+            crate::textbox::query_text(self.find.repl_edit)
         }
     }
 
@@ -2151,6 +2153,9 @@ impl App {
             0x0D => {
                 if ctrl && alt {
                     self.find_replace_all();
+                } else if ctrl && !shift {
+                    // Ctrl+Enter: a new line in the query, like VS Code's find input
+                    crate::textbox::insert_newline(if repl { self.find.repl_edit } else { self.find.find_edit });
                 } else if ctrl || alt {
                 } else if repl {
                     self.find_replace_one();
@@ -2167,10 +2172,18 @@ impl App {
                 self.find_move(shift);
                 true
             }
-            // Tab: between the find and replace boxes
+            // Tab: between the find and replace boxes; with Replace hidden, back to the editor
+            // (the widget stays open)
             0x09 if !ctrl && !alt => {
                 if self.find.replace && self.find_editable() {
                     self.find_focus_edit(!repl);
+                } else {
+                    self.focus = Focus::Main;
+                    unsafe {
+                        SetFocus(self.hwnd);
+                    }
+                    self.sync_term_focus();
+                    self.invalidate();
                 }
                 true
             }
@@ -2187,7 +2200,7 @@ impl App {
                     };
                     if let Some(p) = pos {
                         let q = self.find.history[p].clone();
-                        win::set_text(self.find.find_edit, &q);
+                        crate::textbox::set_query_text(self.find.find_edit, &q);
                         unsafe {
                             SendMessageW(self.find.find_edit, 0x00B1, q.encode_utf16().count(), -1isize as LPARAM);
                         }
@@ -2234,6 +2247,11 @@ impl App {
     /// file in the Explorer), the editor's line commands (editlines.rs), and the find widget's
     /// options while the editor or the widget has the keyboard.
     pub fn alt_key(&mut self, vk: u16) -> bool {
+        // Alt+Left / Alt+Right: Go Back / Go Forward
+        if matches!(vk, 0x25 | 0x27) && !crate::key_down(VK_SHIFT) && !crate::key_down(VK_CONTROL) {
+            self.exec(if vk == 0x25 { Cmd::NavigateBack } else { Cmd::NavigateForward });
+            return true;
+        }
         if vk == 0x52 && crate::key_down(VK_SHIFT) && !crate::key_down(VK_CONTROL) {
             self.exec(Cmd::RevealInExplorer);
             return true;

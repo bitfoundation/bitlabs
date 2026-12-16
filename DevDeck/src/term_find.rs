@@ -41,9 +41,16 @@ pub struct TermFind {
     /// The input box has the keyboard (else the terminal itself has it).
     pub focused: bool,
     pub query: String,
-    /// Caret in `query`, in chars; `all`: the whole query is selected (typing replaces it).
+    /// Caret in `query` and the other end of the selection, in chars (equal: no selection).
     caret: usize,
-    all: bool,
+    anchor: usize,
+    /// Undo / redo steps: (query, caret, anchor) before / after an edit, and the kind of the
+    /// last edit with the query it left, to join typing into one step.
+    undo: Vec<(String, usize, usize)>,
+    redo: Vec<(String, usize, usize)>,
+    last_edit: Option<(Edit, String)>,
+    /// Client x of each caret position in the query, as last painted (for the mouse).
+    xs: Vec<i32>,
     pub case: bool,
     pub word: bool,
     pub regex: bool,
@@ -69,59 +76,130 @@ impl TermFind {
         (a.0 >= d).then(|| ((a.0 - d, a.1), (b.0 - d, b.1)))
     }
 
-    fn set_query(&mut self, q: String) {
-        self.caret = q.chars().count();
-        self.query = q;
-        self.compiled = false;
-        self.all = false;
+    /// The selection as (start, end) in chars, if there is one.
+    fn sel(&self) -> Option<(usize, usize)> {
+        (self.anchor != self.caret).then(|| (self.anchor.min(self.caret), self.anchor.max(self.caret)))
     }
 
-    /// Edits the query with the char `ch` typed or a key; true when the query changed.
-    fn edit(&mut self, ch: Option<char>, key: u16, ctrl: bool) -> bool {
-        let mut chars: Vec<char> = self.query.chars().collect();
-        if self.all && (ch.is_some() || matches!(key, 0x08 | 0x2E)) {
-            chars.clear();
-            self.caret = 0;
+    fn selected(&self) -> Option<String> {
+        let (a, b) = self.sel()?;
+        Some(self.query.chars().skip(a).take(b - a).collect())
+    }
+
+    fn select_all(&mut self) {
+        self.anchor = 0;
+        self.caret = self.query.chars().count();
+    }
+
+    /// Puts the caret at `to`, extending the selection with `shift`.
+    fn move_to(&mut self, to: usize, shift: bool) {
+        self.caret = to.min(self.query.chars().count());
+        if !shift {
+            self.anchor = self.caret;
         }
-        self.all = false;
-        let n = chars.len();
-        self.caret = self.caret.min(n);
-        let word_start = |c: &[char], mut i: usize| {
-            while i > 0 && c[i - 1] == ' ' {
-                i -= 1;
-            }
-            while i > 0 && c[i - 1] != ' ' {
-                i -= 1;
-            }
-            i
-        };
-        match (ch, key) {
-            (Some(c), _) => {
-                chars.insert(self.caret, c);
-                self.caret += 1;
-            }
-            (None, 0x08) if self.caret > 0 => {
-                let s = if ctrl { word_start(&chars, self.caret) } else { self.caret - 1 };
-                chars.drain(s..self.caret);
-                self.caret = s;
-            }
-            (None, 0x2E) if self.caret < n => {
-                chars.remove(self.caret);
-            }
-            (None, 0x25) => self.caret = if ctrl { word_start(&chars, self.caret) } else { self.caret.saturating_sub(1) },
-            (None, 0x27) => self.caret = (self.caret + 1).min(n),
-            (None, 0x24) => self.caret = 0,
-            (None, 0x23) => self.caret = n,
-            _ => {}
-        }
-        let q: String = chars.into_iter().collect();
+    }
+
+    /// Replaces the chars from `a` to `b` with `text` as an undo step (joined to the last one
+    /// for a run of typing or deleting); the caret goes after it. True when the query changed.
+    fn replace(&mut self, a: usize, b: usize, text: &str, kind: Edit) -> bool {
+        let chars: Vec<char> = self.query.chars().collect();
+        let q: String = chars[..a].iter().chain(text.chars().collect::<Vec<_>>().iter()).chain(chars[b..].iter()).collect();
+        let at = a + text.chars().count();
         if q == self.query {
+            self.move_to(at, false);
             return false;
         }
+        // a space typed after a word starts a new step, like VS Code's typing
+        let word_start = kind == Edit::Type && text == " " && a > 0 && chars[a - 1] != ' ';
+        let joins = kind != Edit::Other && !word_start && self.last_edit.as_ref().is_some_and(|(k, t)| *k == kind && *t == self.query);
+        if !joins {
+            self.undo.push((self.query.clone(), self.caret, self.anchor));
+            if self.undo.len() > 200 {
+                self.undo.remove(0);
+            }
+        }
+        self.redo.clear();
         self.query = q;
+        self.compiled = false;
+        self.last_edit = Some((kind, self.query.clone()));
+        self.move_to(at, false);
+        true
+    }
+
+    /// Replaces the selection (or inserts at the caret) with `text`.
+    fn type_text(&mut self, text: &str, kind: Edit) -> bool {
+        let (a, b) = self.sel().unwrap_or((self.caret, self.caret));
+        self.replace(a, b, text, kind)
+    }
+
+    /// Sets the query (seeded from the terminal's selection) as an undo step.
+    fn set_query(&mut self, q: String) {
+        let n = self.query.chars().count();
+        self.replace(0, n, &q, Edit::Other);
+        self.compiled = false;
+    }
+
+    /// Ctrl+Z (`redo` false), Ctrl+Y / Ctrl+Shift+Z. True when the query changed.
+    fn undo(&mut self, redo: bool) -> bool {
+        let Some((q, caret, anchor)) = (if redo { self.redo.pop() } else { self.undo.pop() }) else { return false };
+        let now = (std::mem::replace(&mut self.query, q), self.caret, self.anchor);
+        if redo { &mut self.undo } else { &mut self.redo }.push(now);
+        (self.caret, self.anchor) = (caret, anchor);
+        self.last_edit = None;
         self.compiled = false;
         true
     }
+
+    /// Edits the query with key `key` (Backspace, Delete, Left, Right, Home, End; with Ctrl by
+    /// words, with Shift extending the selection); true when the query changed.
+    fn edit(&mut self, key: u16, ctrl: bool, shift: bool) -> bool {
+        let n = self.query.chars().count();
+        self.caret = self.caret.min(n);
+        self.anchor = self.anchor.min(n);
+        let line = [self.query.clone()];
+        let c = (0, self.caret);
+        match key {
+            // a selection goes alone
+            0x08 | 0x2E if self.sel().is_some() => self.type_text("", Edit::Other),
+            0x08 if ctrl => crate::editor::word_delete_left(&line, c).is_some_and(|p| self.replace(p.1, self.caret, "", Edit::Other)),
+            0x2E if ctrl => crate::editor::word_delete_right(&line, c).is_some_and(|p| self.replace(self.caret, p.1, "", Edit::Other)),
+            0x08 => self.caret > 0 && self.replace(self.caret - 1, self.caret, "", Edit::Erase),
+            0x2E => self.caret < n && self.replace(self.caret, self.caret + 1, "", Edit::Erase),
+            _ => {
+                let to = match key {
+                    0x25 if ctrl => crate::editor::word_left(&line, c).1,
+                    0x27 if ctrl => crate::editor::word_right(&line, c).1,
+                    // Left / Right on a selection: to its start / end
+                    0x25 if !shift && self.sel().is_some() => self.sel().unwrap().0,
+                    0x27 if !shift && self.sel().is_some() => self.sel().unwrap().1,
+                    0x25 => self.caret.saturating_sub(1),
+                    0x27 => (self.caret + 1).min(n),
+                    0x24 => 0,
+                    0x23 => n,
+                    _ => return false,
+                };
+                self.move_to(to, shift);
+                false
+            }
+        }
+    }
+
+    /// The caret position nearest to client x `x`, by the last paint.
+    fn pos_at(&self, x: i32) -> usize {
+        let n = self.query.chars().count();
+        self.xs.iter().enumerate().min_by_key(|(_, &px)| (px - x).abs()).map_or(n, |(k, _)| k.min(n))
+    }
+}
+
+/// How an edit of the query joins the undo step before it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Edit {
+    /// A char typed: typing joins one step until a space starts a new word.
+    Type,
+    /// Backspace / Delete of one char.
+    Erase,
+    /// Anything else (paste, cut, a word delete) is a step of its own.
+    Other,
 }
 
 impl App {
@@ -157,8 +235,7 @@ impl App {
             f.set_query(if f.regex { crate::find::escape_regex(&s) } else { s });
             t.sel = None;
         }
-        f.caret = f.query.chars().count();
-        f.all = true;
+        f.select_all();
         self.term_find_research(i);
         self.invalidate();
     }
@@ -310,32 +387,32 @@ impl App {
                 self.term_find_research(i);
             }
             // Ctrl+F again and Ctrl+A select the query
-            0x46 | 0x41 if ctrl && !shift && !alt => {
-                f.all = true;
-                f.caret = f.query.chars().count();
-            }
-            0x56 if ctrl && !shift && !alt => {
-                let text = win::get_clipboard(self.hwnd).unwrap_or_default();
-                let text = text.lines().next().unwrap_or("").to_string();
-                let mut changed = false;
-                for c in text.chars().filter(|c| !c.is_control()) {
-                    changed |= f.edit(Some(c), 0, false);
-                }
-                if changed {
+            0x46 | 0x41 if ctrl && !shift && !alt => f.select_all(),
+            // Ctrl+Z: undo; Ctrl+Y / Ctrl+Shift+Z: redo
+            0x5A | 0x59 if ctrl && !alt && !(vk == 0x59 && shift) => {
+                if f.undo(vk == 0x59 || shift) {
                     self.term_find_research(i);
                 }
             }
-            0x43 | 0x58 if ctrl && !shift && !alt => {
-                if f.all && !f.query.is_empty() {
-                    let q = f.query.clone();
-                    win::set_clipboard(self.hwnd, &q);
-                    if vk == 0x58 && f.edit(None, 0x08, false) {
+            // Ctrl+V / Shift+Insert: paste its first line
+            0x56 | 0x2D if (vk == 0x56 && ctrl && !shift || vk == 0x2D && shift && !ctrl) && !alt => {
+                let text = win::get_clipboard(self.hwnd).unwrap_or_default();
+                let text: String = text.lines().next().unwrap_or("").chars().filter(|c| !c.is_control()).collect();
+                if f.type_text(&text, Edit::Other) {
+                    self.term_find_research(i);
+                }
+            }
+            // Ctrl+C / Ctrl+Insert: copy; Ctrl+X / Shift+Delete: cut (the selection)
+            0x43 | 0x58 | 0x2D | 0x2E if !alt && (ctrl && !shift && vk != 0x2E || shift && !ctrl && vk == 0x2E) => {
+                if let Some(text) = f.selected() {
+                    win::set_clipboard(self.hwnd, &text);
+                    if matches!(vk, 0x58 | 0x2E) && f.type_text("", Edit::Other) {
                         self.term_find_research(i);
                     }
                 }
             }
             0x08 | 0x2E | 0x25 | 0x27 | 0x24 | 0x23 if !alt => {
-                if f.edit(None, vk, ctrl) {
+                if f.edit(vk, ctrl, shift) {
                     self.term_find_research(i);
                 }
             }
@@ -352,7 +429,7 @@ impl App {
     pub fn term_find_char(&mut self, ch: char) {
         let Some(i) = self.term_target() else { return };
         let Some(f) = self.terms[i].find.as_mut() else { return };
-        if !ch.is_control() && f.edit(Some(ch), 0, false) {
+        if !ch.is_control() && f.type_text(ch.encode_utf8(&mut [0; 4]), Edit::Type) {
             self.term_find_research(i);
         }
         self.invalidate();
@@ -370,11 +447,8 @@ impl App {
         }
         let f = self.terms[i].find.as_mut().unwrap();
         match part {
-            TF_INPUT => {
-                f.focused = true;
-                f.all = false;
-                f.caret = f.query.chars().count();
-            }
+            // the caret goes where the box was clicked (`term_find_press`)
+            TF_INPUT => f.focused = true,
             TF_CASE | TF_WORD | TF_REGEX => {
                 match part {
                     TF_CASE => f.case = !f.case,
@@ -389,6 +463,49 @@ impl App {
             TF_CLOSE => self.term_find_close(i),
             _ => {}
         }
+        self.invalidate();
+    }
+
+    /// A press on the input box of a find widget (`what`) at client x `x`: the caret goes
+    /// there (Shift: the selection extends there), and dragging selects (`term_find_drag`).
+    pub fn term_find_press(&mut self, what: u8, x: i32, shift: bool) {
+        self.term_find_click(what);
+        let editor = what - TF_BASE >= TF_EDITOR;
+        let Some(i) = self.term_find_session(editor) else { return };
+        let f = self.terms[i].find.as_mut().unwrap();
+        let p = f.pos_at(x);
+        f.move_to(p, shift);
+        self.drag = Some(Drag::TermFind(what));
+        self.invalidate();
+    }
+
+    /// The mouse dragged from a press on input box `what` to client x `x`.
+    pub fn term_find_drag(&mut self, what: u8, x: i32) {
+        let editor = what - TF_BASE >= TF_EDITOR;
+        let Some(i) = self.term_find_session(editor) else { return };
+        let f = self.terms[i].find.as_mut().unwrap();
+        let p = f.pos_at(x);
+        if p != f.caret {
+            f.move_to(p, true);
+            self.invalidate();
+        }
+    }
+
+    /// A double-click on input box `what` at client x `x`: selects the word there.
+    pub fn term_find_dblclick(&mut self, what: u8, x: i32) {
+        let editor = what - TF_BASE >= TF_EDITOR;
+        let Some(i) = self.term_find_session(editor) else { return };
+        let f = self.terms[i].find.as_mut().unwrap();
+        if f.query.is_empty() {
+            return;
+        }
+        // the char under the pointer: the one left of the nearest caret position when the
+        // pointer is left of it
+        let p = f.pos_at(x);
+        let at = if p > 0 && f.xs.get(p).is_none_or(|&px| x < px) { p - 1 } else { p };
+        let (a, b) = crate::editor::word_at(&f.query, at);
+        f.anchor = a;
+        f.caret = b;
         self.invalidate();
     }
 
@@ -441,25 +558,35 @@ impl App {
         hits.push((input, Hit::Find(base + TF_INPUT)));
         // the query, scrolled so the caret stays in view, with the caret while it has the keys
         let text_r = rect(input.left + self.s(5), input.top, input.right - self.s(4) - opt_w * 3, input.bottom);
-        let before: String = f.query.chars().take(f.caret).collect();
-        let cx = g.text_w(&before, self.fonts.ui);
+        // x of each caret position (from the text's left), for the selection and the mouse
+        let mut xs = vec![0];
+        let mut prefix = String::new();
+        for ch in f.query.chars() {
+            prefix.push(ch);
+            xs.push(g.text_w(&prefix, self.fonts.ui));
+        }
+        let cx = xs[f.caret.min(xs.len() - 1)];
         let shift = (cx - rw(&text_r) + self.s(2)).max(0);
         let saved = g.clip(&text_r);
         let tr = rect(text_r.left - shift, text_r.top, text_r.right + w, text_r.bottom);
         if f.query.is_empty() {
             g.text_in(&tr, "Find", self.fonts.ui, t.fg_dim, DT_LINE);
         } else {
-            if f.all && f.focused && has_keys {
-                let tw = g.text_w(&f.query, self.fonts.ui);
-                g.fill(&rect(tr.left, input.top + self.s(5), tr.left + tw, input.bottom - self.s(5)), t.sel);
+            if let Some((a, b)) = f.sel().filter(|_| f.focused && has_keys) {
+                let (xa, xb) = (xs[a.min(xs.len() - 1)], xs[b.min(xs.len() - 1)]);
+                g.fill(&rect(tr.left + xa, input.top + self.s(5), tr.left + xb, input.bottom - self.s(5)), t.sel);
             }
             g.text_in(&tr, &f.query, self.fonts.ui, t.fg, DT_LINE);
         }
-        if f.focused && has_keys && !f.all {
+        if f.focused && has_keys {
             let x = text_r.left - shift + cx;
             g.vline(x, input.top + self.s(5), input.bottom - self.s(5), t.fg);
         }
         g.unclip(saved);
+        let left = tr.left;
+        let f = self.terms[i].find.as_mut().unwrap();
+        f.xs = xs.into_iter().map(|x| (left + x).min(text_r.right)).collect();
+        let f = self.terms[i].find.as_ref().unwrap();
         // the option toggles inside the box, the count and the buttons after it
         let hover = self.hover;
         let oy = input.top + (rh(&input) - self.s(20)) / 2;
@@ -509,5 +636,66 @@ impl App {
             hits.push((er, Hit::FindBox));
         }
         self.hits.extend(hits);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn typed(s: &str) -> TermFind {
+        let mut f = TermFind::default();
+        for c in s.chars() {
+            f.type_text(c.encode_utf8(&mut [0; 4]), Edit::Type);
+        }
+        f
+    }
+
+    #[test]
+    fn query_editing_selects_and_goes_by_words() {
+        let mut f = typed("foo.bar baz");
+        // Ctrl+Shift+Left twice selects "bar baz" leftwards; typing replaces it
+        f.edit(0x25, true, true);
+        f.edit(0x25, true, true);
+        assert_eq!(f.selected().as_deref(), Some("bar baz"));
+        assert_eq!(f.caret, 4);
+        f.edit(0x27, true, true);
+        assert_eq!(f.selected().as_deref(), Some(" baz"));
+        // Left on a selection goes to its start
+        f.edit(0x25, false, false);
+        assert_eq!((f.caret, f.sel()), (7, None));
+        // Shift+Home, then Delete removes the selection only
+        f.edit(0x24, false, true);
+        assert!(f.edit(0x2E, false, false));
+        assert_eq!(f.query, " baz");
+        // Ctrl+Delete / Ctrl+Backspace by words
+        let mut f = typed("git commit -m");
+        f.edit(0x24, false, false);
+        f.edit(0x2E, true, false);
+        assert_eq!(f.query, " commit -m");
+        f.edit(0x23, false, false);
+        f.edit(0x08, true, false);
+        assert_eq!(f.query, " commit -");
+        f.edit(0x08, true, false);
+        assert_eq!(f.query, " commit ");
+    }
+
+    #[test]
+    fn query_undo_joins_typing_by_words() {
+        let mut f = typed("ab cd");
+        f.edit(0x08, true, false);
+        assert_eq!(f.query, "ab ");
+        assert!(f.undo(false));
+        assert_eq!((f.query.as_str(), f.caret), ("ab cd", 5));
+        assert!(f.undo(false));
+        assert_eq!(f.query, "ab");
+        assert!(f.undo(false));
+        assert_eq!(f.query, "");
+        assert!(!f.undo(false));
+        assert!(f.undo(true));
+        assert_eq!(f.query, "ab");
+        // a new edit drops the redo steps
+        f.type_text("x", Edit::Type);
+        assert!(!f.undo(true));
     }
 }

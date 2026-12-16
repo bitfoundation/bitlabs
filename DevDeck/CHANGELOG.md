@@ -2,6 +2,53 @@
 
 ## Unreleased
 
+### Text boxes
+
+- The commit box, the find / replace and Search boxes, the quick pick and input boxes and the terminal's find box
+  move and delete by words like the editor (VS Code's word separators): `Ctrl+Left` / `Ctrl+Right`, with `Shift` to
+  select in either direction, `Ctrl+Backspace` (was ignored) and `Ctrl+Delete` (deleted to the end of the line).
+  A double-click selects the word under the pointer without the spaces after it.
+- Undo / redo of every edit in these boxes: `Ctrl+Z`, `Ctrl+Y` and `Ctrl+Shift+Z`, typing grouped by words (the
+  boxes kept one undo step, which `Ctrl+Z` toggled, and had no redo).
+- The terminal's find box has a real selection: `Shift` with the arrows, `Home` / `End` and `Ctrl+Left` /
+  `Ctrl+Right`, `Left` / `Right` on a selection go to its start / end, clicking puts the caret under the pointer
+  (`Shift+click` extends, dragging selects, a double-click selects a word), and `Ctrl+C` / `Ctrl+X` /
+  `Ctrl+Insert` / `Shift+Delete` copy or cut the selected part; `Shift+Insert` pastes.
+- Multi-line queries in the find, replace and Search boxes, like VS Code: pasting several lines keeps them all (the
+  boxes kept only the first line), `Ctrl+Enter` starts a new line, a line break shows as `↵`, and copying gives the
+  line breaks back.
+- `Tab` in the find box with Replace hidden goes back to the editor (it did nothing).
+
+### Navigation, zoom and focus
+
+- Go Back / Go Forward (`Alt+Left` / `Alt+Right`, the mouse's back and forward buttons, the keyboard's browser keys):
+  through the tabs shown and, within a file, caret jumps of more than 10 lines. A closed file or change opens again.
+- Zoom the window: `Ctrl+=` / `Ctrl+-` / `Ctrl+0` (also on the number pad), `Ctrl+wheel`, and *View: Zoom In / Zoom
+  Out / Reset Zoom*. The level is remembered.
+- `Tab` / `Shift+Tab` also visit the commit box and the Search view's boxes, and leave the commit box (it typed a tab
+  char); `Shift+Tab` from the Search results goes back to its boxes.
+- `F6` / `Shift+F6` (*View: Focus Next / Previous Part*) move the keyboard between the side bar, the editor area and
+  the terminal panel.
+
+### Lists, editor and mouse
+
+- `Shift+F10` and the Menu key open the editor's context menu at the caret and the diff viewer's on the selected
+  row (they did nothing there).
+- `PageUp` / `PageDown` in the side-bar lists move by the rows in view instead of 10.
+- Type to navigate in the Changes, Branches and Search lists, like the Explorer.
+- `Esc` in Changes keeps only the focused file of a multi-selection.
+- `Shift+Delete` in the Explorer deletes the selected files and folders permanently after a confirmation, like
+  VS Code (it moved them to the Recycle Bin like `Delete`).
+- Clicking a line number in the editor selects the line (`Shift+click` extends the selection by lines).
+- A triple click selects a line in the terminal and in the diff viewer.
+- The mouse wheel scrolls by the Windows setting's lines per notch (or a page), in the lists, editor, diff and
+  terminal.
+- The wheel over the tabs scrolls the tab strip, so tabs that don't fit can be reached with the mouse.
+- Overtype mode in the editor (`Insert`, *Toggle Overtype/Insert Mode*): typed and pasted text replaces the text
+  after the caret, shown by a block caret and `OVR` in the status bar.
+- The terminal scrolls to the top / bottom with `Ctrl+Home` / `Ctrl+End` and by a line with `Ctrl+Alt+PageUp` /
+  `Ctrl+Alt+PageDown`, like VS Code (a full-screen app still gets these keys).
+
 ## 0.28.0
 
 ### Split editor

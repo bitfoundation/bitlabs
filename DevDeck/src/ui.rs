@@ -398,6 +398,12 @@ impl App {
         }
     }
 
+    /// The rows Page Up / Page Down move by in a side-bar list: the rows in view less one, like
+    /// VS Code's lists.
+    pub fn page_rows(&self, a: Area) -> usize {
+        ((rh(&self.area_rect(a)) / self.s(22).max(1)).max(2) - 1) as usize
+    }
+
     fn pick_visible_rows(&self) -> i32 {
         if let Some(Overlay { kind: OverlayKind::Pick { filtered, .. } }) = &self.overlay {
             (filtered.len() as i32).min(15)
@@ -1590,11 +1596,18 @@ impl App {
                 *w = (*w).max(min_w);
             }
         }
-        // first visible tab: scroll so the active tab fits
-        let mut first = 0;
-        while first < self.tab_active && widths[first..=self.tab_active].iter().sum::<i32>() > avail {
-            first += 1;
+        // first visible tab: where the strip was, scrolled so the active tab fits (unless the
+        // wheel scrolled it away from the active tab), and never leaving room after the last
+        let max_first = (0..n).find(|&f| widths[f..].iter().sum::<i32>() <= avail).unwrap_or(n.saturating_sub(1));
+        let ts = self.tab_scroll;
+        let mut first = ts.first.min(max_first);
+        if ts.held != Some(self.tab_active) && n > 0 {
+            first = first.min(self.tab_active);
+            while first < self.tab_active && widths[first..=self.tab_active].iter().sum::<i32>() > avail {
+                first += 1;
+            }
         }
+        self.tab_scroll = TabScroll { first, max_first, held: ts.held.filter(|&h| h == self.tab_active) };
         let saved = g.clip(&strip);
         let main_focused = self.main_has_focus() && (self.focus == Focus::Main || (self.focus == Focus::Terminal && self.term_editor_focus));
         let mut x = strip.left;
@@ -2252,6 +2265,9 @@ impl App {
                 right_items.push((if f.ed.crlf { "CRLF" } else { "LF" }.into(), Hit::Cmd(Cmd::ChangeEol)));
                 right_items.push((f.ed.enc.label().into(), Hit::Cmd(Cmd::ChangeEncoding)));
                 right_items.push((pos, Hit::None));
+                if self.overtype {
+                    right_items.push(("OVR".into(), Hit::Cmd(Cmd::ToggleOvertype)));
+                }
             } else if f.change.is_none() {
                 // a file that didn't decode cleanly can be reopened with another encoding
                 if f.conflicts.is_empty() {
@@ -2668,6 +2684,7 @@ impl App {
                     }
                 }
                 Drag::EditSelect => self.editor_drag(x, y),
+                Drag::TermFind(w) => self.term_find_drag(w, x),
                 Drag::Tab(i, start, moved) => self.drag_tab(i, start, moved, x),
                 Drag::Explorer(sx, sy) => self.explorer_drag(sx, sy, x, y),
                 Drag::DiffSelect => {
@@ -3174,6 +3191,23 @@ impl App {
 
     pub fn on_wheel(&mut self, x: i32, y: i32, delta: i32, horizontal: bool) {
         self.hide_tip();
+        // over the tabs: the tab strip scrolls sideways, like VS Code's
+        if matches!(self.hit_test(x, y), Hit::Tab(_) | Hit::TabClose(_)) {
+            if (self.tab_wheel > 0) != (delta > 0) {
+                self.tab_wheel = 0;
+            }
+            self.tab_wheel = self.tab_wheel.saturating_add(delta);
+            let steps = self.tab_wheel / 120;
+            self.tab_wheel %= 120;
+            let ts = self.tab_scroll;
+            let first = (ts.first as i64 - steps as i64).clamp(0, ts.max_first as i64) as usize;
+            if first != ts.first {
+                self.tab_scroll = TabScroll { first, held: Some(self.tab_active), ..ts };
+                self.hover_stale = true;
+                self.invalidate();
+            }
+            return;
+        }
         let Some(a) = self.area_at(x, y) else { return };
         let term = match a {
             Area::Output if self.st.panel_terminal => Some(self.panel_term()),
@@ -3187,7 +3221,13 @@ impl App {
             return;
         }
         let step = if a == Area::Main { self.line_h() } else { self.s(22) };
-        let amount = -(delta as f32 / 120.0 * 3.0 * step as f32) as i32;
+        // the lines a notch scrolls are the Windows setting's (a page less a line for "one
+        // screen at a time")
+        let notch = match win::wheel_scroll_lines() {
+            Some(n) => n * step,
+            None => (rh(&self.area_rect(a)) - step).max(step),
+        };
+        let amount = -(delta as f32 / 120.0 * notch as f32) as i32;
         if horizontal && a == Area::Main {
             self.hscroll = (self.hscroll + amount).clamp(0, self.diff_hscroll_max());
             self.invalidate();
@@ -3209,7 +3249,7 @@ impl App {
         }
     }
 
-    fn select_file_row(&mut self, i: usize, ctrl: bool, shift: bool) {
+    pub(crate) fn select_file_row(&mut self, i: usize, ctrl: bool, shift: bool) {
         let Some(CRow::File(fi)) = self.crows.get(i).copied() else { return };
         let Some(f) = self.file(fi).cloned() else { return };
         let key = (group_id(f.group), f.path.clone());
@@ -3257,7 +3297,7 @@ impl App {
         self.clamp_scroll(Area::Changes);
     }
 
-    fn open_row(&mut self, i: usize) {
+    pub(crate) fn open_row(&mut self, i: usize) {
         if let Some(f) = self.crows.get(i).copied().and_then(|c| if let CRow::File(fi) = c { self.file(fi).cloned() } else { None }) {
             self.open_change(f, false);
         }
@@ -3348,6 +3388,8 @@ impl App {
                 }
             }
             Hit::Backdrop => self.close_overlay(),
+            // the terminal find widget's box: the caret goes under the pointer, dragging selects
+            Hit::Find(w @ (crate::term_find::TF_PANEL_INPUT | crate::term_find::TF_EDITOR_INPUT)) => self.term_find_press(w, x, shift),
             Hit::Find(w) => {
                 unsafe {
                     ReleaseCapture();
@@ -3502,6 +3544,17 @@ impl App {
                     _ => None,
                 };
                 let pos = self.diff_pos_at(x, y, side);
+                // a triple click selects the line's text on the side clicked
+                let now = unsafe { GetMessageTime() } as u32;
+                let triple = matches!(self.diff_dbl.take(), Some((t, row)) if row == r && now.wrapping_sub(t) <= unsafe { GetDoubleClickTime() });
+                if let (true, false, Some((side, _)), MainView::Diff(d)) = (triple, shift, pos, &mut self.view) {
+                    if let Some(len) = d.side_line(r, side).map(|l| l.text.trim_end_matches('\r').chars().count()) {
+                        d.tsel = Some(crate::app::TextSel { side, anchor: (r, 0), cur: (r, len) });
+                        d.sel = Some((r, r));
+                        self.invalidate();
+                        return;
+                    }
+                }
                 if let MainView::Diff(d) = &mut self.view {
                     if shift {
                         let a = d.sel.map(|s| s.0).unwrap_or(r);
@@ -3613,6 +3666,10 @@ impl App {
                     return;
                 }
                 if let Some(p) = self.term_pos_at(x, y) {
+                    // a triple click selects the line, like VS Code's terminal
+                    if !shift && self.term_triple_click(p.0) {
+                        return;
+                    }
                     if let Some(t) = self.term_mut() {
                         t.sel = Some((p, p));
                     }
@@ -3708,6 +3765,7 @@ impl App {
             Hit::SearchRow(i) if matches!(self.srch.rows.get(i), Some(crate::search::SRow::Match(..))) => self.search_activate(i, true),
             Hit::EditorText => self.editor_dblclick(x, y),
             Hit::DiffRow(_) => self.diff_select_word(x, y),
+            Hit::Find(w @ (crate::term_find::TF_PANEL_INPUT | crate::term_find::TF_EDITOR_INPUT)) => self.term_find_dblclick(w, x),
             Hit::CommitFile(i) => {
                 self.open_commit_file(i);
                 self.keep_tab(self.tab_active);
@@ -3856,7 +3914,23 @@ impl App {
             (Focus::Search, Hit::SearchRow(i)) => search == Some(*i),
             _ => false,
         };
-        let Some(r) = self.hits.iter().find(|(_, h)| want(h)).map(|(r, _)| *r) else { return false };
+        if let Some(r) = self.hits.iter().find(|(_, h)| want(h)).map(|(r, _)| *r) {
+            self.on_rbutton_up(r.left + self.s(40), (r.top + r.bottom) / 2);
+            return true;
+        }
+        if self.focus != Focus::Main || self.in_other_group() {
+            return false;
+        }
+        // the editor: its menu under the caret
+        if let Some((x, y)) = self.editor_caret_point() {
+            self.on_rbutton_up(x, y);
+            return true;
+        }
+        // the diff viewer: its menu on the selected row (or the first in view)
+        let MainView::Diff(d) = &self.view else { return false };
+        let row = d.sel.map(|(_, b)| b);
+        let r = self.hits.iter().find(|(_, h)| matches!((h, row), (Hit::DiffRow(i), Some(r)) if *i == r)).or_else(|| self.hits.iter().find(|(_, h)| matches!(h, Hit::DiffRow(_))));
+        let Some(r) = r.map(|(r, _)| *r) else { return false };
         self.on_rbutton_up(r.left + self.s(40), (r.top + r.bottom) / 2);
         true
     }
@@ -4228,6 +4302,7 @@ impl App {
         }
         d.tsel = Some(crate::app::TextSel { side, anchor: (row, s), cur: (row, e) });
         d.sel = Some((row, row));
+        self.diff_dbl = Some((unsafe { GetMessageTime() } as u32, row));
         self.drag = None;
         self.invalidate();
     }
@@ -4304,6 +4379,8 @@ impl App {
             (0x34, true, false) if !alt => Some(Cmd::FocusGroup4),            // Ctrl+4
             (0x25, true, false) if alt => Some(Cmd::MoveEditorLeft),          // Ctrl+Alt+Left
             (0x27, true, false) if alt => Some(Cmd::MoveEditorRight),         // Ctrl+Alt+Right
+            (0x75, false, false) => Some(Cmd::FocusNextPart),                // F6
+            (0x75, false, true) => Some(Cmd::FocusPrevPart),                 // Shift+F6
             (0x76, false, false) => Some(Cmd::NextChange),                   // F7
             (0x76, false, true) => Some(Cmd::PrevChange),
             // Ctrl+Alt+Enter is Replace All (in the find widget and the Search view), never Commit
@@ -4314,7 +4391,8 @@ impl App {
                 return self.focus == Focus::Search;
             }
             (0x0D, true, _) => Some(if shift { Cmd::CommitAll } else { Cmd::Commit }),
-            _ => None,
+            // Ctrl+= / Ctrl+- / Ctrl+0: zoom
+            _ => crate::nav::zoom_key(vk, ctrl, alt),
         };
         if let Some(c) = c {
             self.exec(c);
@@ -4427,24 +4505,9 @@ impl App {
             return;
         }
         match vk {
-            0x09 => {
-                // visual order, skipping collapsed sections; Shift+Tab goes backwards
-                let order: Vec<Focus> = if !self.st.sidebar_visible {
-                    vec![Focus::Main]
-                } else if self.st.side_view == 1 {
-                    vec![Focus::Explorer, Focus::Main]
-                } else if self.st.side_view == 2 {
-                    vec![Focus::Search, Focus::Main]
-                } else {
-                    [Some(Focus::Changes), self.st.graph_open.then_some(Focus::Graph), self.st.branches_open.then_some(Focus::Branches), Some(Focus::Main)].into_iter().flatten().collect()
-                };
-                self.focus = match order.iter().position(|f| *f == self.focus) {
-                    Some(p) => order[(p + if shift { order.len() - 1 } else { 1 }) % order.len()],
-                    None => order[0],
-                };
-                // a terminal tab in the editor area takes the keys when the editor gets focus
-                self.sync_term_focus();
-            }
+            // visual order, skipping collapsed sections, the commit box and the Search view's
+            // boxes included; Shift+Tab goes backwards
+            0x09 => self.focus_cycle(shift),
             _ => match self.focus {
                 Focus::Changes => self.changes_key(vk, ctrl, shift),
                 Focus::Branches => self.branches_key(vk, ctrl, shift),
@@ -4464,13 +4527,14 @@ impl App {
             return;
         }
         let cur = self.focus_row.unwrap_or(0);
+        let page = self.page_rows(Area::Changes);
         let next = match vk {
             0x26 => Some(cur.saturating_sub(1)),
             0x28 => Some((cur + 1).min(n - 1)),
             0x24 => Some(0),
             0x23 => Some(n - 1),
-            0x21 => Some(cur.saturating_sub(10)),
-            0x22 => Some((cur + 10).min(n - 1)),
+            0x21 => Some(cur.saturating_sub(page)),
+            0x22 => Some((cur + page).min(n - 1)),
             _ => None,
         };
         if let Some(i) = next {
@@ -4543,6 +4607,13 @@ impl App {
                 let files = self.selected_files(self.focus_row);
                 self.discard(files);
             }
+            // Escape: back from a multi-selection to the focused row, like the Explorer
+            (0x1B, false) if self.sel.len() > 1 => {
+                self.sel.clear();
+                if matches!(self.crows.get(cur), Some(CRow::File(_))) {
+                    self.select_file_row(cur, false, false);
+                }
+            }
             _ => {}
         }
     }
@@ -4554,13 +4625,14 @@ impl App {
         }
         let cur = self.ex.sel_index();
         let c = cur.unwrap_or(0);
+        let page = self.page_rows(Area::Explorer);
         let next = match vk {
             0x26 => Some(c.saturating_sub(1)),
             0x28 => Some(if cur.is_none() { 0 } else { (c + 1).min(n - 1) }),
             0x24 => Some(0),
             0x23 => Some(n - 1),
-            0x21 => Some(c.saturating_sub(10)),
-            0x22 => Some((c + 10).min(n - 1)),
+            0x21 => Some(c.saturating_sub(page)),
+            0x22 => Some((c + page).min(n - 1)),
             _ => None,
         };
         if let Some(i) = next {
@@ -4597,6 +4669,8 @@ impl App {
             }
             0x27 => self.toggle_explorer_dir(c, Some(true)),
             0x71 if cur.is_some() => self.explorer_rename(c),
+            // Del: to the Recycle Bin; Shift+Del: for good, like VS Code
+            0x2E if cur.is_some() && shift => self.explorer_delete_permanently(c),
             0x2E if cur.is_some() => self.explorer_delete(c),
             // Ctrl+C / Ctrl+X / Ctrl+V: copy, cut and paste files and folders, like VS Code
             0x43 if ctrl && cur.is_some() => self.explorer_clip(c, false),
@@ -4615,13 +4689,14 @@ impl App {
             return;
         }
         let cur = self.branch_sel_index().unwrap_or(0);
+        let page = self.page_rows(Area::Branches);
         let next = match vk {
             0x26 => Some(cur.saturating_sub(1)),
             0x28 => Some(if self.branch_sel_index().is_none() { 0 } else { (cur + 1).min(n - 1) }),
             0x24 => Some(0),
             0x23 => Some(n - 1),
-            0x21 => Some(cur.saturating_sub(10)),
-            0x22 => Some((cur + 10).min(n - 1)),
+            0x21 => Some(cur.saturating_sub(page)),
+            0x22 => Some((cur + page).min(n - 1)),
             _ => None,
         };
         if let Some(i) = next {
@@ -4680,13 +4755,14 @@ impl App {
             return;
         }
         let cur = self.graph_sel.unwrap_or(0);
+        let page = self.page_rows(Area::Graph);
         let next = match vk {
             0x26 => cur.saturating_sub(1),
             0x28 => if self.graph_sel.is_none() { 0 } else { (cur + 1).min(n - 1) },
             0x24 => 0,
             0x23 => n - 1,
-            0x21 => cur.saturating_sub(10),
-            0x22 => (cur + 10).min(n - 1),
+            0x21 => cur.saturating_sub(page),
+            0x22 => (cur + page).min(n - 1),
             // Enter opens the commit in a kept tab, Space in the preview tab (like a click)
             0x0D | 0x20 => {
                 if let Some(c) = self.commits.get(cur).cloned() {

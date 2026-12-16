@@ -961,6 +961,39 @@ impl App {
         }
     }
 
+    /// "Delete Permanently" (Shift+Del) of row `i` (with the rest of the multi-selection when
+    /// it is part of one), like VS Code: deletes it for good, without the Recycle Bin, after a
+    /// confirmation, and closes its tabs.
+    pub fn explorer_delete_permanently(&mut self, i: usize) {
+        let rows = self.ex.targets(i);
+        let Some(r) = rows.first() else { return };
+        let message = match rows.len() {
+            1 if r.dir => format!("Are you sure you want to permanently delete '{}' and its contents?", short_name(&r.path)),
+            1 => format!("Are you sure you want to permanently delete '{}'?", short_name(&r.path)),
+            n if rows.iter().any(|r| r.dir) => format!("Are you sure you want to permanently delete the following {n} files and folders and their contents?"),
+            n => format!("Are you sure you want to permanently delete the following {n} files?"),
+        };
+        let paths: Vec<String> = rows.iter().map(|r| r.path.clone()).collect();
+        let unsaved = self.all_tabs().into_iter().filter(|&(g, k)| self.group_tab_dirty(g, k) && self.group_tabs(g)[k].key.strip_prefix("file:").is_some_and(|p| paths.iter().any(|d| is_under(p, d)))).count();
+        let mut detail = if rows.len() > 1 { format!("{}\n\n", path_list(&paths)) } else { String::new() };
+        detail += &match unsaved {
+            0 => "This action is irreversible!".to_string(),
+            1 => "This action is irreversible! You are deleting a file with unsaved changes. Its tab keeps them.".to_string(),
+            n => format!("This action is irreversible! You are deleting {n} files with unsaved changes. Their tabs keep them."),
+        };
+        self.confirm(&message, &detail, &["Delete"], move |a, _| {
+            let Some(root) = a.folder() else { return };
+            // a path inside another one deleted first is gone already
+            let (done, left): (Vec<String>, Vec<String>) = paths.into_iter().partition(|p| delete_permanently(&root.join(p)) || std::fs::symlink_metadata(root.join(p)).is_err());
+            if !done.is_empty() {
+                a.explorer_deleted(&done);
+            }
+            if !left.is_empty() {
+                a.error(format!("Unable to delete {}.", left.iter().map(|p| format!("'{p}'")).collect::<Vec<_>>().join(", ")));
+            }
+        });
+    }
+
     /// "Delete" (Del) of row `i` (with the rest of the multi-selection when it is part of
     /// one): moves it to the Recycle Bin after a confirmation and closes its tabs.
     pub fn explorer_delete(&mut self, i: usize) {
@@ -1099,6 +1132,80 @@ impl App {
             self.reveal_row(Area::Explorer, i);
             self.invalidate();
         }
+        true
+    }
+
+    /// Type to navigate in the Changes, Branches and Search lists, like the Explorer's (VS
+    /// Code's list keyboard navigation): the next row whose label starts with the letters typed
+    /// becomes the selected one, as with the arrow keys.
+    pub fn list_type(&mut self, unit: u16, time: i32) -> bool {
+        if self.overlay.is_some() || !matches!(self.focus, Focus::Changes | Focus::Branches | Focus::Search) {
+            return false;
+        }
+        let Some(c) = char::from_u32(unit as u32).filter(|c| !c.is_control() && *c != ' ') else { return false };
+        let fresh = self.type_prefix.is_empty() || time.wrapping_sub(self.type_time) as u32 > 800;
+        if fresh {
+            self.type_prefix.clear();
+        }
+        self.type_time = time;
+        self.type_prefix.push(c);
+        let base = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
+        let (names, cur): (Vec<String>, Option<usize>) = match self.focus {
+            Focus::Changes => (
+                self.crows
+                    .iter()
+                    .map(|r| match *r {
+                        CRow::File(fi) => self.file(fi).map(|f| base(&f.path)).unwrap_or_default(),
+                        CRow::Dir(d) => self.cdirs.get(d).map(|d| d.label.clone()).unwrap_or_default(),
+                        CRow::Group(_) => String::new(),
+                    })
+                    .collect(),
+                self.focus_row,
+            ),
+            Focus::Branches => {
+                let refs = self.repo.as_ref().map(|r| &r.refs[..]).unwrap_or(&[]);
+                let names = self
+                    .brows
+                    .iter()
+                    .map(|b| match b {
+                        crate::branches::BRow::Group { label, .. } => label.clone(),
+                        // a remote branch shows without its remote ("main" under "origin")
+                        crate::branches::BRow::Ref(ri) => refs.get(*ri).map(|r| if r.kind == crate::git::RefKind::Remote { r.name.split_once('/').map_or(r.name.clone(), |(_, n)| n.to_string()) } else { r.name.clone() }).unwrap_or_default(),
+                    })
+                    .collect();
+                (names, self.branch_sel_index())
+            }
+            _ => (
+                self.srch
+                    .rows
+                    .iter()
+                    .map(|r| match *r {
+                        crate::search::SRow::Dir(d) => self.srch.dirs.get(d).map(|d| d.label.clone()).unwrap_or_default(),
+                        crate::search::SRow::File(f) => self.srch.files.get(f).map(|f| base(&f.path)).unwrap_or_default(),
+                        crate::search::SRow::Match(f, m) => self.srch.files.get(f).and_then(|f| f.matches.get(m)).map(|m| m.preview.clone()).unwrap_or_default(),
+                    })
+                    .collect(),
+                self.srch.sel,
+            ),
+        };
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let Some(i) = type_nav(&refs, cur, &self.type_prefix, fresh) else { return true };
+        match self.focus {
+            Focus::Changes => {
+                self.focus_row = Some(i);
+                if matches!(self.crows[i], CRow::File(_)) {
+                    self.select_file_row(i, false, false);
+                    self.open_row(i);
+                }
+                self.reveal_row(Area::Changes, i);
+            }
+            Focus::Branches => {
+                self.select_branch_row_ex(i, false, false);
+                self.reveal_row(Area::Branches, i);
+            }
+            _ => self.search_select(i),
+        }
+        self.invalidate();
         true
     }
 

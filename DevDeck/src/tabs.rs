@@ -578,33 +578,46 @@ impl App {
         }
     }
 
-    fn reopen_tab(&mut self, c: &ClosedTab) -> bool {
+    /// Opens the file or the change of tab key `key` ("file:<path>", "change:<group>:<path>")
+    /// in a tab; false when the key is another kind or its file is gone.
+    pub(crate) fn open_key(&mut self, key: &str, pin: bool) -> bool {
         let Some(root) = self.folder() else { return false };
+        if let Some(p) = key.strip_prefix("file:") {
+            let ok = root.join(p).is_file();
+            if ok {
+                self.open_file_viewer(p.to_string(), pin);
+            }
+            ok
+        } else if let Some((g, p)) = key.strip_prefix("change:").and_then(|k| k.split_once(':')) {
+            let change = self.status().and_then(|s| s.files.iter().find(|f| group_id(f.group).to_string() == g && f.path == p).cloned());
+            match change {
+                Some(f) => {
+                    self.open_change(f, pin);
+                    true
+                }
+                // the change is gone (committed, discarded): the file itself, if it is still there
+                None if root.join(p).is_file() => {
+                    self.open_file_viewer(p.to_string(), pin);
+                    true
+                }
+                None => false,
+            }
+        } else {
+            false
+        }
+    }
+
+    fn reopen_tab(&mut self, c: &ClosedTab) -> bool {
+        if self.folder().is_none() {
+            return false;
+        }
         // the preview tab stays open: the reopened tab goes next to it
         let preview = self.tabs.get(self.tab_active).filter(|t| t.preview).map(|t| t.key.clone());
         if preview.is_some() {
             self.tabs[self.tab_active].preview = false;
         }
-        let opened = if let Some(p) = c.key.strip_prefix("file:") {
-            let ok = root.join(p).is_file();
-            if ok {
-                self.open_file_viewer(p.to_string(), true);
-            }
-            ok
-        } else if let Some((g, p)) = c.key.strip_prefix("change:").and_then(|k| k.split_once(':')) {
-            let change = self.status().and_then(|s| s.files.iter().find(|f| group_id(f.group).to_string() == g && f.path == p).cloned());
-            match change {
-                Some(f) => {
-                    self.open_change(f, true);
-                    true
-                }
-                // the change is gone (committed, discarded): the file itself, if it is still there
-                None if root.join(p).is_file() => {
-                    self.open_file_viewer(p.to_string(), true);
-                    true
-                }
-                None => false,
-            }
+        let opened = if c.key.starts_with("file:") || c.key.starts_with("change:") {
+            self.open_key(&c.key, true)
         } else if let (Some((commit, stash)), true) = (c.commit.clone(), self.root().is_some()) {
             self.open_commit(commit, stash, true);
             true

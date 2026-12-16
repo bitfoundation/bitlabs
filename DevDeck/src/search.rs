@@ -339,7 +339,7 @@ impl SearchView {
     }
 
     /// The edit control of box `k` (0 search, 1 replace, 2 include, 3 exclude).
-    fn edit(&self, k: usize) -> HWND {
+    pub(crate) fn edit(&self, k: usize) -> HWND {
         match k {
             0 => self.find_edit,
             1 => self.repl_edit,
@@ -666,6 +666,11 @@ impl App {
             for (k, cue) in [(0usize, "Search"), (1, "Replace"), (2, "e.g. *.ts, src/**/include"), (3, "e.g. *.ts, src/**/exclude")] {
                 let h = CreateWindowExW(0, class.as_ptr(), empty.as_ptr(), WS_CHILD | ES_AUTOHSCROLL as u32, 0, 0, 10, 10, self.hwnd, (106 + k) as HMENU, hinst, std::ptr::null());
                 SetWindowSubclass(h, Some(search_edit_proc), 5 + k, self.hwnd as usize);
+                crate::textbox::install(h, false);
+                // the search and replace boxes take multi-line text
+                if k < 2 {
+                    crate::textbox::allow_newlines(h);
+                }
                 SendMessageW(h, WM_SETFONT, self.fonts.ui as WPARAM, 1);
                 let c = win::wz(cue);
                 SendMessageW(h, 0x1501 /* EM_SETCUEBANNER */, 1, c.as_ptr() as isize);
@@ -732,7 +737,7 @@ impl App {
 
     /// Puts the keyboard in box `which` (0 search, 1 replace, 2 include, 3 exclude; the
     /// search box when that one is hidden).
-    fn search_focus_edit(&mut self, which: usize) {
+    pub(crate) fn search_focus_edit(&mut self, which: usize) {
         self.search_edits();
         self.search_place();
         let shown = match which {
@@ -790,13 +795,13 @@ impl App {
         self.show_search(replace);
         if let Some(s) = seed.filter(|s| !s.is_empty()) {
             let q = if self.srch.regex { find::escape_regex(&s) } else { s };
-            win::set_text(self.srch.find_edit, &q);
+            crate::textbox::set_query_text(self.srch.find_edit, &q);
             self.srch.query = q;
             self.search_start();
         } else {
-            win::set_text(self.srch.find_edit, &self.srch.query.clone());
+            crate::textbox::set_query_text(self.srch.find_edit, &self.srch.query.clone());
         }
-        win::set_text(self.srch.repl_edit, &self.srch.replace_text.clone());
+        crate::textbox::set_query_text(self.srch.repl_edit, &self.srch.replace_text.clone());
         let to_replace = replace && !self.srch.query.is_empty();
         self.search_focus_edit(usize::from(to_replace));
     }
@@ -810,7 +815,7 @@ impl App {
         self.srch.include = if rel.is_empty() { String::new() } else { format!("./{rel}") };
         self.layout();
         win::set_text(self.srch.glob_edits[0], &self.srch.include.clone());
-        win::set_text(self.srch.find_edit, &self.srch.query.clone());
+        crate::textbox::set_query_text(self.srch.find_edit, &self.srch.query.clone());
         if !self.srch.query.is_empty() {
             self.search_start();
         }
@@ -819,7 +824,7 @@ impl App {
 
     /// Typing in the search box: searches once typing pauses.
     pub fn search_query_changed(&mut self) {
-        let t = win::get_text(self.srch.find_edit);
+        let t = crate::textbox::query_text(self.srch.find_edit);
         if t == self.srch.query {
             return;
         }
@@ -855,7 +860,7 @@ impl App {
     }
 
     pub fn search_replace_changed(&mut self) {
-        self.srch.replace_text = win::get_text(self.srch.repl_edit);
+        self.srch.replace_text = crate::textbox::query_text(self.srch.repl_edit);
         self.invalidate();
     }
 
@@ -1136,7 +1141,7 @@ impl App {
                 self.srch.show_replace = !self.srch.show_replace;
                 self.layout();
                 if self.srch.show_replace {
-                    win::set_text(self.srch.repl_edit, &self.srch.replace_text.clone());
+                    crate::textbox::set_query_text(self.srch.repl_edit, &self.srch.replace_text.clone());
                 }
                 let to_replace = self.srch.show_replace;
                 self.search_focus_edit(usize::from(to_replace));
@@ -1215,7 +1220,7 @@ impl App {
 
     /// Moving through the results with the keyboard: a match row is shown in the preview tab
     /// with the match selected, like a click (the keyboard stays in the list).
-    fn search_select(&mut self, i: usize) {
+    pub(crate) fn search_select(&mut self, i: usize) {
         self.srch.sel = Some(i);
         self.focus = Focus::Search;
         if let Some(SRow::Match(fi, mi)) = self.srch.rows.get(i).copied() {
@@ -1559,6 +1564,9 @@ impl App {
             0x0D => {
                 if ctrl && alt {
                     self.search_replace(None);
+                } else if ctrl && !shift && which < 2 {
+                    // Ctrl+Enter: a new line in the query, like VS Code's search input
+                    crate::textbox::insert_newline(self.srch.edit(which));
                 } else if !ctrl && !alt {
                     self.search_start();
                 }
@@ -1573,15 +1581,10 @@ impl App {
                 self.invalidate();
                 true
             }
-            // Tab: the shown boxes in order, then the results (Shift+Tab goes back)
+            // Tab: the shown boxes in order, then the results and the editor (Shift+Tab goes
+            // back), see `focus_cycle`
             0x09 if !ctrl && !alt => {
-                let shown = [true, self.srch.show_replace, self.srch.show_details, self.srch.show_details];
-                let next = if shift { (0..which).rev().find(|&k| shown[k]) } else { (which + 1..4).find(|&k| shown[k]) };
-                match next {
-                    Some(k) => self.search_focus_edit(k),
-                    None if !shift => self.search_focus_results(),
-                    None => {}
-                }
+                self.focus_cycle(shift);
                 true
             }
             // Down: into the results
@@ -1609,7 +1612,7 @@ impl App {
             0x48 if ctrl && shift && !alt => {
                 self.srch.show_replace = true;
                 self.layout();
-                win::set_text(self.srch.repl_edit, &self.srch.replace_text.clone());
+                crate::textbox::set_query_text(self.srch.repl_edit, &self.srch.replace_text.clone());
                 self.search_focus_edit(1);
                 true
             }
@@ -1632,7 +1635,7 @@ impl App {
         true
     }
 
-    fn search_focus_results(&mut self) {
+    pub(crate) fn search_focus_results(&mut self) {
         self.focus = Focus::Search;
         if self.srch.sel.is_none() && !self.srch.rows.is_empty() {
             self.srch.sel = Some(0);
@@ -1667,8 +1670,8 @@ impl App {
             0x28 => Some(if cur.is_none() { 0 } else { (c + 1).min(n - 1) }),
             0x24 => Some(0),
             0x23 => Some(n - 1),
-            0x21 => Some(c.saturating_sub(10)),
-            0x22 => Some((c + 10).min(n - 1)),
+            0x21 => Some(c.saturating_sub(self.page_rows(Area::Search))),
+            0x22 => Some((c + self.page_rows(Area::Search)).min(n - 1)),
             _ => None,
         };
         if let Some(i) = next {
