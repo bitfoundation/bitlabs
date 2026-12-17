@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.29.0
+
 ### Text boxes
 
 - The commit box, the find / replace and Search boxes, the quick pick and input boxes and the terminal's find box
