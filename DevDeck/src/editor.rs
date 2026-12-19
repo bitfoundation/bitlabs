@@ -766,6 +766,18 @@ impl FileView {
         self.ed.seal = true;
     }
 
+    /// A reload of a read-only view (a file with merge conflicts reloads on every status
+    /// refresh): while its text is the same, the selection and the conflict F7 went to last
+    /// stay, like a diff's selection.
+    pub fn keep_readonly_state(&mut self, old: &FileView) {
+        if self.ed.editable || old.ed.editable || self.path != old.path || self.lines != old.lines {
+            return;
+        }
+        self.ed.cur = old.ed.cur;
+        self.ed.anchor = old.ed.anchor;
+        self.nav = old.nav;
+    }
+
     /// Takes in the text of `new`, a reload of this clean file after it changed on disk, as
     /// one undo step, like VS Code: Ctrl+Z brings the old text back, the view stays clean, and
     /// the caret stays on its text. False (nothing done) when the reload has to replace the
@@ -1210,6 +1222,41 @@ impl App {
         }
     }
 
+    /// The active file view, editable or not, for what only selects text (a read-only view,
+    /// like a file with merge conflicts, selects and copies text like the diff viewer).
+    pub(crate) fn fv_sel(&mut self) -> Option<&mut FileView> {
+        match &mut self.view {
+            MainView::File(f) if !f.lines.is_empty() => Some(f),
+            _ => None,
+        }
+    }
+
+    /// The selected text of a read-only file view, with CRLF line breaks (None when nothing is
+    /// selected or the view is editable: the editor copies through `editor_key`).
+    pub fn readonly_selection(&self) -> Option<String> {
+        match &self.view {
+            MainView::File(f) if !f.ed.editable => f.selected_text().filter(|t| !t.is_empty()).map(|t| t.replace('\n', "\r\n")),
+            _ => None,
+        }
+    }
+
+    /// Ctrl+C in a read-only file view: copies the selection.
+    pub fn copy_readonly_selection(&mut self) {
+        if let Some(t) = self.readonly_selection() {
+            win::set_clipboard(self.hwnd, &t);
+        }
+    }
+
+    /// Ctrl+A in a read-only file view: selects all its text.
+    pub fn select_all_readonly(&mut self) {
+        if let MainView::File(f) = &mut self.view {
+            if !f.ed.editable && !f.lines.is_empty() {
+                f.select_all();
+                self.invalidate();
+            }
+        }
+    }
+
     /// Width of the line number gutter of a file view with `n` lines.
     pub fn gutter_w(&self, n: usize) -> i32 {
         (n.to_string().len() as i32).max(3) * self.fonts.mono_w + self.s(16)
@@ -1297,7 +1344,7 @@ impl App {
     /// Text position under the mouse.
     pub fn editor_pos_at(&self, x: i32, y: i32) -> Option<Pos> {
         let MainView::File(f) = &self.view else { return None };
-        if !f.ed.editable {
+        if f.lines.is_empty() {
             return None;
         }
         let body = self.l.main_body;
@@ -1305,8 +1352,14 @@ impl App {
         let top = body.top + self.s(4);
         let v = ((y - top + self.scroll[Area::Main as usize]).max(0) / lh) as usize;
         let m = self.wrap_map();
-        let (line, sub) = crate::wrap::row_at(m, v);
-        let line = line.min(f.lines.len() - 1);
+        let (row, sub) = crate::wrap::row_at(m, v);
+        // the rows of a file with merge conflicts include their action rows: one goes to the
+        // start of its conflict's first line
+        let (line, sub) = match f.row_kind(row) {
+            Some((true, li)) => return Some((li, 0)),
+            Some((false, li)) => (li, sub),
+            None => (f.lines.len() - 1, sub),
+        };
         let rel = x - self.text_x0(f.lines.len());
         let half = ((rel.max(0) * 2) / self.fonts.mono_w.max(1)) as usize;
         if let Some(cols) = self.wrap_cols().filter(|_| m.is_some()) {
@@ -1331,7 +1384,7 @@ impl App {
             _ => 0,
         };
         if x < self.l.main_body.left + self.gutter_w(n) {
-            if let Some(f) = self.fv() {
+            if let Some(f) = self.fv_sel() {
                 let last = f.lines.len() - 1;
                 let line_end = |l: usize| if l < last { (l + 1, 0) } else { (l, char_len(&f.lines[l])) };
                 if shift {
@@ -1348,7 +1401,7 @@ impl App {
             self.invalidate();
             return;
         }
-        if let Some(f) = self.fv() {
+        if let Some(f) = self.fv_sel() {
             let triple = matches!(f.ed.dbl_at.take(), Some((t, l)) if l == p.0 && now.wrapping_sub(t) <= unsafe { GetDoubleClickTime() });
             if triple && !shift {
                 // no drag: a mouse move would shrink the line selection again
@@ -1372,7 +1425,7 @@ impl App {
             self.scroll_by(Area::Main, -self.line_h());
         }
         let Some(p) = self.editor_pos_at(x, y) else { return };
-        if let Some(f) = self.fv() {
+        if let Some(f) = self.fv_sel() {
             f.move_to(p, true);
         }
         self.after_move();
@@ -1381,7 +1434,7 @@ impl App {
     pub fn editor_dblclick(&mut self, x: i32, y: i32) {
         let Some(p) = self.editor_pos_at(x, y) else { return };
         let now = unsafe { GetMessageTime() } as u32;
-        if let Some(f) = self.fv() {
+        if let Some(f) = self.fv_sel() {
             f.select_word(p);
             f.ed.dbl_at = Some((now, p.0));
             f.track_cursor();
@@ -1621,10 +1674,39 @@ impl App {
     pub fn editor_menu(&mut self, m: &mut Menu) -> Vec<MenuItem> {
         let MainView::File(f) = &self.view else { return Vec::new() };
         let wrap = m.check_cmd("Word Wrap", self.st.word_wrap, Cmd::ToggleWordWrap);
-        // a read-only file: finding and wrapping only
         let run = m.cmd("Run Selected Text in Active Terminal", Cmd::RunSelectedText);
+        // a read-only file (a file with merge conflicts, a file opened from a change): copying,
+        // finding and wrapping, like the diff viewer, and a conflicted file's actions
         if !f.ed.editable {
-            return vec![m.cmd("Find", Cmd::Find), MenuItem::Sep, run, wrap];
+            let has_sel = f.sel().is_some();
+            let conflicts = !f.conflicts.is_empty();
+            let change = f.change.clone();
+            let mut v = vec![
+                m.it_if("Copy\tCtrl+C", has_sel, |a| a.copy_readonly_selection()),
+                m.it("Select All\tCtrl+A", |a| a.select_all_readonly()),
+                MenuItem::Sep,
+                m.cmd("Find", Cmd::Find),
+                wrap,
+                MenuItem::Sep,
+                run,
+            ];
+            if conflicts {
+                v.push(MenuItem::Sep);
+                v.push(m.cmd("Go to Next Conflict", Cmd::NextChange));
+                v.push(m.cmd("Go to Previous Conflict", Cmd::PrevChange));
+            }
+            if let Some(c) = change {
+                v.push(MenuItem::Sep);
+                if c.group == crate::git::Group::Merge {
+                    let (c1, c2, c3) = (c.clone(), c.clone(), c.clone());
+                    v.push(m.it("Accept All Current (Ours)", move |a| a.checkout_side(vec![c1], "--ours")));
+                    v.push(m.it("Accept All Incoming (Theirs)", move |a| a.checkout_side(vec![c2], "--theirs")));
+                    v.push(m.it("Stage Changes (Mark Resolved)", move |a| a.file_action(vec![c3], 0)));
+                    v.push(MenuItem::Sep);
+                }
+                v.push(m.it("Open File", move |a| a.file_action(vec![c], 3)));
+            }
+            return v;
         }
         let (has_sel, can_undo, can_redo, dirty) = (f.sel().is_some(), !f.ed.undo.is_empty(), !f.ed.redo.is_empty(), f.ed.dirty());
         let changes = self.qd.current(f) && !self.qd.changes.is_empty();
@@ -1981,6 +2063,56 @@ pub(crate) mod tests {
 
     fn text(f: &FileView) -> String {
         f.lines.join("\n")
+    }
+
+    /// A read-only view of a file with merge conflicts, as the Source Control view opens it.
+    fn conflict_view(text: &str) -> FileView {
+        let mut f = view(text);
+        f.ed.editable = false;
+        let refs: Vec<&str> = f.lines.iter().map(|s| s.as_str()).collect();
+        f.conflicts = crate::diff::parse_conflicts(&refs);
+        f
+    }
+
+    #[test]
+    fn conflict_rows_map_to_lines() {
+        let f = conflict_view("a\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> b\nc\n<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> b");
+        assert_eq!(f.conflicts.len(), 2);
+        // the action row of each conflict comes before its first line
+        assert_eq!(f.row_kind(0), Some((false, 0)));
+        assert_eq!(f.row_kind(1), Some((true, 1)));
+        assert_eq!(f.row_kind(2), Some((false, 1)));
+        assert_eq!(f.row_kind(7), Some((false, 6)));
+        assert_eq!(f.row_kind(8), Some((true, 7)));
+        assert_eq!(f.row_kind(9), Some((false, 7)));
+        assert_eq!(f.row_kind(13), Some((false, 11)));
+        assert_eq!(f.row_kind(14), None);
+        for li in 0..f.lines.len() {
+            assert_eq!(f.row_kind(f.row_of_line(li)), Some((false, li)));
+        }
+        // without conflicts rows are lines
+        let p = view("a\nb");
+        assert_eq!((p.row_of_line(1), p.row_kind(1), p.row_kind(2)), (1, Some((false, 1)), None));
+    }
+
+    #[test]
+    fn readonly_selection_survives_a_reload_of_the_same_text() {
+        let t = "a\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> b";
+        let mut old = conflict_view(t);
+        old.select_line(2);
+        old.nav = Some(1);
+        assert_eq!(old.selected_text().as_deref(), Some("ours\n"));
+        let mut new = conflict_view(t);
+        new.keep_readonly_state(&old);
+        assert_eq!((new.sel(), new.nav), (old.sel(), Some(1)));
+        // other text: the selection would cover other lines
+        let mut other = conflict_view("a\nb");
+        other.keep_readonly_state(&old);
+        assert_eq!((other.sel(), other.nav), (None, None));
+        // an editable view keeps its caret through `reload_from` instead
+        let mut ed = view(t);
+        ed.keep_readonly_state(&old);
+        assert_eq!(ed.sel(), None);
     }
 
     #[test]

@@ -1723,14 +1723,12 @@ impl App {
     pub fn find_open(&mut self, replace: bool) {
         let MainView::File(f) = &self.view else { return };
         let editable = f.ed.editable;
-        let seed = if editable {
-            match f.sel() {
-                Some((a, b)) if a.0 == b.0 => f.selected_text(),
-                Some(_) => None,
-                None => word_at(&f.lines[f.ed.cur.0], f.ed.cur.1),
-            }
-        } else {
-            None
+        // a read-only view has no caret, only a selection made with the mouse
+        let seed = match f.sel() {
+            Some((a, b)) if a.0 == b.0 => f.selected_text(),
+            Some(_) => None,
+            None if editable => word_at(&f.lines[f.ed.cur.0], f.ed.cur.1),
+            None => None,
         };
         if let Some(s) = seed.filter(|s| !s.is_empty()) {
             self.find.query = if self.find.regex { escape_regex(&s) } else { s };

@@ -1429,6 +1429,8 @@ impl App {
             if !keep_scroll {
                 t.scroll = 0;
                 t.hscroll = 0;
+            } else if let (MainView::File(old), MainView::File(new)) = (&t.view, &mut view) {
+                new.keep_readonly_state(old);
             }
             t.view = view;
             return;
@@ -1449,6 +1451,7 @@ impl App {
                 }
             }
             if let (MainView::File(old), MainView::File(new)) = (&self.view, &mut view) {
+                new.keep_readonly_state(old);
                 // the caret stays where it was
                 if old.path == new.path && old.ed.editable && new.ed.editable {
                     let clamp = |p: crate::editor::Pos| {

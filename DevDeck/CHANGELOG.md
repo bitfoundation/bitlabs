@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Merge conflicts and read-only files
+
+- The view of a file with merge conflicts (and every read-only file view: a file that isn't valid UTF-8 / UTF-16)
+  selects and copies text like the diff viewer: dragging selects, `Shift+click` extends, a double-click selects a
+  word and a triple-click or a click on a line number selects the line; `Ctrl+C` / `Ctrl+Insert` copy the selection,
+  `Ctrl+A` selects all and `Escape` clears it. The status bar shows how much is selected. It could select nothing.
+- Its context menu has *Copy*, *Select All*, *Go to Next / Previous Conflict*, *Accept All Current (Ours)*,
+  *Accept All Incoming (Theirs)*, *Stage Changes (Mark Resolved)* and *Open File* (it only had *Find*, *Word Wrap*
+  and *Run Selected Text*); `Shift+F10` and the Menu key open it (they did nothing there).
+- Its conflicts are marked on the scroll bar like a diff's changes: the current change on the left, the incoming one
+  on the right.
+- `Ctrl+click` follows links and file paths in it, as in the editor and the diff viewer (it did nothing).
+- *Find* (`Ctrl+F`) starts with its one-line selection, like the editor.
+- *Go to Line* (`Ctrl+G`) scrolled to the wrong line below a conflict (each conflict's action row was not counted).
+- The selection and the conflict `F7` went to last stay when the view reloads with the same text (a file with merge
+  conflicts reloads on every status refresh).
+- The stage button's tooltip in it reads *Stage Changes (Mark Resolved)*.
+
 ## 0.29.0
 
 ### Text boxes
