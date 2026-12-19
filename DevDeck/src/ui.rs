@@ -1933,33 +1933,19 @@ impl App {
         let scroll = self.scroll[Area::Main as usize];
         let mw = self.fonts.mono_w;
         let MainView::File(f) = &self.view else { return };
-        // virtual rows: a conflict action row before each conflict start; conflict j's action
-        // row is row start + j, so only the visible rows are worked out (big files stay cheap)
-        let row_kind = |k: usize| -> Option<(bool, usize)> {
-            // conflicts whose action row is at or before row k
-            let (mut a, mut hi) = (0, f.conflicts.len());
-            while a < hi {
-                let m = (a + hi) / 2;
-                if f.conflicts[m].start + m <= k {
-                    a = m + 1;
-                } else {
-                    hi = m;
-                }
-            }
-            if a > 0 && f.conflicts[a - 1].start + a - 1 == k {
-                return Some((true, f.conflicts[a - 1].start));
-            }
-            let li = k - a;
-            (li < f.lines.len()).then_some((false, li))
-        };
+        // virtual rows: a conflict action row before each conflict start (`row_kind`)
         let wm = self.wrap_map();
         let cols = if wm.is_some() { self.wrap_cols() } else { None };
         let num_w = (f.lines.len().to_string().len() as i32).max(3) * mw + self.s(16);
         let top = body.top + self.s(4);
         let text_left = body.left + num_w + self.s(4);
+        // text selected with the mouse (or Select All), painted like the diff's and the editor's
+        let sel = f.sel();
+        let sel_bg = if self.focus == Focus::Main { crate::theme::blend_colorref(self.t.editor, self.t.accent, 0.35) } else { crate::theme::blend_colorref(self.t.editor, self.t.fg, 0.12) };
+        let link = self.link.filter(|l| l.at == crate::link::At::Editor);
         let mut hits = vec![(rect(body.left, body.top, body.right - self.s(12), body.bottom), Hit::EditorText)];
         let mut k = crate::wrap::row_at(wm, (scroll / lh).max(0) as usize).0;
-        while let Some((is_action, li)) = row_kind(k) {
+        while let Some((is_action, li)) = f.row_kind(k) {
             let y = top + crate::wrap::vrow(wm, k) as i32 * lh - scroll;
             k += 1;
             if y >= body.bottom {
@@ -1997,10 +1983,33 @@ impl App {
                 }
             }
             g.text_in(&rect(body.left, y, body.left + num_w - self.s(8), y + lh), &(li + 1).to_string(), self.fonts.mono, self.t.line_no, DT_LINE | DT_RIGHT);
+            // the selection's visual columns on this line; the line break of a selected line
+            // shows as one extra cell, as in the editor
+            let sel_cols = sel.filter(|(a, b)| li >= a.0 && li <= b.0).map(|(a, b)| {
+                let c0 = if li == a.0 { crate::editor::vcol(line, a.1) } else { 0 };
+                let c1 = if li == b.0 { crate::editor::vcol(line, b.1) } else { crate::editor::vcol(line, usize::MAX) + 1 };
+                (c0 as i32, c1 as i32)
+            });
+            let paint_sel = |g: &Gfx, x0: i32, clip: &RECT, ry: i32| {
+                if let Some((c0, c1)) = sel_cols {
+                    let r = rect((x0 + c0 * mw).max(clip.left), ry, (x0 + c1 * mw).min(clip.right), ry + lh);
+                    if r.right > r.left {
+                        g.fill(&r, sel_bg);
+                    }
+                }
+            };
+            // the link under the pointer while Ctrl is held
+            let paint_link = |g: &Gfx, x0: i32, clip: &RECT, ry: i32, from: usize, to: usize| {
+                if let Some(l) = link.filter(|l| l.line == li && l.e > from && l.s < to) {
+                    let (s, e) = (l.s.max(from), l.e.min(to));
+                    g.hline((x0 + crate::editor::vcol(line, s) as i32 * mw).max(clip.left), (x0 + crate::editor::vcol(line, e) as i32 * mw).min(clip.right), ry + lh - 2, self.t.fg);
+                }
+            };
             if cols.is_none() {
                 let clip = rect(body.left + num_w, y, body.right - self.s(12), y + lh);
                 let x0 = text_left - self.hscroll;
                 self.paint_find_line(g, li, line, y, x0, &clip, false);
+                paint_sel(g, x0, &clip, y);
                 self.paint_find_line(g, li, line, y, x0, &clip, true);
                 // one cell per char, like the find highlights and clicks
                 let skip = (self.hscroll / mw).max(0) as usize;
@@ -2008,6 +2017,7 @@ impl App {
                 if skip < cells.len() {
                     g.text_cells(x0 + skip as i32 * mw, y + self.s(1), &cells[skip..], mw, self.fonts.mono, self.t.fg, &clip);
                 }
+                paint_link(g, x0, &clip, y, 0, usize::MAX);
                 if let Some(lbl) = label {
                     g.text(x0 + crate::editor::vcol(line, usize::MAX) as i32 * mw, y + self.s(1), lbl, self.fonts.mono, self.t.fg_dim);
                 }
@@ -2029,11 +2039,13 @@ impl App {
                 let clip = rect(left, ry, right.min(body.right - self.s(12)), ry + lh);
                 let x0 = left - sg.vs as i32 * mw;
                 self.paint_find_row(g, li, line, ry, x0, &clip, false, (sg.s, sg.vs, sg.b));
+                paint_sel(g, x0, &clip, ry);
                 self.paint_find_row(g, li, line, ry, x0, &clip, true, (sg.s, sg.vs, sg.b));
                 let (a, b) = (sg.vs - g0.vs, (sg.ve - g0.vs).min(cells.len()));
                 if a < b {
                     g.text_cells(left, ry + self.s(1), &cells[a..b], mw, self.fonts.mono, self.t.fg, &clip);
                 }
+                paint_link(g, x0, &clip, ry, sg.s, if j + 1 == segs.len() { usize::MAX } else { sg.e });
                 if j + 1 == segs.len() {
                     if let Some(lbl) = label {
                         g.text(left + (sg.ve - sg.vs) as i32 * mw, ry + self.s(1), lbl, self.fonts.mono, self.t.fg_dim);
@@ -2274,6 +2286,10 @@ impl App {
                     right_items.push((f.ed.enc.label().into(), Hit::Cmd(Cmd::ChangeEncoding)));
                 }
                 right_items.push(("Read-only".into(), Hit::None));
+            }
+            // a read-only view's selection (made with the mouse or Select All)
+            if let (false, Some((a, b))) = (f.ed.editable, f.sel()) {
+                right_items.push((format!("{} selected", crate::editor::range_len(&f.lines, a, b)), Hit::None));
             }
         }
         for (text, hit) in right_items {
@@ -3009,8 +3025,10 @@ impl App {
             Hit::SearchAct(i, a) => self.search_act_tooltip(i, a)?,
             Hit::DiffBlock(usize::MAX, a) => {
                 let untracked = matches!(&self.view, MainView::Diff(d) if d.kind == DiffKind::Untracked);
+                let merge = matches!(&self.view, MainView::File(f) if f.change.as_ref().is_some_and(|c| c.group == Group::Merge));
                 match a {
                     0 if untracked => "Stage File",
+                    0 if merge => "Stage Changes (Mark Resolved)",
                     0 => "Stage Changes",
                     1 => "Unstage Changes",
                     2 => "Discard Changes",
@@ -3320,7 +3338,7 @@ impl App {
         self.focus = Focus::Main;
     }
 
-    fn file_action(&mut self, files: Vec<git::FileChange>, a: u8) {
+    pub fn file_action(&mut self, files: Vec<git::FileChange>, a: u8) {
         match a {
             0 => self.stage(files),
             1 => self.unstage(files),
@@ -3924,6 +3942,20 @@ impl App {
         // the editor: its menu under the caret
         if let Some((x, y)) = self.editor_caret_point() {
             self.on_rbutton_up(x, y);
+            return true;
+        }
+        // a read-only file view (a file with merge conflicts): its menu on the selection's row
+        // when it is in view, else at the top of the view; the selection stays
+        if let MainView::File(f) = &self.view {
+            let body = self.l.main_body;
+            let lh = self.line_h();
+            let row = f.row_of_line(f.ed.cur.0.min(f.lines.len().saturating_sub(1)));
+            let y = body.top + self.s(4) + crate::wrap::vrow(self.wrap_map(), row) as i32 * lh - self.scroll[Area::Main as usize] + lh / 2;
+            let y = if y >= body.top && y < body.bottom { y } else { body.top + self.s(4) + lh / 2 };
+            let x = body.left + self.gutter_w(f.lines.len()) + self.s(40);
+            let mut m = Menu::new();
+            let items = self.editor_menu(&mut m);
+            self.show_menu(x, y, items, m);
             return true;
         }
         // the diff viewer: its menu on the selected row (or the first in view)
@@ -4822,7 +4854,10 @@ impl App {
                 self.hscroll = (self.hscroll - self.fonts.mono_w * 8).max(0);
             }
             (0x27, _) => self.hscroll = (self.hscroll + self.fonts.mono_w * 8).min(self.diff_hscroll_max()),
-            (0x43, true) => self.copy_diff_selection(),
+            // a read-only file view (a file with merge conflicts) copies and selects like a diff
+            (0x43, true) | (0x2D, true) if matches!(self.view, MainView::File(_)) => self.copy_readonly_selection(),
+            (0x41, true) if matches!(self.view, MainView::File(_)) => self.select_all_readonly(),
+            (0x43, true) | (0x2D, true) => self.copy_diff_selection(),
             // all the text of one side: the one selected in, else the modified one
             (0x41, true) => {
                 let inline = self.st.inline_diff;
@@ -4836,12 +4871,17 @@ impl App {
                 }
             }
             (0x08, _) => self.go_back(),
-            (0x1B, _) => {
-                if let MainView::Diff(d) = &mut self.view {
+            (0x1B, _) => match &mut self.view {
+                MainView::Diff(d) => {
                     d.sel = None;
                     d.tsel = None;
                 }
-            }
+                MainView::File(f) if !f.ed.editable => {
+                    let cur = f.ed.cur;
+                    f.move_to(cur, false);
+                }
+                _ => {}
+            },
             (0x53, false) => self.apply_lines(None, 0),
             (0x55, false) => self.apply_lines(None, 1),
             _ => {}

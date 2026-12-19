@@ -118,8 +118,8 @@ impl App {
     }
 
     /// Marks of the changes on the main scroll bar: a diff's deleted (left lane) and added
-    /// lines (right lane), like VS Code's diff overview ruler, or the change markers of the
-    /// file in the editor.
+    /// lines (right lane), like VS Code's diff overview ruler, the conflicts of a file with merge
+    /// conflicts, or the change markers of the file in the editor.
     pub fn paint_change_marks(&self, g: &Gfx, track: windows_sys::Win32::Foundation::RECT, content: i32) {
         if content <= 0 {
             return;
@@ -152,6 +152,15 @@ impl App {
                     if adds > 0 {
                         mark(b.first_row, end, mid, track.right, self.t.ins_gutter);
                     }
+                }
+            }
+            // a file with merge conflicts: each conflict's current change (left lane) and
+            // incoming change (right lane), in the colors of their blocks
+            MainView::File(f) if !f.conflicts.is_empty() => {
+                for c in &f.conflicts {
+                    let start = f.row_of_line(c.start) - 1;
+                    mark(start, f.row_of_line(c.base.unwrap_or(c.mid)), track.right - self.s(10), mid, self.t.merge_current_header);
+                    mark(f.row_of_line(c.mid), f.row_of_line(c.end) + 1, mid, track.right, self.t.merge_incoming_header);
                 }
             }
             MainView::File(f) if f.ed.editable && self.qd.current(f) => {

@@ -486,9 +486,11 @@ impl App {
             f.move_to((l, c), false);
             f.ed.want_vcol = None;
         }
+        // a file with merge conflicts has an action row before each conflict
+        let row = f.row_of_line(l);
         let area = Area::Main as usize;
         self.wrap_update();
-        let top = crate::wrap::vrow(self.wrap_map(), l) as i32 * lh;
+        let top = crate::wrap::vrow(self.wrap_map(), row) as i32 * lh;
         let s = self.scroll[area];
         if top < s || top + lh > s + view_h {
             self.scroll[area] = (top - (view_h - lh) / 2).max(0);

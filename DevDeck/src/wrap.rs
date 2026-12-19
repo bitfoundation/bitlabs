@@ -188,6 +188,33 @@ impl FileView {
     pub fn segs(&self, li: usize, cols: Option<usize>) -> Arc<[Seg]> {
         self.ed.segs.get(li, self.ed.version, &self.lines[li], cols)
     }
+
+    /// The row of line `li`: a conflict's action row comes before its first line, so conflict
+    /// j's action row is row start + j and the lines after it move down by one row each.
+    pub fn row_of_line(&self, li: usize) -> usize {
+        li + self.conflicts.partition_point(|c| c.start <= li)
+    }
+
+    /// What row `k` shows: (true, conflict start) for a conflict's action row, (false, line)
+    /// for a line, None past the last line. Only the conflicts are searched, so big files
+    /// stay cheap.
+    pub fn row_kind(&self, k: usize) -> Option<(bool, usize)> {
+        // conflicts whose action row is at or before row k
+        let (mut a, mut hi) = (0, self.conflicts.len());
+        while a < hi {
+            let m = (a + hi) / 2;
+            if self.conflicts[m].start + m <= k {
+                a = m + 1;
+            } else {
+                hi = m;
+            }
+        }
+        if a > 0 && self.conflicts[a - 1].start + a - 1 == k {
+            return Some((true, self.conflicts[a - 1].start));
+        }
+        let li = k - a;
+        (li < self.lines.len()).then_some((false, li))
+    }
 }
 
 /// First visual row of each row of the active view, for one text version and width.
