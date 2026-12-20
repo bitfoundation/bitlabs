@@ -151,11 +151,21 @@ impl App {
         l.activity = rect(ax, th, ax + ab, side_bottom);
         l.sidebar = rect(sx, th, sx + sw, side_bottom);
         l.title = rect(sx, th, sx + sw, th + self.s(35));
-        // sidebar sections, top to bottom: Changes, Graph, Branches. Changes and Graph share
-        // the flexible space (graph_split); Branches keeps its own height at the bottom.
-        let avail_top = l.title.bottom;
+        // sidebar sections, top to bottom: Repositories (when the folder has several, see
+        // `repos.rs`), Changes, Graph, Branches. Changes and Graph share the flexible space
+        // (graph_split); Repositories fits its rows and Branches keeps its own height at the bottom.
         let hdr = self.s(22);
         let bottom = l.sidebar.bottom;
+        let mut avail_top = l.title.bottom;
+        if self.repos_section() {
+            l.repos_header = rect(sx, avail_top, sx + sw, avail_top + hdr);
+            let (n, more) = self.repos_rows();
+            // never more than a third of the side bar: Changes, Graph and Branches need room
+            let fit = ((bottom - avail_top) / 3 / self.s(22)).max(1);
+            let rows = if self.st.repos_open { ((n + more as usize) as i32).min(fit) } else { 0 };
+            l.repos = rect(sx, l.repos_header.bottom, sx + sw, l.repos_header.bottom + rows * self.s(22));
+            avail_top = l.repos.bottom;
+        }
         l.changes_header = rect(sx, avail_top, sx + sw, avail_top + self.s(22));
         // a long message grows the box, but never past the side bar (a tall Full Width panel
         // leaves it short): the box is a child window and would cover the panel
@@ -197,6 +207,7 @@ impl App {
             let z = rect(0, 0, 0, 0);
             (l.sidebar, l.title, l.changes_header, l.edit, l.button, l.changes) = (z, z, z, z, z, z);
             (l.graph_header, l.graph, l.branches_header, l.branches) = (z, z, z, z);
+            (l.repos_header, l.repos) = (z, z);
         }
         // Explorer view: one section with the repository's folder tree; the Search view has
         // its own layout (see `search.rs`)
@@ -206,13 +217,16 @@ impl App {
             let z = rect(0, 0, 0, 0);
             (l.changes_header, l.edit, l.button, l.changes) = (z, z, z, z);
             (l.graph_header, l.graph, l.branches_header, l.branches) = (z, z, z, z);
+            (l.repos_header, l.repos) = (z, z);
         }
         if explorer {
             let z = rect(0, 0, 0, 0);
-            l.explorer_header = rect(sx, avail_top, sx + sw, avail_top + hdr);
+            let top = l.title.bottom;
+            l.explorer_header = rect(sx, top, sx + sw, top + hdr);
             l.explorer = rect(sx, l.explorer_header.bottom, sx + sw, l.sidebar.bottom);
             (l.changes_header, l.edit, l.button, l.changes) = (z, z, z, z);
             (l.graph_header, l.graph, l.branches_header, l.branches) = (z, z, z, z);
+            (l.repos_header, l.repos) = (z, z);
         }
         l.main = rect(mx, th, mr, h - sb - out_h);
         l.output = rect(mx, l.main.bottom, mr, h - sb);
@@ -230,6 +244,7 @@ impl App {
                 (l.activity, l.sidebar, l.title, l.changes_header, l.edit, l.button, l.changes) = (z, z, z, z, z, z, z);
                 (l.graph_header, l.graph, l.branches_header, l.branches) = (z, z, z, z);
                 (l.explorer_header, l.explorer) = (z, z);
+                (l.repos_header, l.repos) = (z, z);
             }
         }
         l.search = rect(0, 0, 0, 0);
@@ -823,9 +838,8 @@ impl App {
         let hh = l.explorer_header;
         self.hits.push((hh, Hit::ExplorerHeader));
         g.icon(&xywh(hh.left + self.s(2), hh.top, self.s(20), rh(&hh)), I_DOWN, self.fonts.icon_small, self.t.fg);
-        let name = match (&self.repo, &folder) {
-            (Some(r), _) => r.name.to_uppercase(),
-            (None, Some(f)) => f.file_name().map(|n| n.to_string_lossy().to_uppercase()).unwrap_or_else(|| f.display().to_string().to_uppercase()),
+        let name = match &folder {
+            Some(f) => f.file_name().map(|n| n.to_string_lossy().to_uppercase()).unwrap_or_else(|| f.display().to_string().to_uppercase()),
             _ => "NO FOLDER OPENED".into(),
         };
         g.text_in(&rect(hh.left + self.s(22), hh.top, hh.right - self.s(8), hh.bottom), &name, self.fonts.bold, self.t.fg, DT_LINE);
@@ -848,11 +862,7 @@ impl App {
         let area_focused = self.main_has_focus() && self.focus == Focus::Explorer;
         let sel = self.ex.sel_index();
         // the file shown in the active tab is highlighted too
-        let open_path = match &self.view {
-            MainView::File(f) => Some(f.path.clone()),
-            MainView::Diff(d) => Some(d.path.clone()),
-            _ => None,
-        };
+        let open_path = self.view_file(&self.view);
         let rows: Vec<(usize, crate::explorer::ERow)> = self.ex.rows.iter().enumerate().skip(first).take(n).map(|(i, r)| (i, r.clone())).collect();
         let m = self.hits.len();
         for (i, row) in rows {
@@ -924,17 +934,39 @@ impl App {
         } else {
             self.icon_button(g, xywh(x, y, bs, bs), I_MORE, Hit::ActionBtn, true);
         }
-        // progress bar
+        // the Repositories section, above Changes (see `repos.rs`)
+        if self.repos_section() {
+            let m = self.hits.len();
+            self.paint_repos_section(g);
+            self.clip_hits(m, rect(l.repos_header.left, l.repos_header.top, l.repos.right, l.repos.bottom.max(l.repos_header.bottom)));
+            g.hline(l.changes_header.left, l.changes_header.right, l.changes_header.top, self.t.border);
+        }
+        // progress bar, at the top of the first section
         if !self.ops.is_empty() || self.refreshing && self.repo.as_ref().map(|r| !r.loaded).unwrap_or(false) {
+            let top = if self.repos_section() { l.repos_header.top } else { l.changes_header.top };
             let pw = rw(&l.sidebar) / 5;
             let pos = (self.spin as i32 * self.s(14)) % (rw(&l.sidebar) + pw) - pw;
-            g.fill(&rect((l.sidebar.left + pos).max(l.sidebar.left), l.changes_header.top, (l.sidebar.left + pos + pw).min(l.sidebar.right), l.changes_header.top + self.s(2)), self.t.accent);
+            g.fill(&rect((l.sidebar.left + pos).max(l.sidebar.left), top, (l.sidebar.left + pos + pw).min(l.sidebar.right), top + self.s(2)), self.t.accent);
         }
         // changes header
         let hh = l.changes_header;
         g.icon(&xywh(hh.left + self.s(2), hh.top, self.s(20), rh(&hh)), I_DOWN, self.fonts.icon_small, self.t.fg);
         let name = self.repo.as_ref().map(|r| format!("CHANGES  \u{2022}  {}", r.name.to_uppercase())).unwrap_or_else(|| "CHANGES".into());
-        g.text_in(&rect(hh.left + self.s(22), hh.top, hh.right - self.s(8), hh.bottom), &name, self.fonts.bold, self.t.fg, DT_LINE);
+        let tr = rect(hh.left + self.s(22), hh.top, hh.right - self.s(8), hh.bottom);
+        // the open folder has other repositories (see `repos.rs`): the header switches to them
+        if self.can_switch_repo() {
+            let w = (g.text_w(&name, self.fonts.bold) + self.s(24)).min(rw(&tr));
+            let hr = rect(tr.left - self.s(2), tr.top + self.s(1), tr.left + w, tr.bottom - self.s(1));
+            let hit = Hit::Cmd(Cmd::SwitchRepo);
+            if self.hover == hit {
+                g.fill(&hr, self.t.hover);
+            }
+            g.icon(&rect(hr.right - self.s(20), hr.top, hr.right, hr.bottom), I_DOWN, self.fonts.icon_small, self.t.fg_dim);
+            self.hits.push((hr, hit));
+            g.text_in(&rect(tr.left, tr.top, hr.right - self.s(20), tr.bottom), &name, self.fonts.bold, self.t.fg, DT_LINE | DT_END_ELLIPSIS);
+        } else {
+            g.text_in(&tr, &name, self.fonts.bold, self.t.fg, DT_LINE);
+        }
 
         if self.repo.is_none() {
             self.paint_welcome(g);
@@ -1005,6 +1037,78 @@ impl App {
         self.paint_branches_section(g);
     }
 
+    /// The Repositories section (VS Code's Source Control Repositories view): the open folder's
+    /// repositories with their branch, change count and incoming / outgoing commits; the active
+    /// one is selected and a click makes another one active.
+    fn paint_repos_section(&mut self, g: &Gfx) {
+        let l = self.l;
+        let hh = l.repos_header;
+        let open = self.st.repos_open;
+        self.hits.push((hh, Hit::ReposHeader));
+        g.icon(&xywh(hh.left + self.s(2), hh.top, self.s(20), rh(&hh)), if open { I_DOWN } else { I_RIGHT }, self.fonts.icon_small, self.t.fg);
+        g.text_in(&rect(hh.left + self.s(22), hh.top, hh.right - self.s(8), hh.bottom), "REPOSITORIES", self.fonts.bold, self.t.fg, DT_LINE);
+        if !open || rh(&l.repos) <= 0 {
+            return;
+        }
+        let rh22 = self.s(22);
+        let (n, more) = self.repos_rows();
+        let cur = self.root();
+        let saved = g.clip(&l.repos);
+        let mut y = l.repos.top;
+        for i in 0..n {
+            let Some(r) = self.repos.get(i).cloned() else { break };
+            let rr = rect(l.repos.left, y, l.repos.right, y + rh22);
+            let active = cur.as_deref().is_some_and(|c| crate::repos::same(c, &r));
+            let hit = Hit::RepoRow(i);
+            self.row_bg(g, &rr, active, false, self.hover == hit, false);
+            g.icon(&xywh(rr.left + self.s(20), y, self.s(16), rh22), I_SC, self.fonts.icon_small, self.t.fg);
+            let st = self.repo_stat(&r);
+            // right: the change count badge, then incoming / outgoing commits
+            let mut right = rr.right - self.s(12);
+            if let Some(st) = st.as_ref().filter(|s| !s.error) {
+                if st.changes > 0 {
+                    let cs = st.changes.to_string();
+                    let bw = g.text_w(&cs, self.fonts.cap).max(self.s(6)) + self.s(12);
+                    let badge = xywh(right - bw, y + self.s(2), bw, self.s(18));
+                    g.round_rect(&badge, self.s(18), self.t.badge_bg, None);
+                    g.text_in(&badge, &cs, self.fonts.cap, self.t.badge_fg, DT_LINE | DT_CENTER);
+                    right = badge.left - self.s(6);
+                }
+                if st.ahead + st.behind > 0 {
+                    let t = format!("{}\u{2193} {}\u{2191}", st.behind, st.ahead);
+                    let w = g.text_w(&t, self.fonts.small);
+                    g.text_in(&rect(right - w, y, right, y + rh22), &t, self.fonts.small, self.t.fg_dim, DT_LINE);
+                    right -= w + self.s(6);
+                }
+            }
+            // left: the name, then the branch (dimmed)
+            let name = r.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| r.display().to_string());
+            let tx = rr.left + self.s(40);
+            let nw = g.text_w(&name, self.fonts.ui).min((right - tx).max(0));
+            g.text_in(&rect(tx, y, tx + nw, y + rh22), &name, self.fonts.ui, self.t.fg, DT_LINE | DT_END_ELLIPSIS);
+            let extra = match &st {
+                Some(s) if s.error => "unavailable".to_string(),
+                Some(s) => s.branch.clone(),
+                None => String::new(),
+            };
+            if !extra.is_empty() && right - (tx + nw + self.s(8)) > self.s(16) {
+                g.text_in(&rect(tx + nw + self.s(8), y, right, y + rh22), &extra, self.fonts.small, self.t.fg_dim, DT_LINE | DT_END_ELLIPSIS);
+            }
+            self.hits.push((rr, hit));
+            y += rh22;
+        }
+        if more {
+            let rr = rect(l.repos.left, y, l.repos.right, y + rh22);
+            let hit = Hit::RepoMore;
+            self.row_bg(g, &rr, false, false, self.hover == hit, false);
+            g.icon(&xywh(rr.left + self.s(20), y, self.s(16), rh22), I_MORE, self.fonts.icon_small, self.t.fg_dim);
+            let label = format!("All {} Repositories...", self.repos.len());
+            g.text_in(&rect(rr.left + self.s(40), y, rr.right - self.s(12), y + rh22), &label, self.fonts.ui, self.t.fg_dim, DT_LINE | DT_END_ELLIPSIS);
+            self.hits.push((rr, hit));
+        }
+        g.unclip(saved);
+    }
+
     fn paint_welcome(&mut self, g: &Gfx) {
         let l = self.l;
         let x = l.sidebar.left + self.s(20);
@@ -1012,6 +1116,8 @@ impl App {
         let mut y = l.changes_header.bottom + self.s(12);
         let msg = if self.git_version.is_none() {
             "Git was not found. Install Git for Windows (https://git-scm.com) and restart."
+        } else if self.pending_init.is_some() && !self.repos.is_empty() {
+            "The folder currently open doesn't have a git repository, but git repositories were found in its subfolders. Choose one to enable source control features powered by Git, or initialize a repository in the folder."
         } else if self.pending_init.is_some() {
             "The folder currently open doesn't have a git repository. You can initialize a repository which will enable source control features powered by Git."
         } else {
@@ -1021,7 +1127,10 @@ impl App {
         let th = g.text_height(&r, msg, self.fonts.ui, DT_WORDBREAK | DT_NOPREFIX);
         g.text_in(&xywh(x, y, wdt, th), msg, self.fonts.ui, self.t.fg, DT_WORDBREAK | DT_NOPREFIX);
         y += th + self.s(14);
-        let buttons: Vec<(&str, u8)> = if self.pending_init.is_some() { vec![("Initialize Repository", 2), ("Open Folder", 0), ("Clone Repository", 1)] } else { vec![("Open Folder", 0), ("Clone Repository", 1)] };
+        let mut buttons: Vec<(&str, u8)> = if self.pending_init.is_some() { vec![("Initialize Repository", 2), ("Open Folder", 0), ("Clone Repository", 1)] } else { vec![("Open Folder", 0), ("Clone Repository", 1)] };
+        if self.pending_init.is_some() && !self.repos.is_empty() {
+            buttons.insert(0, ("Choose Repository", 3));
+        }
         for (label, id) in buttons {
             let b = xywh(x, y, wdt.min(self.s(300)), self.s(28));
             let hit = Hit::Welcome(id);
@@ -2641,7 +2750,7 @@ impl App {
                     match s {
                         Sash::Sidebar => self.st.sidebar_w = ((orig + delta) as f32 / self.scale) as i32,
                         Sash::Graph => {
-                            let top = self.l.title.bottom;
+                            let top = self.l.changes_header.top;
                             let flex = (self.l.branches_header.top - top - rh(&self.l.graph_header)).max(1);
                             self.st.graph_split = (((orig + delta) - top) as f32 / flex as f32).clamp(0.05, 0.95);
                         }
@@ -2650,7 +2759,7 @@ impl App {
                             self.st.branches_h = ((orig - delta).max(0) as f32 / self.scale).max(44.0) as i32;
                             if self.st.graph_open {
                                 // keep the Changes / Graph boundary where it is
-                                let top = self.l.title.bottom;
+                                let top = self.l.changes_header.top;
                                 let hdr = rh(&self.l.graph_header);
                                 let br = self.s(self.st.branches_h).min(self.l.sidebar.bottom - hdr * 2 - self.s(80) - (self.l.button.bottom + self.s(72)));
                                 let flex = (self.l.sidebar.bottom - br - hdr - top - hdr).max(1);
@@ -2971,16 +3080,16 @@ impl App {
             },
             Hit::BranchesHeader => if self.st.branches_open { "Collapse Branches" } else { "Expand Branches" }.into(),
             Hit::GraphHeader => if self.st.graph_open { "Collapse Graph" } else { "Expand Graph" }.into(),
+            Hit::ReposHeader => if self.st.repos_open { "Collapse Repositories" } else { "Expand Repositories" }.into(),
+            Hit::RepoRow(i) => self.repo_row_tip(i)?,
+            Hit::RepoMore => "Switch Repository...".into(),
             Hit::PanelMenu => "Panel Size...".into(),
             Hit::Tab(i) => {
                 let t = self.tabs.get(i)?;
                 let (title, desc) = self.tab_title(i);
                 // files and diffs: the full path (diffs add what they compare)
-                let (path, extra) = match self.tab_view(i) {
-                    MainView::Diff(d) if !d.path.is_empty() => (Some(d.path.clone()), desc.clone()),
-                    MainView::File(f) if !f.path.is_empty() => (Some(f.path.clone()), String::new()),
-                    _ => (None, String::new()),
-                };
+                let extra = if matches!(self.tab_view(i), MainView::Diff(_)) { desc.clone() } else { String::new() };
+                let path = self.view_file(self.tab_view(i));
                 let mut s = match (path, self.folder()) {
                     (Some(p), Some(root)) => format!("{}\n{extra}", root.join(&p).display().to_string().replace('/', "\\")),
                     _ if !desc.is_empty() && desc != title => format!("{title}\n{desc}"),
@@ -3080,6 +3189,7 @@ impl App {
             Hit::Welcome(id) => match id {
                 0 => "Open a folder (Ctrl+O)",
                 1 => "Clone a repository from a URL",
+                3 => "Open one of the repositories in the subfolders of this folder",
                 _ => "Create a Git repository in this folder",
             }
             .into(),
@@ -3156,6 +3266,9 @@ impl App {
             | Hit::BranchRow(_)
             | Hit::BranchesHeader
             | Hit::GraphHeader
+            | Hit::ReposHeader
+            | Hit::RepoRow(_)
+            | Hit::RepoMore
             | Hit::PanelMenu
             | Hit::Tab(_)
             | Hit::TabClose(_)
@@ -3333,7 +3446,9 @@ impl App {
             return;
         }
         for f in exist {
-            self.open_file_viewer(f.path, true);
+            // file tabs have paths of the open folder
+            let p = self.folder_path(&f.path);
+            self.open_file_viewer(p, true);
         }
         self.focus = Focus::Main;
     }
@@ -3543,6 +3658,9 @@ impl App {
             Hit::TabClose(i) => self.close_tab(i),
             Hit::BranchesHeader => self.toggle_branches_section(),
             Hit::GraphHeader => self.toggle_graph_section(),
+            Hit::ReposHeader => self.toggle_repos_section(),
+            Hit::RepoRow(i) => self.repo_row_click(i),
+            Hit::RepoMore => self.exec(Cmd::SwitchRepo),
             Hit::PanelMenu => {
                 let mut m = Menu::new();
                 let items = self.panel_size_menu(&mut m);
@@ -3735,6 +3853,7 @@ impl App {
             Hit::Welcome(k) => match k {
                 0 => self.exec(Cmd::OpenFolder),
                 1 => self.exec(Cmd::Clone),
+                3 => self.exec(Cmd::SwitchRepo),
                 _ => self.exec(Cmd::Init),
             },
         }
@@ -3816,11 +3935,13 @@ impl App {
     pub fn more_menu(&mut self, x: i32, y: i32) {
         let mut m = Menu::new();
         let has = self.repo.is_some();
+        let switch = self.can_switch_repo();
         let s = self.status().cloned().unwrap_or_default();
         let items = vec![
             m.cmd_if("Pull", has, Cmd::Pull),
             m.cmd_if("Push", has, Cmd::Push),
             m.cmd("Clone", Cmd::Clone),
+            m.cmd_if("Switch Repository...", switch, Cmd::SwitchRepo),
             m.cmd_if("Checkout to...", has, Cmd::Checkout),
             m.cmd_if("Fetch", has, Cmd::Fetch),
             MenuItem::Sep,

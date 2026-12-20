@@ -461,8 +461,13 @@ impl App {
         // conflicts win over working tree changes, which win over staged ones
         for g in [Group::Staged, Group::Changes, Group::Untracked, Group::Merge] {
             for f in files.iter().filter(|f| f.group == g) {
-                deco.insert(f.path.clone(), (f.kind, f.letter()));
-                let mut p = f.path.as_str();
+                // as a path of the open folder; files of the repository outside it aren't shown
+                let path = self.pmap.to_folder(&f.path);
+                if path.contains(':') || path.starts_with("//") {
+                    continue;
+                }
+                deco.insert(path.clone(), (f.kind, f.letter()));
+                let mut p = path.as_str();
                 while let Some((parent, _)) = p.rsplit_once('/') {
                     let e = dir_deco.entry(parent.to_string()).or_insert(f.kind);
                     if f.kind == Kind::Conflict {
@@ -663,7 +668,9 @@ impl App {
             } else {
                 let (p1, p2) = (r.path.clone(), r.path.clone());
                 v.push(m.it("Open\tEnter", move |a| a.open_file_viewer(p1, true)));
-                let change = self.status().and_then(|s| {
+                // the repository may be in a parent folder or a subfolder: its paths differ
+                let p2 = self.repo_path(&p2);
+                let change = self.status().zip(p2).and_then(|(s, p2)| {
                     [Group::Merge, Group::Changes, Group::Untracked, Group::Staged].iter().find_map(|g| s.files.iter().find(|f| f.group == *g && f.path == p2).cloned())
                 });
                 v.push(m.it_if("Open Changes", change.is_some(), move |a| {
@@ -827,12 +834,9 @@ impl App {
     /// The file of editor tab `i` (a file or diff view), when it is on disk: what
     /// "Reveal in Explorer" can show.
     pub fn tab_reveal_path(&self, i: usize) -> Option<String> {
-        let p = match self.tabs.get(i).map(|_| self.tab_view(i)) {
-            Some(MainView::Diff(d)) => d.path.clone(),
-            Some(MainView::File(f)) => f.path.clone(),
-            _ => return None,
-        };
-        (!p.is_empty() && self.folder()?.join(&p).is_file()).then_some(p)
+        // as a path of the open folder (a diff's path is the repository's)
+        let p = self.view_file(self.tabs.get(i).map(|_| self.tab_view(i))?)?;
+        self.folder()?.join(&p).is_file().then_some(p)
     }
 
     /// "New File..." / "New Folder..." in the folder of row `i`. Like VS Code, a name with
@@ -1095,7 +1099,7 @@ impl App {
         if !self.explorer_active() || self.in_other_group() {
             return;
         }
-        let Some(rel) = self.tabs.get(self.tab_active).and_then(|t| crate::tabs::key_path(&t.key)).map(String::from) else { return };
+        let Some(rel) = self.tabs.get(self.tab_active).and_then(|t| self.key_file(&t.key)) else { return };
         if let Some(i) = self.ex.rows.iter().position(|r| r.path == rel) {
             // a file of the multi-selection (opened from it) keeps the selection
             if !self.ex.multi.contains(&rel) {

@@ -29,6 +29,8 @@ pub struct Settings {
     pub graph_split: f32,
     /// Branches section expanded, and its list height (unscaled pixels).
     pub branches_open: bool,
+    /// Repositories section expanded (see `repos.rs`).
+    pub repos_open: bool,
     /// Graph section expanded.
     pub graph_open: bool,
     /// Bottom panel size (`PanelMode` as u8) and the maximized mode the toggle button restores.
@@ -88,6 +90,7 @@ impl Default for Settings {
             search_tree: false,
             graph_split: 0.55,
             branches_open: true,
+            repos_open: true,
             graph_open: true,
             panel_mode: 0,
             panel_max: 2,
@@ -154,6 +157,7 @@ impl Settings {
                 "search_tree" => s.search_tree = b,
                 "graph_split" => s.graph_split = v.parse().unwrap_or(0.55f32).clamp(0.1, 0.9),
                 "branches_open" => s.branches_open = b,
+                "repos_open" => s.repos_open = b,
                 "graph_open" => s.graph_open = b,
                 "panel_mode" => s.panel_mode = v.parse().unwrap_or(0).min(3),
                 "panel_max" => s.panel_max = v.parse().unwrap_or(2).clamp(1, 3),
@@ -206,6 +210,7 @@ impl Settings {
             ("search_tree", b(self.search_tree)),
             ("graph_split", self.graph_split.to_string()),
             ("branches_open", b(self.branches_open)),
+            ("repos_open", b(self.repos_open)),
             ("graph_open", b(self.graph_open)),
             ("panel_mode", self.panel_mode.to_string()),
             ("panel_max", self.panel_max.to_string()),

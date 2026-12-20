@@ -24,6 +24,7 @@ mod nav;
 mod link;
 mod quickdiff;
 mod quickopen;
+mod repos;
 mod scm;
 mod search;
 mod settings;
@@ -407,6 +408,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     a.refresh();
                     // the Search view's results follow the files that changed
                     a.search_files_changed();
+                    // ... and the overview of the repositories (the folder's watcher sees the
+                    // files of the repositories in its subfolders)
+                    a.refresh_repo_stats();
                 },
                 app::TIMER_TOAST => a.tick_toasts(),
                 app::TIMER_TIP => a.show_tip(),
@@ -428,6 +432,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     unsafe {
                         SetTimer(hwnd, app::TIMER_FS, 150, None);
                     }
+                }
+                if activating {
+                    a.repo_stats_on_activate();
                 }
                 // the title bar dims while the window is inactive
                 a.invalidate();

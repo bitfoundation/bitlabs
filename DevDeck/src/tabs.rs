@@ -496,7 +496,7 @@ impl App {
             .map(|&i| {
                 let (title, desc) = self.tab_title(i);
                 let key = self.tabs[i].key.clone();
-                let (desc, icon) = match (self.tab_view(i), key_path(&key)) {
+                let (desc, icon) = match (self.tab_view(i), self.key_file(&key)) {
                     (MainView::Terminal(_), _) => (String::new(), '\u{E756}'),
                     // a file's folder, like the editor picker of VS Code
                     (_, Some(p)) => (p.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default(), '\u{E8A5}'),
@@ -596,8 +596,8 @@ impl App {
                     true
                 }
                 // the change is gone (committed, discarded): the file itself, if it is still there
-                None if root.join(p).is_file() => {
-                    self.open_file_viewer(p.to_string(), pin);
+                None if root.join(self.folder_path(p)).is_file() => {
+                    self.open_file_viewer(self.folder_path(p), pin);
                     true
                 }
                 None => false,
@@ -682,11 +682,8 @@ impl App {
         let others = (0..n).any(|k| k != i && !self.tabs[k].pinned);
         let right = (i + 1..n).any(|k| !self.tabs[k].pinned);
         let any = self.tabs.iter().any(|t| !t.pinned);
-        let path = match self.tab_view(i) {
-            MainView::Diff(d) => Some(d.path.clone()),
-            MainView::File(f) => Some(f.path.clone()),
-            _ => None,
-        };
+        // as a path of the open folder (a diff's path is the repository's)
+        let path = self.view_file(self.tab_view(i));
         let mut v = vec![
             m.it(if pinned { "Close" } else { "Close\tCtrl+W" }, move |a| a.close_tab(i)),
             m.it_if("Close Others", others, move |a| a.close_other_tabs(i)),

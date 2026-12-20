@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### Repositories of the open folder
+
+- Like VS Code, the open folder stays open while Source Control works on its repository, which may be in a parent
+  folder or in a subfolder. The Explorer, Search, Go to File, editor tabs and terminals work on the folder; the
+  Changes, Branches and Graph views on the repository. Opening a subfolder of a repository opened the repository's
+  root instead, and repositories in subfolders weren't found.
+- The repositories are found in the folder's parent folders and in its subfolders, up to 3 levels down
+  (`node_modules`, `target`, `bin` and `obj` aren't searched). A folder without a repository of its own works on the
+  first one found in its subfolders.
+- *Git: Switch Repository...* (Command Palette, the "..." menu, or a click on the Changes header when there are
+  several) makes another of them the active one; the tabs of the previous one (changes, commits) close, file tabs
+  stay.
+- A *Repositories* section above Changes (VS Code's Source Control Repositories view) lists the repositories when
+  there are several: each with its branch, its number of changes and its incoming / outgoing commits; the active one
+  is selected, a click makes another one active, and a last row opens the others when there are more than 6. The
+  states are read in the background (4 `git status` at a time) when files of the folder change, when the window is
+  activated and on `F5`. *Git: Switch Repository...* shows them too.
+- The Explorer shows the git decorations and the ignored files of a repository in a parent folder or a subfolder;
+  the quick diff markers of the editor and *Open Changes* of the Explorer work with it too.
+- The recent folders list the folder that was opened (it was the repository's root), and the window title names the
+  folder, with the repository's name before the branch when it is in another folder.
+- *Git: Refresh* (`F5`) searches for repositories again.
+
 ### Merge conflicts and read-only files
 
 - The view of a file with merge conflicts (and every read-only file view: a file that isn't valid UTF-8 / UTF-16)

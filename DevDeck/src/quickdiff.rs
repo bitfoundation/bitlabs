@@ -148,7 +148,9 @@ impl App {
                 self.qd.changes.clear();
             }
             self.qd.stale = false;
-            let (path, slot, hwnd) = (f.path.clone(), self.qd.slot.clone(), self.hwnd as isize);
+            // the file as a path of the repository (which may be in a parent folder or a subfolder)
+            let path = self.pmap.to_repo(&f.path).unwrap_or_default();
+            let (slot, hwnd) = (self.qd.slot.clone(), self.hwnd as isize);
             std::thread::spawn(move || {
                 // with the working tree's filters (line endings, LFS...), like the editor's text
                 let o = git::run(&root, &["cat-file", "--filters", &format!(":{path}")], None, true);
