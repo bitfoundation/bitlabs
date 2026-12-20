@@ -140,8 +140,11 @@ pub fn nested(base: &Path, depth: usize) -> Vec<PathBuf> {
 /// The repositories of the open folder `base`: the one it is in (which may be in a parent
 /// folder) first, then the ones in it and in its subfolders.
 pub fn discover(base: &Path) -> Vec<PathBuf> {
-    let mut v = nested(base, SCAN_DEPTH);
-    if let Some(top) = git::toplevel(base) {
+    // searched from the real, long path: a short (8.3) one, like `C:\Users\RUNNER~1`, would give
+    // paths that don't match git's (the repository would be listed twice)
+    let base = real(base);
+    let mut v = nested(&base, SCAN_DEPTH);
+    if let Some(top) = git::toplevel(&base) {
         v.retain(|p| !same(p, &top));
         v.insert(0, top);
     }
@@ -484,7 +487,7 @@ impl App {
                 let name = r.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| r.display().to_string());
                 let open = cur.as_deref().is_some_and(|c| same(c, r));
                 // where it is: the open folder, a parent folder or a subfolder
-                let place = match rel_in(r, &base) {
+                let place = match rel_in(r, &real(&base)) {
                     Some(p) if p.is_empty() => "open folder".to_string(),
                     Some(p) => p,
                     None => format!("parent folder: {}", r.display()),
@@ -612,12 +615,37 @@ mod tests {
         let base = top.join("sub");
         let found = discover(&base);
         assert_eq!(found.len(), 2);
+        // the temp folder may be a short (8.3) path, like `C:\Users\RUNNER~1\...` on CI: the
+        // repositories are found with their real paths
+        let top = real(&top);
         assert!(same(&found[0], &top), "{found:?}");
         assert!(same(&found[1], &top.join("sub/inner")), "{found:?}");
         // opened at the root: listed once
         let found = discover(&top);
         assert_eq!(found.len(), 2);
         assert!(same(&found[0], &top), "{found:?}");
+    }
+
+    /// The short (8.3) path of `p`, when the volume has them.
+    fn short(p: &Path) -> Option<PathBuf> {
+        use std::os::windows::process::CommandExt;
+        // raw: cmd doesn't read the `\"` Rust would quote the path with
+        let o = std::process::Command::new("cmd").raw_arg(format!("/c for %I in (\"{}\") do @echo %~sI", p.display())).output().ok()?;
+        let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        (!s.is_empty() && s.contains('~')).then(|| PathBuf::from(s))
+    }
+
+    #[test]
+    fn discovers_a_folder_opened_by_its_short_path_once() {
+        let t = Temp::new("short-path-of-a-long-folder-name");
+        let top = t.repo("top-with-a-long-name");
+        t.repo("top-with-a-long-name/inner-with-a-long-name");
+        let Some(s) = short(&top) else { return };
+        let found = discover(&s);
+        // the repository git finds (long path) and the folder walked (short path) are the same one
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(same(&found[0], &real(&top)), "{found:?}");
+        assert!(same(&found[1], &real(&top).join("inner-with-a-long-name")), "{found:?}");
     }
 
     #[test]
