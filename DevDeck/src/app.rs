@@ -47,6 +47,10 @@ pub enum JobResult {
     Search { gen: u64, query: crate::search::SQuery, files: Vec<crate::search::SFile>, capped: bool },
     /// Search results of files that changed since the search (see `search.rs`).
     SearchUpdate(crate::search::SUpdate),
+    /// Repositories of the open folder (see `repos.rs`).
+    Repos { gen: u64, repos: Vec<PathBuf> },
+    /// The state of a repository of the open folder, or (`root` None) the end of a read.
+    RepoStat { gen: u64, root: Option<PathBuf>, stat: crate::repos::RepoStat },
 }
 
 pub struct Repo {
@@ -385,6 +389,11 @@ pub enum Hit {
     GraphMore,
     BranchRow(usize),
     BranchesHeader,
+    /// The Repositories section (see `repos.rs`): its header, a repository's row, and the row
+    /// that opens the ones it doesn't list.
+    ReposHeader,
+    RepoRow(usize),
+    RepoMore,
     GraphHeader,
     PanelMenu,
     Tab(usize),
@@ -482,6 +491,9 @@ pub struct Layout {
     pub sidebar: RECT,
     pub title: RECT,
     pub changes_header: RECT,
+    /// The Repositories section above Changes (see `repos.rs`): its header and rows.
+    pub repos_header: RECT,
+    pub repos: RECT,
     pub explorer_header: RECT,
     pub explorer: RECT,
     /// The Search view's results list.
@@ -508,7 +520,7 @@ pub struct Layout {
 impl Default for Layout {
     fn default() -> Self {
         let z = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-        Layout { titlebar: z, captions: z, activity: z, sidebar: z, title: z, changes_header: z, explorer_header: z, explorer: z, search: z, edit: z, button: z, changes: z, branches_header: z, branches: z, graph_header: z, graph: z, editor: z, editor_header: z, main: z, main_header: z, main_body: z, output: z, output_body: z, status: z }
+        Layout { titlebar: z, captions: z, activity: z, sidebar: z, title: z, changes_header: z, repos_header: z, repos: z, explorer_header: z, explorer: z, search: z, edit: z, button: z, changes: z, branches_header: z, branches: z, graph_header: z, graph: z, editor: z, editor_header: z, main: z, main_header: z, main_body: z, output: z, output_body: z, status: z }
     }
 }
 
@@ -590,6 +602,7 @@ cmds! {
     NewWindow => "File: New Window", "Ctrl+Shift+N";
     Clone => "Git: Clone", "";
     Init => "Git: Initialize Repository", "";
+    SwitchRepo => "Git: Switch Repository...", "";
     OpenExplorer => "File: Reveal Repository in File Explorer", "";
     RevealInExplorer => "File: Reveal Active File in Explorer View", "Alt+Shift+R";
     OpenTerminal => "Terminal: Open External Terminal", "Ctrl+Shift+C";
@@ -846,6 +859,21 @@ pub struct App {
     /// Where the tooltip was painted (the commit box is cut out under it).
     pub tip_bounds: Option<RECT>,
     pub pending_init: Option<PathBuf>,
+    /// The folder that was opened (see `repos.rs`); its repositories, in a parent folder or in
+    /// its subfolders, are the ones Source Control can switch to.
+    pub workspace: Option<PathBuf>,
+    /// The repositories found for `workspace`, and the generation of the latest search.
+    pub repos: Vec<PathBuf>,
+    pub repos_gen: u64,
+    /// A search for `repos` is running.
+    pub repos_busy: bool,
+    /// The states of the repositories in `repos` (branch, change count), for their overview.
+    pub rstats: crate::repos::Stats,
+    /// The open folder has no repository of its own: the first one found in its subfolders
+    /// becomes the active one.
+    pub repo_auto: bool,
+    /// Converts between the paths of the open folder and those of the active repository.
+    pub pmap: crate::repos::PathMap,
     pub pending_file: Option<PathBuf>,
     /// Terminal instances, in the panel or in editor tabs; `term_active` is the one shown
     /// in the panel.
@@ -1017,6 +1045,13 @@ impl App {
             mouse: (0, 0),
             hover_stale: false,
             pending_init: None,
+            workspace: None,
+            repos: Vec::new(),
+            repos_gen: 0,
+            repos_busy: false,
+            rstats: Default::default(),
+            repo_auto: false,
+            pmap: Default::default(),
             pending_file: None,
             terms: Vec::new(),
             term_active: 0,
@@ -1105,6 +1140,9 @@ impl App {
 
     // --------------------------------------------------------------- repo
 
+    /// Opens a folder, like VS Code's Open Folder: the Explorer, Search, editor tabs and
+    /// terminals work on it, and Source Control on its repository (see `repos.rs`): the one
+    /// the folder is in (it may be in a parent folder), else the first one in its subfolders.
     pub fn open_repo(&mut self, folder: &Path) {
         // a recent folder that was deleted or renamed: drop it from the list, like VS Code
         if !folder.is_dir() {
@@ -1123,19 +1161,56 @@ impl App {
             });
             return;
         }
-        let root = match git::toplevel_or_err(folder) {
-            Ok(root) => root,
-            Err(why) => {
-                self.open_non_repo(folder, &why);
-                return;
-            }
-        };
-        self.pending_init = None;
-        let name = root.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string());
-        self.st.add_recent(&root.display().to_string());
+        self.workspace = Some(folder.to_path_buf());
+        self.repos.clear();
+        self.reset_repo_stats();
+        self.repo_auto = false;
+        self.repo = None;
+        // nothing of the previous folder may stay: its rows index into a status that is gone
+        self.reset_repo_state();
+        // ... not its file or diff either (`open_non_repo` may show a message instead)
+        self.view = MainView::Empty;
+        self.st.add_recent(&folder.display().to_string());
         self.st.save();
+        match git::toplevel_or_err(folder) {
+            Ok(root) => self.activate_repo(root),
+            Err(why) => self.open_non_repo(folder, &why),
+        }
+        // the repositories of the folder are searched in the background meanwhile
+        self.discover_repos();
+    }
+
+    /// Makes `root` the repository Source Control works on (the open folder stays).
+    pub(crate) fn activate_repo(&mut self, root: PathBuf) {
+        self.pending_init = None;
+        self.repo_auto = false;
+        let name = root.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string());
+        let folder = self.workspace.clone().unwrap_or_else(|| root.clone());
+        self.pmap = crate::repos::PathMap::new(&folder, &root);
+        self.repo = Some(Repo { root, name, status: Status::default(), refs: vec![], stashes: vec![], loaded: false });
+        self.reset_scm_state();
+        self.watch();
+        // the previous repository's decorations go now, the new ones come with the status
+        self.ex.ignored.clear();
+        self.qd.stale = true;
+        self.rebuild_explorer();
+        self.refresh();
+        self.update_title();
+        self.invalidate();
+    }
+
+    /// Watches the open folder (first: the Search view follows the paths it reports) and the
+    /// active repository's work tree and git folder.
+    fn watch(&mut self) {
         self.watcher.clear();
-        self.watcher = Watcher::start(&root, self.hwnd, WM_FS, false).into_iter().collect();
+        let Some(folder) = self.folder() else { return };
+        self.watcher = Watcher::start(&folder, self.hwnd, WM_FS, false).into_iter().collect();
+        let Some(root) = self.root() else { return };
+        // a repository in a parent folder or a subfolder: its own changes (index, refs, files
+        // outside the folder) are seen from its root
+        if !crate::repos::same(&root, &folder) {
+            self.watcher.extend(Watcher::start(&root, self.hwnd, WM_FS, false));
+        }
         // `.git` is a file pointing elsewhere: index, HEAD and refs change there
         if let Some(d) = std::fs::read_to_string(root.join(".git")).ok().and_then(|t| t.trim().strip_prefix("gitdir:").map(|d| root.join(d.trim()))) {
             // resolved: a submodule's `gitdir: ../.git/modules/sub` starts with the root as
@@ -1153,23 +1228,17 @@ impl App {
                 }
             }
         }
-        self.repo = Some(Repo { root, name, status: Status::default(), refs: vec![], stashes: vec![], loaded: false });
-        self.reset_repo_state();
-        self.view = MainView::Empty;
-        self.refresh();
-        self.update_title();
     }
 
     /// Opens a folder that has no repository (`why`: git's message): like VS Code, the
-    /// Explorer, editor and terminal work on it and Source Control offers to initialize one.
-    /// A repository git refuses to use (owned by another user: "dubious ownership") or a
-    /// missing git say so instead, since initializing wouldn't help.
+    /// Explorer, editor and terminal work on it and Source Control offers to initialize one,
+    /// or works on a repository of its subfolders when there is one. A repository git refuses
+    /// to use (owned by another user: "dubious ownership") or a missing git say so instead,
+    /// since initializing wouldn't help.
     fn open_non_repo(&mut self, folder: &Path, why: &str) {
         let f = folder.display().to_string();
         self.repo = None;
-        self.watcher.clear();
-        // nothing of the previous repository may stay: its rows index into a status that is gone
-        self.reset_repo_state();
+        self.pmap = Default::default();
         // the open folder (see `folder`)
         self.pending_init = Some(folder.to_path_buf());
         if why.contains("dubious ownership") {
@@ -1193,12 +1262,10 @@ impl App {
         } else if why.starts_with("Unable to run git") {
             self.view = MainView::Message("Git not found".into(), format!("{why}\n\nInstall Git for Windows (https://git-scm.com/download/win) and make sure git.exe is on PATH."));
         } else {
-            self.view = MainView::Message("Not a Git repository".into(), format!("The folder '{f}' doesn't have a git repository. Use 'Git: Initialize Repository' to create one."));
+            // a repository found in a subfolder becomes the active one (`on_repos_found`)
+            self.repo_auto = true;
         }
-        self.st.add_recent(&f);
-        self.st.save();
-        self.ex = crate::explorer::Explorer::default();
-        self.watcher = Watcher::start(folder, self.hwnd, WM_FS, false).into_iter().collect();
+        self.watch();
         self.st.side_view = 1;
         self.st.sidebar_visible = true;
         self.rebuild_explorer();
@@ -1206,28 +1273,24 @@ impl App {
         self.invalidate();
     }
 
-    /// Forgets everything that belonged to the previous repository (lists, selections, tabs,
-    /// the commit message) and makes the results of its background loads stale.
-    fn reset_repo_state(&mut self) {
+    /// Forgets what belonged to the previous repository (lists, selections, the commit
+    /// message) and makes the results of its background loads stale.
+    fn reset_scm_state(&mut self) {
         self.commits.clear();
         self.graph_rows.clear();
         self.log_key.clear();
         self.sel.clear();
         self.anchor_row = None;
         self.focus_row = None;
-        self.scroll = [0; 8];
-        self.ex = crate::explorer::Explorer::default();
+        for a in [Area::Changes, Area::Graph, Area::Branches] {
+            self.scroll[a as usize] = 0;
+        }
         self.brows.clear();
         self.branch_sel = None;
         self.branch_multi.clear();
         self.branch_anchor = None;
         self.graph_sel = None;
         self.hist = Default::default();
-        self.reset_groups();
-        self.tabs.clear();
-        self.tab_active = 0;
-        self.prune_editor_terms();
-        self.sync_term_focus();
         win::set_text(self.commit_edit, "");
         self.merge_prefill = None;
         self.rebuild_changes();
@@ -1237,6 +1300,19 @@ impl App {
         self.refresh_pending = false;
         self.log_gen += 1;
         self.log_loading = false;
+    }
+
+    /// Forgets everything that belonged to the previous folder: its repository's state, the
+    /// Explorer and the tabs.
+    fn reset_repo_state(&mut self) {
+        self.reset_scm_state();
+        self.scroll = [0; 8];
+        self.ex = crate::explorer::Explorer::default();
+        self.reset_groups();
+        self.tabs.clear();
+        self.tab_active = 0;
+        self.prune_editor_terms();
+        self.sync_term_focus();
     }
 
     /// Opens a command line target (folder or file), like `code <path>`.
@@ -1280,9 +1356,10 @@ impl App {
         self.repo.as_ref().map(|r| r.root.clone())
     }
 
-    /// The open folder: the repository's root, or a folder without a repository.
+    /// The open folder (Explorer, Search, file tabs, terminals); the active repository may be
+    /// in a parent folder or a subfolder of it (see `repos.rs`).
     pub fn folder(&self) -> Option<PathBuf> {
-        self.root().or_else(|| self.pending_init.clone())
+        self.workspace.clone().or_else(|| self.root()).or_else(|| self.pending_init.clone())
     }
 
     pub fn refresh(&mut self) {
@@ -1291,7 +1368,7 @@ impl App {
             // the terminal) opens it, otherwise only the Explorer follows the changes
             if let Some(f) = self.pending_init.clone() {
                 if f.join(".git").exists() && git::toplevel(&f).is_some() {
-                    self.open_repo(&f);
+                    self.switch_repo(&f);
                     self.layout();
                 } else {
                     if self.explorer_active() {
@@ -1312,13 +1389,19 @@ impl App {
         let gen = self.refresh_gen;
         let tx = self.tx.clone();
         let hwnd = self.hwnd as isize;
-        // the Explorer dims ignored files; only look them up while it is shown
+        // the Explorer dims ignored files; only look them up while it is shown. git lists them
+        // in the open folder when the repository holds it, else (a repository in a subfolder)
+        // in the repository, as paths of the folder
         let want_ignored = self.explorer_active();
+        let (ig_dir, ig_pre) = match self.folder().filter(|_| self.pmap.folder_in_repo()) {
+            Some(f) => (f, String::new()),
+            None => (root.clone(), self.folder_path("")),
+        };
         std::thread::spawn(move || {
             let (status, (refs, stashes), ignored) = std::thread::scope(|sc| {
                 let a = sc.spawn(|| git::refs(&root));
                 let b = sc.spawn(|| git::stashes(&root));
-                let c = sc.spawn(|| if want_ignored { Some(crate::explorer::ignored(&root)) } else { None });
+                let c = sc.spawn(|| want_ignored.then(|| crate::explorer::ignored(&ig_dir).into_iter().map(|p| if ig_pre.is_empty() { p } else { format!("{ig_pre}/{p}") }).collect()));
                 let s = git::status(&root);
                 (s, (a.join().unwrap_or_default(), b.join().unwrap_or_default()), c.join().unwrap_or_default())
             });
@@ -1367,6 +1450,8 @@ impl App {
                 JobResult::Files { gen, root, files } => self.on_files_listed(gen, root, files),
                 JobResult::Search { gen, query, files, capped } => self.on_search_done(gen, query, files, capped),
                 JobResult::SearchUpdate(u) => self.on_search_update(u),
+                JobResult::Repos { gen, repos } => self.on_repos_found(gen, repos),
+                JobResult::RepoStat { gen, root, stat } => self.on_repo_stat(gen, root, stat),
                 JobResult::View { gen, view, keep_scroll } => {
                     // route the result to the tab that asked for it (it may be in the background
                     // now, or in another editor group)
@@ -1641,17 +1726,21 @@ impl App {
         self.invalidate();
     }
 
-    /// Window title: the repository (branch) or folder, then the app name.
+    /// Window title: the folder (and the repository's branch, after the repository's name
+    /// when it is in another folder), then the app name.
     pub fn window_title(&self) -> String {
+        let Some(f) = self.folder() else { return "DevDeck".to_string() };
+        let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| f.display().to_string());
         match &self.repo {
             Some(r) => {
                 let b = r.status.branch.clone().unwrap_or_else(|| r.status.head.as_deref().map(|h| h[..h.len().min(8)].to_string()).unwrap_or_default());
-                format!("{} ({}) - DevDeck", r.name, b)
+                if crate::repos::same(&r.root, &f) {
+                    format!("{name} ({b}) - DevDeck")
+                } else {
+                    format!("{name} ({}: {b}) - DevDeck", r.name)
+                }
             }
-            None => match &self.pending_init {
-                Some(f) => format!("{} - DevDeck", f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| f.display().to_string())),
-                None => "DevDeck".to_string(),
-            },
+            None => format!("{name} - DevDeck"),
         }
     }
 
@@ -1920,8 +2009,13 @@ impl App {
         let inline = self.st.inline_diff;
         let tx = self.tx.clone();
         let hwnd = self.hwnd as isize;
+        let pmap = self.pmap.clone();
         std::thread::spawn(move || {
-            let view = build_change_view(&root, &f, &ctx, inline);
+            let mut view = build_change_view(&root, &f, &ctx, inline);
+            // a file view (merge conflicts) is saved like any file: by its path in the open folder
+            if let MainView::File(fv) = &mut view {
+                fv.path = pmap.to_folder(&fv.path);
+            }
             let _ = tx.send(JobResult::View { gen, view, keep_scroll });
             post(hwnd);
         });
@@ -2322,8 +2416,9 @@ impl App {
     pub fn resolve_conflict(&mut self, line: usize, which: u8) {
         let MainView::File(f) = &self.view else { return };
         let (fpath, change) = (f.path.clone(), f.change.clone());
-        let Some(root) = self.root() else { return };
-        let path = root.join(&fpath);
+        // a file view's path is the open folder's (see `repos.rs`)
+        let Some(dir) = self.folder() else { return };
+        let path = dir.join(&fpath);
         let bytes = match std::fs::read(&path) {
             Ok(b) => b,
             Err(e) => {
@@ -3019,10 +3114,13 @@ impl App {
     }
 
     pub fn init_repo(&mut self) {
-        let folder = self.pending_init.clone().or_else(|| win::pick_folder(self.hwnd, "Choose a folder to initialize a Git repository in").map(PathBuf::from));
+        // the open folder without a repository, else a folder to open
+        let open = self.pending_init.clone();
+        let folder = open.clone().or_else(|| win::pick_folder(self.hwnd, "Choose a folder to initialize a Git repository in").map(PathBuf::from));
         let Some(f) = folder else { return };
         let r = git::exec(&f, &["init", "-b", "main"]);
         match r {
+            Ok(_) if open.is_some() => self.switch_repo(&f),
             Ok(_) => self.open_repo(&f),
             Err(e) => self.error(e.message),
         }
@@ -3122,7 +3220,7 @@ impl App {
         if self.nav_exec(c) {
             return;
         }
-        let needs_repo = !matches!(c, Cmd::Palette | Cmd::OpenFolder | Cmd::OpenRecent | Cmd::NewWindow | Cmd::Clone | Cmd::Init | Cmd::ToggleOutput | Cmd::CloseEditor | Cmd::CloseOtherEditors | Cmd::CloseAllEditors | Cmd::KeepEditor | Cmd::PinEditor | Cmd::UnpinEditor | Cmd::NextEditor | Cmd::PrevEditor | Cmd::TogglePanelMax | Cmd::PanelRestore | Cmd::PanelFullWidth | Cmd::PanelFullHeight | Cmd::PanelFullScreen | Cmd::ToggleGraphSection | Cmd::ToggleBranchesSection | Cmd::ToggleTheme | Cmd::ToggleSidebar | Cmd::ShowExplorer | Cmd::ShowScm | Cmd::ToggleSidebarPos | Cmd::ToggleTreeView | Cmd::SearchToggleTree | Cmd::About | Cmd::ClearOutput | Cmd::ToggleInline | Cmd::ToggleCompact | Cmd::NextChange | Cmd::PrevChange | Cmd::ConfigureUser | Cmd::ToggleTerminal | Cmd::NewTerminal | Cmd::NewTerminalEditor | Cmd::ToggleEditorTerminal | Cmd::MoveTerminalToEditor | Cmd::MoveTerminalToPanel | Cmd::KillTerminal | Cmd::FocusNextTerminal | Cmd::FocusPrevTerminal | Cmd::RenameTerminal | Cmd::SelectShell | Cmd::ClearTerminal | Cmd::Find | Cmd::Replace | Cmd::FindNext | Cmd::FindPrev | Cmd::FindNextSel | Cmd::FindPrevSel | Cmd::ReplaceAll | Cmd::ToggleWordWrap | Cmd::AskBeforePublish | Cmd::AskBeforeSync | Cmd::AskBeforeSmartCommit);
+        let needs_repo = !matches!(c, Cmd::Palette | Cmd::OpenFolder | Cmd::OpenRecent | Cmd::NewWindow | Cmd::Clone | Cmd::Init | Cmd::SwitchRepo | Cmd::ToggleOutput | Cmd::CloseEditor | Cmd::CloseOtherEditors | Cmd::CloseAllEditors | Cmd::KeepEditor | Cmd::PinEditor | Cmd::UnpinEditor | Cmd::NextEditor | Cmd::PrevEditor | Cmd::TogglePanelMax | Cmd::PanelRestore | Cmd::PanelFullWidth | Cmd::PanelFullHeight | Cmd::PanelFullScreen | Cmd::ToggleGraphSection | Cmd::ToggleBranchesSection | Cmd::ToggleTheme | Cmd::ToggleSidebar | Cmd::ShowExplorer | Cmd::ShowScm | Cmd::ToggleSidebarPos | Cmd::ToggleTreeView | Cmd::SearchToggleTree | Cmd::About | Cmd::ClearOutput | Cmd::ToggleInline | Cmd::ToggleCompact | Cmd::NextChange | Cmd::PrevChange | Cmd::ConfigureUser | Cmd::ToggleTerminal | Cmd::NewTerminal | Cmd::NewTerminalEditor | Cmd::ToggleEditorTerminal | Cmd::MoveTerminalToEditor | Cmd::MoveTerminalToPanel | Cmd::KillTerminal | Cmd::FocusNextTerminal | Cmd::FocusPrevTerminal | Cmd::RenameTerminal | Cmd::SelectShell | Cmd::ClearTerminal | Cmd::Find | Cmd::Replace | Cmd::FindNext | Cmd::FindPrev | Cmd::FindNextSel | Cmd::FindPrevSel | Cmd::ReplaceAll | Cmd::ToggleWordWrap | Cmd::AskBeforePublish | Cmd::AskBeforeSync | Cmd::AskBeforeSmartCommit);
         // the editor tab commands work without a folder too
         let needs_repo = needs_repo && !matches!(c, Cmd::QuickOpenRecentEditor | Cmd::QuickOpenLeastRecentEditor | Cmd::ReopenClosedEditor);
         // the Explorer and the editor work in a folder without a repository too
@@ -3139,7 +3237,10 @@ impl App {
             // run by `scm_exec` above
             Cmd::CommitSignedOff | Cmd::CommitAllSignedOff | Cmd::CommitNoVerify | Cmd::CommitEmpty | Cmd::ToggleAutofetch | Cmd::ToggleInputValidation | Cmd::ToggleUntrackedSeparate | Cmd::ToggleBranchProtection | Cmd::StageAllUntracked | Cmd::DiscardAllUntracked => {}
             Cmd::Palette => self.palette(),
-            Cmd::Refresh => self.refresh(),
+            Cmd::Refresh => {
+                self.refresh();
+                self.discover_repos();
+            }
             Cmd::Commit => self.commit(false, false, 0),
             Cmd::CommitAmend => self.commit(true, false, 0),
             Cmd::CommitAll => self.commit(false, true, 0),
@@ -3200,6 +3301,7 @@ impl App {
             Cmd::NewWindow => self.new_window(None),
             Cmd::Clone => self.clone_repo(),
             Cmd::Init => self.init_repo(),
+            Cmd::SwitchRepo => self.pick_repo(),
             Cmd::OpenExplorer => {
                 if let Some(r) = self.folder() {
                     win::shell_open(&r.display().to_string());

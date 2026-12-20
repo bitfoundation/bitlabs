@@ -255,7 +255,7 @@ impl App {
             // the working tree state wins over the staged one, a conflict over both
             for g in [Group::Staged, Group::Changes, Group::Untracked, Group::Merge] {
                 for f in s.files.iter().filter(|f| f.group == g) {
-                    deco.insert(f.path.clone(), f.kind);
+                    deco.insert(self.folder_path(&f.path), f.kind);
                 }
             }
         }
@@ -274,7 +274,8 @@ impl App {
         // list the files again: they may have changed since the last time
         self.qo.gen += 1;
         self.qo.loading = true;
-        let (gen, tx, hwnd, repo) = (self.qo.gen, self.tx.clone(), self.hwnd as isize, self.repo.is_some());
+        // git lists the folder's files only when the repository holds the folder
+        let (gen, tx, hwnd, repo) = (self.qo.gen, self.tx.clone(), self.hwnd as isize, self.folder_in_repo());
         std::thread::spawn(move || {
             let files = list_files(&root, repo);
             let _ = tx.send(JobResult::Files { gen, root, files });
@@ -571,7 +572,7 @@ impl App {
         if self.in_other_group() {
             return;
         }
-        let Some(rel) = self.tabs.get(self.tab_active).and_then(|t| tab_file(&t.key)).map(String::from) else { return };
+        let Some(rel) = self.tabs.get(self.tab_active).and_then(|t| self.key_file(&t.key)) else { return };
         self.load_history();
         let h = &mut self.qo.history;
         if h.first() == Some(&rel) {

@@ -24,6 +24,9 @@ pub struct ClosedTab {
     key: String,
     /// The folder it belonged to (another folder's tabs are not reopened).
     root: Option<PathBuf>,
+    /// The active repository then: a change, commit or stash tab belongs to it, and isn't
+    /// reopened after Switch Repository (see `repos.rs`).
+    repo: Option<PathBuf>,
     /// Where it was in the strip.
     index: usize,
     pinned: bool,
@@ -496,7 +499,7 @@ impl App {
             .map(|&i| {
                 let (title, desc) = self.tab_title(i);
                 let key = self.tabs[i].key.clone();
-                let (desc, icon) = match (self.tab_view(i), key_path(&key)) {
+                let (desc, icon) = match (self.tab_view(i), self.key_file(&key)) {
                     (MainView::Terminal(_), _) => (String::new(), '\u{E756}'),
                     // a file's folder, like the editor picker of VS Code
                     (_, Some(p)) => (p.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default(), '\u{E8A5}'),
@@ -552,10 +555,10 @@ impl App {
         if !(key.starts_with("file:") || key.starts_with("change:") || commit.is_some()) {
             return;
         }
-        let root = self.folder();
+        let (root, repo) = (self.folder(), self.root());
         let stack = &mut self.reopen.stack;
         stack.retain(|c| c.key != key);
-        stack.push(ClosedTab { key, root, index: i, pinned, scroll, hscroll, cur, commit });
+        stack.push(ClosedTab { key, root, repo, index: i, pinned, scroll, hscroll, cur, commit });
         if stack.len() > CLOSED_MAX {
             stack.remove(0);
         }
@@ -565,9 +568,10 @@ impl App {
     /// where it was, with its scroll position and caret. Tabs that are open again already, or
     /// whose file is gone, are skipped.
     pub fn reopen_closed_editor(&mut self) {
-        let root = self.folder();
+        let (root, repo) = (self.folder(), self.root());
         while let Some(c) = self.reopen.stack.pop() {
-            if c.root != root || self.find_tab(&c.key).is_some() {
+            let other_repo = !c.key.starts_with("file:") && c.repo != repo;
+            if c.root != root || other_repo || self.find_tab(&c.key).is_some() {
                 continue;
             }
             if self.reopen_tab(&c) {
@@ -596,8 +600,8 @@ impl App {
                     true
                 }
                 // the change is gone (committed, discarded): the file itself, if it is still there
-                None if root.join(p).is_file() => {
-                    self.open_file_viewer(p.to_string(), pin);
+                None if root.join(self.folder_path(p)).is_file() => {
+                    self.open_file_viewer(self.folder_path(p), pin);
                     true
                 }
                 None => false,
@@ -682,11 +686,8 @@ impl App {
         let others = (0..n).any(|k| k != i && !self.tabs[k].pinned);
         let right = (i + 1..n).any(|k| !self.tabs[k].pinned);
         let any = self.tabs.iter().any(|t| !t.pinned);
-        let path = match self.tab_view(i) {
-            MainView::Diff(d) => Some(d.path.clone()),
-            MainView::File(f) => Some(f.path.clone()),
-            _ => None,
-        };
+        // as a path of the open folder (a diff's path is the repository's)
+        let path = self.view_file(self.tab_view(i));
         let mut v = vec![
             m.it(if pinned { "Close" } else { "Close\tCtrl+W" }, move |a| a.close_tab(i)),
             m.it_if("Close Others", others, move |a| a.close_other_tabs(i)),

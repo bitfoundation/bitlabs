@@ -912,7 +912,8 @@ impl App {
         let results: Vec<String> = self.srch.files.iter().map(|f| f.path.clone()).collect();
         let stamp = self.srch.stamp.replace(SystemTime::now());
         self.srch.updating = true;
-        let (gen, tx, hwnd, repo) = (self.srch.gen, self.tx.clone(), self.hwnd as isize, self.repo.is_some());
+        // git lists the folder's files only when the repository holds the folder
+        let (gen, tx, hwnd, repo) = (self.srch.gen, self.tx.clone(), self.hwnd as isize, self.folder_in_repo());
         std::thread::spawn(move || {
             let files = update(&root, repo, &q, names, tabs, &dirty, &results, stamp);
             let _ = tx.send(JobResult::SearchUpdate(SUpdate { gen, files }));
@@ -1051,7 +1052,7 @@ impl App {
         self.srch.stamp = Some(SystemTime::now());
         self.watch_changes(true);
         self.srch.running = true;
-        let (tx, hwnd, repo, current) = (self.tx.clone(), self.hwnd as isize, self.repo.is_some(), self.srch.current.clone());
+        let (tx, hwnd, repo, current) = (self.tx.clone(), self.hwnd as isize, self.folder_in_repo(), self.srch.current.clone());
         std::thread::spawn(move || {
             let (files, capped) = run(&root, repo, &q, &buffers, gen, &current);
             if current.load(Ordering::Relaxed) == gen {

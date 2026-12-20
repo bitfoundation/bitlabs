@@ -148,7 +148,9 @@ impl App {
                 self.qd.changes.clear();
             }
             self.qd.stale = false;
-            let (path, slot, hwnd) = (f.path.clone(), self.qd.slot.clone(), self.hwnd as isize);
+            // the file as a path of the repository (which may be in a parent folder or a subfolder)
+            let path = self.pmap.to_repo(&f.path).unwrap_or_default();
+            let (slot, hwnd) = (self.qd.slot.clone(), self.hwnd as isize);
             std::thread::spawn(move || {
                 // with the working tree's filters (line endings, LFS...), like the editor's text
                 let o = git::run(&root, &["cat-file", "--filters", &format!(":{path}")], None, true);
@@ -320,7 +322,8 @@ impl App {
         let MainView::File(f) = &self.view else { return };
         let text = staged_text(base, &f.lines, c, f.ed.crlf);
         let bytes = crate::editor::encode_text(&text, self.qd.enc);
-        let path = f.path.clone();
+        // git runs in the repository's root: its path, not the open folder's (see `repos.rs`)
+        let Some(path) = self.pmap.to_repo(&f.path) else { return };
         self.op(
             "Stage Change",
             move |root| {
