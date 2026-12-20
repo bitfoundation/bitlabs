@@ -567,7 +567,9 @@ mod tests {
             let p = std::env::temp_dir().join(format!("devdeck-repos-{}-{}", name, std::process::id()));
             let _ = std::fs::remove_dir_all(&p);
             std::fs::create_dir_all(&p).unwrap();
-            Temp(p)
+            // the real, long path: the temp folder may be a short (8.3) one, like
+            // `C:\Users\RUNNER~1\...` on CI, and the repositories are found with their long paths
+            Temp(real(&p))
         }
         fn repo(&self, rel: &str) -> PathBuf {
             let p = self.0.join(rel);
