@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.30.0
+
 ### Repositories of the open folder
 
 - Like VS Code, the open folder stays open while Source Control works on its repository, which may be in a parent
