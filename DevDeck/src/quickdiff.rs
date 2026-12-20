@@ -322,7 +322,8 @@ impl App {
         let MainView::File(f) = &self.view else { return };
         let text = staged_text(base, &f.lines, c, f.ed.crlf);
         let bytes = crate::editor::encode_text(&text, self.qd.enc);
-        let path = f.path.clone();
+        // git runs in the repository's root: its path, not the open folder's (see `repos.rs`)
+        let Some(path) = self.pmap.to_repo(&f.path) else { return };
         self.op(
             "Stage Change",
             move |root| {

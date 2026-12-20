@@ -24,6 +24,9 @@ pub struct ClosedTab {
     key: String,
     /// The folder it belonged to (another folder's tabs are not reopened).
     root: Option<PathBuf>,
+    /// The active repository then: a change, commit or stash tab belongs to it, and isn't
+    /// reopened after Switch Repository (see `repos.rs`).
+    repo: Option<PathBuf>,
     /// Where it was in the strip.
     index: usize,
     pinned: bool,
@@ -552,10 +555,10 @@ impl App {
         if !(key.starts_with("file:") || key.starts_with("change:") || commit.is_some()) {
             return;
         }
-        let root = self.folder();
+        let (root, repo) = (self.folder(), self.root());
         let stack = &mut self.reopen.stack;
         stack.retain(|c| c.key != key);
-        stack.push(ClosedTab { key, root, index: i, pinned, scroll, hscroll, cur, commit });
+        stack.push(ClosedTab { key, root, repo, index: i, pinned, scroll, hscroll, cur, commit });
         if stack.len() > CLOSED_MAX {
             stack.remove(0);
         }
@@ -565,9 +568,10 @@ impl App {
     /// where it was, with its scroll position and caret. Tabs that are open again already, or
     /// whose file is gone, are skipped.
     pub fn reopen_closed_editor(&mut self) {
-        let root = self.folder();
+        let (root, repo) = (self.folder(), self.root());
         while let Some(c) = self.reopen.stack.pop() {
-            if c.root != root || self.find_tab(&c.key).is_some() {
+            let other_repo = !c.key.starts_with("file:") && c.repo != repo;
+            if c.root != root || other_repo || self.find_tab(&c.key).is_some() {
                 continue;
             }
             if self.reopen_tab(&c) {

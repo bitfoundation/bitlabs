@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+
 use crate::app::{pi, post, App, JobResult, MainView, PickItem};
 use crate::git;
 
@@ -34,8 +36,13 @@ pub const SECTION_ROWS: usize = 6;
 /// `git status` processes run at a time for the overview of the repositories.
 const STAT_WORKERS: usize = 4;
 
-/// Window activations closer than this don't read the repositories' states again.
-const STAT_QUIET: Duration = Duration::from_secs(3);
+/// The least time between the end of a read of the repositories' states and the start of one
+/// that file changes or a window activation ask for: a build or `npm install` in the folder
+/// changes files all the time, and each read runs a `git status` in every repository.
+const STAT_QUIET: Duration = Duration::from_secs(5);
+
+/// Starts a read of the repositories' states that had to wait for `STAT_QUIET`.
+pub const TIMER_REPOS: usize = 42;
 
 /// What the overview of the repositories (the Repositories section, Switch Repository) shows of
 /// a repository: its branch, how many changes it has and how far it is from its upstream.
@@ -101,7 +108,10 @@ pub struct Stats {
     busy: bool,
     /// Asked again while a read was running: it reads again when it ends.
     again: bool,
+    /// When the last read ended.
     last: Option<Instant>,
+    /// `TIMER_REPOS` is set.
+    armed: bool,
 }
 
 /// The folders at most `depth` levels under `base` (`base` included) that have a `.git` folder
@@ -264,6 +274,7 @@ impl App {
     pub fn discover_repos(&mut self) {
         let Some(base) = self.workspace.clone() else { return };
         self.repos_gen += 1;
+        self.repos_busy = true;
         let gen = self.repos_gen;
         let tx = self.tx.clone();
         let hwnd = self.hwnd as isize;
@@ -278,6 +289,7 @@ impl App {
         if gen != self.repos_gen {
             return;
         }
+        self.repos_busy = false;
         let shown = self.repos_section();
         self.repos = repos;
         self.refresh_repo_stats();
@@ -313,7 +325,6 @@ impl App {
         let cur = self.root();
         let todo: VecDeque<PathBuf> = self.repos.iter().filter(|r| !cur.as_deref().is_some_and(|c| same(c, r))).cloned().collect();
         self.rstats.busy = true;
-        self.rstats.last = Some(Instant::now());
         let gen = self.rstats.gen;
         let tx = self.tx.clone();
         let hwnd = self.hwnd as isize;
@@ -335,11 +346,35 @@ impl App {
         });
     }
 
-    /// The window was activated: the repositories may have changed in other programs.
-    pub fn repo_stats_on_activate(&mut self) {
-        if self.rstats.last.is_none_or(|t| t.elapsed() >= STAT_QUIET) {
-            self.refresh_repo_stats();
+    /// Files of the folder changed, or the window was activated (the repositories may have
+    /// changed in other programs): reads the repositories' states again, at most once per
+    /// `STAT_QUIET` after the previous read; a later one waits for `TIMER_REPOS`.
+    pub fn repo_stats_soon(&mut self) {
+        if self.repos.len() < 2 {
+            return;
         }
+        if self.rstats.busy {
+            self.rstats.again = true;
+            return;
+        }
+        let wait = self.rstats.last.map(|t| STAT_QUIET.saturating_sub(t.elapsed())).unwrap_or_default();
+        if wait.is_zero() {
+            self.refresh_repo_stats();
+        } else if !self.rstats.armed {
+            self.rstats.armed = true;
+            unsafe {
+                SetTimer(self.hwnd, TIMER_REPOS, wait.as_millis().max(1) as u32, None);
+            }
+        }
+    }
+
+    /// `TIMER_REPOS`: the wait of `repo_stats_soon` is over.
+    pub fn repo_stats_timer(&mut self) {
+        unsafe {
+            KillTimer(self.hwnd, TIMER_REPOS);
+        }
+        self.rstats.armed = false;
+        self.refresh_repo_stats();
     }
 
     /// A repository's state, or the end of a read (`root` None).
@@ -355,8 +390,9 @@ impl App {
             }
             None => {
                 self.rstats.busy = false;
+                self.rstats.last = Some(Instant::now());
                 if std::mem::take(&mut self.rstats.again) {
-                    self.refresh_repo_stats();
+                    self.repo_stats_soon();
                 }
             }
         }
@@ -471,12 +507,17 @@ impl App {
             self.info("There are no available repositories. Open a folder first.");
             return;
         };
-        // searched again: repositories may have been cloned or deleted since
-        self.repos_gen += 1;
-        self.repos = discover(&base);
-        self.refresh_repo_stats();
+        // the repositories found so far, searched again in the background (not here: a big
+        // folder or a network share would freeze the window): some may have been cloned or
+        // deleted since
+        let searching = self.repos_busy;
+        self.discover_repos();
         if self.repos.is_empty() {
-            self.info(format!("No git repositories were found in '{}' or its parent folders.", base.display()));
+            if searching {
+                self.info(format!("Searching for git repositories in '{}'...", base.display()));
+            } else {
+                self.info(format!("No git repositories were found in '{}' or its parent folders.", base.display()));
+            }
             return;
         }
         let cur = self.root();
@@ -697,6 +738,25 @@ mod tests {
         assert_eq!(m.to_repo("inner/src/x.rs").as_deref(), Some("src/x.rs"));
         assert_eq!(m.to_repo("dir/y.rs"), None);
         assert_eq!(m.to_repo("innerx/y.rs"), None);
+    }
+
+    #[test]
+    fn discovers_a_folder_opened_through_a_junction_once() {
+        use std::os::windows::process::CommandExt;
+        let t = Temp::new("junction");
+        let top = t.repo("top");
+        t.repo("top/inner");
+        let link = t.0.join("link");
+        // a junction needs no rights, unlike a symbolic link
+        let ok = std::process::Command::new("cmd").raw_arg(format!("/c mklink /J \"{}\" \"{}\"", link.display(), top.display())).output().is_ok_and(|o| o.status.success());
+        if !ok {
+            return;
+        }
+        // git and the folder walk both give the junction's target: each repository once
+        let found = discover(&link);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(same(&found[0], &top), "{found:?}");
+        assert!(same(&found[1], &top.join("inner")), "{found:?}");
     }
 
     #[test]

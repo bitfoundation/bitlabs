@@ -157,7 +157,8 @@ pub fn simplify(p: PathBuf) -> PathBuf {
 /// Resolved target of a command line path.
 #[derive(Debug, PartialEq)]
 pub struct Target {
-    /// Folder to open (the repository is discovered from it).
+    /// Folder to open (the repository is discovered from it); for a file, its repository's
+    /// root (or its own folder when it isn't in one).
     pub folder: PathBuf,
     /// File inside the folder whose changes should be shown, if a file was given.
     pub file: Option<PathBuf>,
@@ -170,7 +171,9 @@ pub fn resolve(arg: &str, cwd: &Path) -> Result<Target, String> {
     // into its UNC / real path, which cmd can't start in and the recent list doesn't match
     let abs = std::path::absolute(&abs).ok().filter(|p| p.exists()).map(simplify).ok_or_else(|| format!("Path '{}' does not exist.", abs.display()))?;
     if abs.is_file() {
-        let folder = abs.parent().map(Path::to_path_buf).unwrap_or_else(|| abs.clone());
+        // a file opens its repository (its changes are shown), else its own folder
+        let dir = abs.parent().map(Path::to_path_buf).unwrap_or_else(|| abs.clone());
+        let folder = crate::git::toplevel(&dir).unwrap_or(dir);
         return Ok(Target { folder, file: Some(abs) });
     }
     // the .git folder itself (or something inside it) -> its working tree
@@ -353,6 +356,22 @@ mod tests {
         assert_eq!(t.folder, canon.join("src"));
         assert_eq!(t.file, Some(canon.join("src").join("a.txt")));
         assert!(resolve("missing", &root).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn opens_the_repository_of_a_file() {
+        let root = std::env::temp_dir().join(format!("devdeck-cli-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src").join("ui")).unwrap();
+        crate::git::exec(&root, &["init", "-q"]).unwrap();
+        std::fs::write(root.join("src").join("ui").join("b.rs"), "x").unwrap();
+        let t = resolve("src\\ui\\b.rs", &root).unwrap();
+        // the repository's root (as git gives it), not the file's folder
+        let top = crate::git::toplevel(&root).unwrap();
+        assert_eq!(t.folder, top);
+        assert!(crate::repos::same(&t.folder, &std::fs::canonicalize(&root).map(simplify).unwrap()), "{t:?}");
+        assert_eq!(t.file, Some(root.join("src").join("ui").join("b.rs")));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

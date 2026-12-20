@@ -865,6 +865,8 @@ pub struct App {
     /// The repositories found for `workspace`, and the generation of the latest search.
     pub repos: Vec<PathBuf>,
     pub repos_gen: u64,
+    /// A search for `repos` is running.
+    pub repos_busy: bool,
     /// The states of the repositories in `repos` (branch, change count), for their overview.
     pub rstats: crate::repos::Stats,
     /// The open folder has no repository of its own: the first one found in its subfolders
@@ -1046,6 +1048,7 @@ impl App {
             workspace: None,
             repos: Vec::new(),
             repos_gen: 0,
+            repos_busy: false,
             rstats: Default::default(),
             repo_auto: false,
             pmap: Default::default(),
@@ -1165,13 +1168,12 @@ impl App {
         self.repo = None;
         // nothing of the previous folder may stay: its rows index into a status that is gone
         self.reset_repo_state();
+        // ... not its file or diff either (`open_non_repo` may show a message instead)
+        self.view = MainView::Empty;
         self.st.add_recent(&folder.display().to_string());
         self.st.save();
         match git::toplevel_or_err(folder) {
-            Ok(root) => {
-                self.view = MainView::Empty;
-                self.activate_repo(root);
-            }
+            Ok(root) => self.activate_repo(root),
             Err(why) => self.open_non_repo(folder, &why),
         }
         // the repositories of the folder are searched in the background meanwhile
@@ -2414,8 +2416,9 @@ impl App {
     pub fn resolve_conflict(&mut self, line: usize, which: u8) {
         let MainView::File(f) = &self.view else { return };
         let (fpath, change) = (f.path.clone(), f.change.clone());
-        let Some(root) = self.root() else { return };
-        let path = root.join(&fpath);
+        // a file view's path is the open folder's (see `repos.rs`)
+        let Some(dir) = self.folder() else { return };
+        let path = dir.join(&fpath);
         let bytes = match std::fs::read(&path) {
             Ok(b) => b,
             Err(e) => {

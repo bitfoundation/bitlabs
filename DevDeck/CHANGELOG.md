@@ -17,8 +17,8 @@
 - A *Repositories* section above Changes (VS Code's Source Control Repositories view) lists the repositories when
   there are several: each with its branch, its number of changes and its incoming / outgoing commits; the active one
   is selected, a click makes another one active, and a last row opens the others when there are more than 6. The
-  states are read in the background (4 `git status` at a time) when files of the folder change, when the window is
-  activated and on `F5`. *Git: Switch Repository...* shows them too.
+  states are read in the background (4 `git status` at a time) when files of the folder change and when the window
+  is activated (at most every 5 seconds), and on `F5`. *Git: Switch Repository...* shows them too.
 - The Explorer shows the git decorations and the ignored files of a repository in a parent folder or a subfolder;
   the quick diff markers of the editor and *Open Changes* of the Explorer work with it too.
 - The recent folders list the folder that was opened (it was the repository's root), and the window title names the
