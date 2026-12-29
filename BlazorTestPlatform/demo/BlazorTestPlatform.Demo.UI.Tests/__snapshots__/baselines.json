@@ -2,23 +2,23 @@
   "$comment": "Renderer that produced the committed baselines, per browser-platform. Maintained by BlazorTestPlatform; regenerate baselines instead of editing it.",
   "renderers": {
     "chromium-linux": {
-      "playwright": "1.65.1",
-      "browserVersion": "159.0.8154.6"
+      "playwright": "1.66.1",
+      "browserVersion": "161.0.8219.4"
     },
     "chromium-win32": {
       "playwright": "1.65.1",
       "browserVersion": "159.0.8154.6"
     },
     "firefox-linux": {
-      "playwright": "1.65.1",
-      "browserVersion": "159.0"
+      "playwright": "1.66.1",
+      "browserVersion": "162.0.1"
     },
     "firefox-win32": {
       "playwright": "1.65.1",
       "browserVersion": "159.0"
     },
     "webkit-linux": {
-      "playwright": "1.65.1",
+      "playwright": "1.66.1",
       "browserVersion": "27.2"
     },
     "webkit-win32": {

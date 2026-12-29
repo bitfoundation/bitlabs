@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <!-- The ASP.NET Core packages ship one framework each: 10.0.x for net10.0, 11.0.x for net11.0. -->
-    <AspNetCorePackageVersion>10.0.15</AspNetCorePackageVersion>
+    <AspNetCorePackageVersion>10.0.16</AspNetCorePackageVersion>
     <AspNetCorePackageVersion Condition="'$(TargetFramework)' == 'net11.0'">11.0.0</AspNetCorePackageVersion>
   </PropertyGroup>
 
@@ -17,7 +17,7 @@
     <PackageVersion Include="Microsoft.Extensions.Http" Version="$(AspNetCorePackageVersion)" />
     <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="$(AspNetCorePackageVersion)" />
     <!-- btp mcp (the tool is net10.0 only). -->
-    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.16" />
     <PackageVersion Include="ModelContextProtocol" Version="2.4.0" />
   </ItemGroup>
 
