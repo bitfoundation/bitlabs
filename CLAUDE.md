@@ -19,7 +19,7 @@ project must follow them from its first commit.
 2. Every project folder has its own `README.md`, `LICENSE`, `.gitignore` and `.editorconfig` (`root = true`), and a
    `CHANGELOG.md` with an `## Unreleased` section. Base a new `.editorconfig` on an existing one of the same stack
    (for .NET, [`BlazorTestPlatform/.editorconfig`](BlazorTestPlatform/.editorconfig) without its project-specific
-   diagnostic suppressions; for Rust, [`DevDeck/.editorconfig`](DevDeck/.editorconfig)).
+   diagnostic suppressions; for Rust, [DevDeck's](https://github.com/LBF-Tools/DevDeck/blob/main/.editorconfig)).
 3. There are no repository-wide build files (`Directory.Build.props`, `Directory.Packages.props`, `global.json`): each
    project has its own.
 
@@ -53,5 +53,5 @@ project must follow them from its first commit.
 ## Commits
 
 8. Commit messages use conventional commits scoped to the project with a short lowercase name, as in
-   `feat(devdeck): ...`, `feat(profiler): ...`, `feat(testplatform): ...` or `feat(dotnetquery): ...`; changes to
+   `feat(profiler): ...`, `feat(testplatform): ...` or `feat(dotnetquery): ...`; changes to
    `.github/` alone use `github`.
