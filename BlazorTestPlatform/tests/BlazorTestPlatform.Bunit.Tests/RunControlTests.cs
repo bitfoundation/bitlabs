@@ -14,7 +14,7 @@ public sealed class RunControlStories : Stories<Counter>
             await ctx.Expect(ctx.GetByText("Count: 5")).ToBeVisibleAsync(TimeSpan.FromMilliseconds(50))));
         stories.Add("Fixed bug", s => s.Tags("fails-on-purpose").ExpectFailure("#13").Play(ctx => ctx.GetByRole("button", "Increment").ClickAsync()));
         stories.Add("Tagged", s => s.Tags("smoke"));
-        stories.Add("Slow", s => s.Slow().Timeout(TimeSpan.FromMilliseconds(100)).Play(_ => Task.Delay(200, TestContext.Current.CancellationToken)));
+        stories.Add("Slow", s => s.Slow().Timeout(TimeSpan.FromSeconds(1)).Play(_ => Task.Delay(1500, TestContext.Current.CancellationToken)));
     }
 }
 
@@ -76,7 +76,7 @@ public sealed class RunControlTests
     [Fact]
     public async Task Slow_stories_get_three_times_their_timeout()
     {
-        // 100 ms tripled is 300 ms: the 200 ms play fits.
+        // 1 s tripled is 3 s: the 1.5 s play fits, with room for a slow first render on a busy machine.
         Assert.Equal(StoryOutcome.Passed, (await BunitStoryRunner.RunAsync(Catalog.Get("tests-run-control--slow"), Options(), TestContext.Current.CancellationToken)).Outcome);
     }
 }

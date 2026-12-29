@@ -15,6 +15,12 @@
   workflow (`.github/workflows/blazortestplatform-baselines.yml`), and the Playwright Dependabot updates come from the
   repository's `.github/dependabot.yml`.
 
+### Playwright 1.66, ASP.NET Core 10.0.16
+
+* **Security**: the `net10.0` ASP.NET Core packages and `Microsoft.Extensions.Hosting` move to 10.0.16 (10.0.15 has a high-severity advisory, GHSA-rqwp-67g9-2w53).
+* **Playwright 1.66.1** (Chromium 161, Firefox 162). Re-rendering in `mcr.microsoft.com/playwright/dotnet:v1.66.1-noble` changed no Linux baseline; `baselines.json` records the new renderer.
+* **Fixed**: `ToBeInViewportAsync(ratio)` describes its percentage the same way on every machine (`50%`); it followed the current culture (`50 %` under the invariant culture of the CI image).
+
 ### Fifth pass: Playwright 1.65, locator hints, package alignment
 
 From a survey of releases since the fourth pass (`reports/Gap analysis, fifth pass.md`).

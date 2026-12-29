@@ -224,8 +224,8 @@ public sealed class LocatorAssertions
     {
         ArgumentOutOfRangeException.ThrowIfNegative(ratio);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(ratio, 1);
-        return MeasuredAsync(ratio > 0 ? $"to be in the viewport (at least {ratio:P0})" : "to be in the viewport", DriverCapabilities.Layout, null, null,
-            m => (ratio > 0 ? m.ViewportRatio >= ratio : m.ViewportRatio > 0, string.Create(CultureInfo.InvariantCulture, $"{m.ViewportRatio:P0} in the viewport")), timeout);
+        return MeasuredAsync(ratio > 0 ? string.Create(CultureInfo.InvariantCulture, $"to be in the viewport (at least {ratio * 100:0}%)") : "to be in the viewport", DriverCapabilities.Layout, null, null,
+            m => (ratio > 0 ? m.ViewportRatio >= ratio : m.ViewportRatio > 0, string.Create(CultureInfo.InvariantCulture, $"{m.ViewportRatio * 100:0}% in the viewport")), timeout);
     }
 
     // background-color, backgroundColor and --custom-property all reach getComputedStyle(...).getPropertyValue in kebab-case.
