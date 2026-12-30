@@ -1,0 +1,146 @@
+name: BlazorWorkbench release
+
+# Publishes the NuGet packages for a version tag (v-1.2.3-blazorworkbench or v-1.2.3-preview.1-blazorworkbench).
+# Release tags name the project, so tags of other bitlabs projects never start this workflow. Nothing runs on ordinary pushes.
+# Requirements before the first release:
+#   - a repository secret NUGET_API_KEY (an API key scoped to the BlazorWorkbench.* package ids), and
+#   - an environment named "nuget" with required reviewers, so that every push to nuget.org is approved by a person.
+# Optional secrets for package signing: SIGNING_CERTIFICATE (base64 PFX) and SIGNING_CERTIFICATE_PASSWORD.
+on:
+  push:
+    tags: ['v-*-blazorworkbench']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to build (dry run; nothing is published)
+        required: true
+        default: 0.0.0-dryrun
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: BlazorWorkbench
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  HAS_SIGNING_CERTIFICATE: ${{ secrets.SIGNING_CERTIFICATE != '' }}
+
+jobs:
+  build:
+    # Windows: BlazorWorkbench.Maui targets Android, iOS, Mac Catalyst and Windows, and the hybrid tests need WebView2.
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Paths of `uses:` steps are relative to the repository root, not to the default working directory.
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: BlazorWorkbench/global.json
+
+      - name: Determine version
+        id: version
+        shell: bash
+        # The input goes through the environment, never into the script text, so it cannot inject shell code.
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then v="$INPUT_VERSION"; else v="${GITHUB_REF_NAME#v-}"; v="${v%-blazorworkbench}"; fi
+          echo "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' || { echo "Invalid version '$v'"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Install the .NET MAUI workload
+        run: dotnet workload install maui
+
+      - name: Open the WebView2 DevTools port of the hybrid demo
+        # The runner is elevated, and WebView2 Runtime 150+ ignores WEBVIEW2_* variables for elevated apps; the HKLM policy
+        # still applies. See docs/hybrid.md#elevated-processes-and-ci-runners.
+        run: |
+          reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v BlazorWorkbench.Demo.Maui.exe /t REG_SZ /d "--remote-debugging-port=9333" /f
+          "BLAZOR_WORKBENCH_CDP_PORT=9333" >> $env:GITHUB_ENV
+
+      # bash stops at the first failing command; pwsh (the Windows default) only reports the last one.
+      - name: Build and test
+        shell: bash
+        run: |
+          dotnet build BlazorWorkbench.slnx -c Debug
+          dotnet run --project src/BlazorWorkbench.Cli --no-build -- install-browsers
+          dotnet test BlazorWorkbench.slnx --no-build
+
+      - name: Vulnerability audit
+        shell: bash
+        run: |
+          dotnet list BlazorWorkbench.slnx package --vulnerable --include-transitive | tee vulnerabilities.txt
+          ! grep -q "has the following vulnerable packages" vulnerabilities.txt
+
+      - name: Pack
+        run: dotnet pack BlazorWorkbench.slnx -c Release -o artifacts/packages -p:Version=${{ steps.version.outputs.version }}
+
+      - name: Generate SBOM (SPDX)
+        shell: bash
+        run: |
+          curl -sSL -o sbom-tool.exe https://github.com/microsoft/sbom-tool/releases/latest/download/sbom-tool-win-x64.exe
+          ./sbom-tool.exe generate -b artifacts/packages -bc . -pn BlazorWorkbench -pv "${{ steps.version.outputs.version }}" \
+            -ps "Bit Foundation" -nsb https://github.com/bitfoundation/bitlabs/tree/main/BlazorWorkbench -V Warning
+
+      - name: Sign packages
+        if: env.HAS_SIGNING_CERTIFICATE == 'true'
+        env:
+          SIGNING_CERTIFICATE: ${{ secrets.SIGNING_CERTIFICATE }}
+          SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.SIGNING_CERTIFICATE_PASSWORD }}
+        shell: bash
+        run: |
+          echo "$SIGNING_CERTIFICATE" | base64 -d > cert.pfx
+          dotnet nuget sign "artifacts/packages/*.nupkg" --certificate-path cert.pfx --certificate-password "$SIGNING_CERTIFICATE_PASSWORD" \
+            --timestamper http://timestamp.digicert.com
+          rm cert.pfx
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blazorworkbench-release
+          path: BlazorWorkbench/artifacts/packages
+
+  github-release:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: blazorworkbench-release
+          path: BlazorWorkbench/artifacts/packages
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          flags="--generate-notes"
+          case "$VERSION" in *-*) flags="$flags --prerelease";; esac
+          gh release create "v-$VERSION-blazorworkbench" artifacts/packages/*.nupkg artifacts/packages/*.snupkg \
+            artifacts/packages/_manifest/spdx_2.2/*.json --title "BlazorWorkbench v$VERSION" $flags
+
+  nuget:
+    if: github.event_name == 'push'
+    needs: [build, github-release]
+    runs-on: ubuntu-latest
+    environment: nuget
+    steps:
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/download-artifact@v4
+        with:
+          name: blazorworkbench-release
+          path: BlazorWorkbench/artifacts/packages
+      - name: Push to nuget.org
+        run: dotnet nuget push "artifacts/packages/*.nupkg" --api-key "${{ secrets.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate

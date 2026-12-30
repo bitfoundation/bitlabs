@@ -1,0 +1,12 @@
+{
+  "project": "demo/BlazorWorkbench.Demo/BlazorWorkbench.Demo.csproj",
+  "baselines": "demo/BlazorWorkbench.Demo/baselines",
+  "output": "artifacts/workbench",
+  "browser": "chromium",
+  "viewports": ["laptop"],
+  "themes": ["light"],
+  "workers": 4,
+  "timeoutSeconds": 30,
+  "visual": { "threshold": 0.1, "maxDiffPixelRatio": 0 },
+  "accessibility": { "failOn": "serious" }
+}

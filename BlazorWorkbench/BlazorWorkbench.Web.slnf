@@ -1,0 +1,28 @@
+{
+  "solution": {
+    "path": "BlazorWorkbench.slnx",
+    "projects": [
+      "src\\BlazorWorkbench.Core\\BlazorWorkbench.Core.csproj",
+      "src\\BlazorWorkbench.Components\\BlazorWorkbench.Components.csproj",
+      "src\\BlazorWorkbench.Hosting\\BlazorWorkbench.Hosting.csproj",
+      "src\\BlazorWorkbench.Testing\\BlazorWorkbench.Testing.csproj",
+      "src\\BlazorWorkbench.Cli\\BlazorWorkbench.Cli.csproj",
+      "src\\BlazorWorkbench.Testing.Bunit\\BlazorWorkbench.Testing.Bunit.csproj",
+      "src\\BlazorWorkbench.WebAssembly\\BlazorWorkbench.WebAssembly.csproj",
+      "src\\BlazorWorkbench.Hybrid\\BlazorWorkbench.Hybrid.csproj",
+      "src\\BlazorWorkbench.Maui.Essentials\\BlazorWorkbench.Maui.Essentials.csproj",
+      "src\\BlazorWorkbench.Templates\\BlazorWorkbench.Templates.csproj",
+      "demo\\BlazorWorkbench.Demo.Components\\BlazorWorkbench.Demo.Components.csproj",
+      "demo\\BlazorWorkbench.Demo\\BlazorWorkbench.Demo.csproj",
+      "demo\\BlazorWorkbench.Demo.Wasm\\BlazorWorkbench.Demo.Wasm.csproj",
+      "demo\\BlazorWorkbench.Demo.Wasm.Client\\BlazorWorkbench.Demo.Wasm.Client.csproj",
+      "demo\\BlazorWorkbench.Demo.Components.Tests\\BlazorWorkbench.Demo.Components.Tests.csproj",
+      "tests\\BlazorWorkbench.Core.Tests\\BlazorWorkbench.Core.Tests.csproj",
+      "tests\\BlazorWorkbench.Components.Tests\\BlazorWorkbench.Components.Tests.csproj",
+      "tests\\BlazorWorkbench.Hybrid.Tests\\BlazorWorkbench.Hybrid.Tests.csproj",
+      "tests\\BlazorWorkbench.Testing.Tests\\BlazorWorkbench.Testing.Tests.csproj",
+      "tests\\BlazorWorkbench.Cli.Tests\\BlazorWorkbench.Cli.Tests.csproj",
+      "tests\\BlazorWorkbench.E2E.Tests\\BlazorWorkbench.E2E.Tests.csproj"
+    ]
+  }
+}

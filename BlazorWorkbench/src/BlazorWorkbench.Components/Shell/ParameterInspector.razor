@@ -1,0 +1,450 @@
+@using System.Reflection
+@inject WorkbenchCatalogAccessor Catalogs
+
+<div class="wb-inspector">
+    <div class="wb-inspector-actions">
+        <span class="wb-muted wb-small">Changes are applied live and kept in the URL. They are not saved to the scenario until you export them from the Code tab.</span>
+        <button type="button" class="wb-button" @onclick="ResetAll" disabled="@(Overrides.Count == 0)">Reset all</button>
+    </div>
+    <table class="wb-table wb-params">
+        <thead>
+            <tr><th scope="col">Parameter</th><th scope="col">Value</th><th scope="col">Source</th><th scope="col"><span class="wb-visually-hidden">Actions</span></th></tr>
+        </thead>
+        <tbody>
+            @{ string? group = null; }
+            @foreach (var p in Parameters)
+            {
+                var id = $"wb-param-{p.Name}";
+                var error = _errors.GetValueOrDefault(p.Name) ?? ArgErrors.GetValueOrDefault(p.Name);
+                if (HasGroups && p.Group != group)
+                {
+                    group = p.Group;
+                    <tr class="wb-param-group"><th scope="rowgroup" colspan="4">@(group ?? "Other")</th></tr>
+                }
+                <tr class="@(error is null ? "" : "wb-row-error") @(p.IsHidden ? "wb-param-hidden" : "")">
+                    <th scope="row">
+                        <label for="@id" class="wb-param-name">@(p.DisplayName ?? p.Name)</label>
+                        @if (p.DisplayName is not null && p.DisplayName != p.Name) { <code class="wb-muted wb-small">@p.Name</code> }
+                        @if (p.IsRequired) { <span class="wb-badge wb-badge-required" title="[EditorRequired]">required</span> }
+                        @if (p.IsObsolete) { <span class="wb-badge" title="@p.ObsoleteMessage">obsolete</span> }
+                        <div class="wb-type"><code>@p.TypeName</code></div>
+                        @if (p.Summary is { } summary) { <div class="wb-muted wb-small">@summary</div> }
+                    </th>
+                    <td>
+                        @RenderEditor(p, id)
+                        @if (error is not null) { <div class="wb-error" role="alert" id="@($"{id}-error")">@error</div> }
+                    </td>
+                    <td><span class="wb-source wb-source-@SourceOf(p).ToLowerInvariant()">@SourceOf(p)</span></td>
+                    <td>
+                        @if (Overrides.ContainsKey(p.Name))
+                        {
+                            <button type="button" class="wb-button wb-button-small" @onclick="() => Remove(p.Name)" aria-label="@($"Reset {p.Name}")">Reset</button>
+                        }
+                        @if (p.IsNullable && p.Editor is not (EditorKind.Callback or EditorKind.Unsupported) && !IsNull(p))
+                        {
+                            <button type="button" class="wb-button wb-button-small" @onclick="() => Set(p.Name, ArgOverride.Null)" aria-label="@($"Set {p.Name} to null")">null</button>
+                        }
+                        @if (!p.IsRequired && p.Editor is not (EditorKind.Callback or EditorKind.Unsupported) && Scenario.FindParameter(p.Name) is not null && !(Overrides.GetValueOrDefault(p.Name)?.Kind == ArgKind.Unset))
+                        {
+                            <button type="button" class="wb-button wb-button-small" @onclick="() => Set(p.Name, ArgOverride.Unset)" title="Do not supply the parameter (use the component default)">unset</button>
+                        }
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+    @if (Parameters.Count == 0 && HiddenCount == 0)
+    {
+        <p class="wb-empty">@Component.Metadata.Name has no parameters.</p>
+    }
+    @if (HiddenCount > 0)
+    {
+        <button type="button" class="wb-button wb-button-small" aria-pressed="@(_showHidden ? "true" : "false")" @onclick="() => _showHidden = !_showHidden"
+                title="Parameters marked [EditorBrowsable(Never)] or [Browsable(false)]">
+            @(_showHidden ? "Hide" : "Show") @HiddenCount hidden parameter@(HiddenCount == 1 ? "" : "s")
+        </button>
+    }
+</div>
+
+@code {
+    private readonly Dictionary<string, string> _errors = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _drafts = new(StringComparer.Ordinal);
+
+    [Parameter, EditorRequired] public ComponentEntry Component { get; set; } = default!;
+    [Parameter, EditorRequired] public ScenarioDefinition Scenario { get; set; } = default!;
+    [Parameter, EditorRequired] public Dictionary<string, ArgOverride> Overrides { get; set; } = default!;
+    [Parameter] public IReadOnlyDictionary<string, string> ArgErrors { get; set; } = new Dictionary<string, string>();
+    [Parameter] public IReadOnlyDictionary<string, int> CallbackCounts { get; set; } = new Dictionary<string, int>();
+    [Parameter] public EventCallback<Dictionary<string, ArgOverride>> OverridesChanged { get; set; }
+
+    private bool _showHidden;
+
+    private IEnumerable<ParameterDescriptor> Editable =>
+        Component.Metadata.Parameters.Where(p => p.Kind is not (ParameterKind.Cascading or ParameterKind.Expression));
+
+    // A hidden parameter the scenario or the URL sets stays visible: its value matters for what is on screen.
+    private bool IsShown(ParameterDescriptor p) => !p.IsHidden || _showHidden || Overrides.ContainsKey(p.Name) || Scenario.FindParameter(p.Name) is not null;
+
+    private int HiddenCount => Editable.Count(p => p.IsHidden && (_showHidden || !IsShown(p)));
+
+    private bool HasGroups => Editable.Any(p => p.Group is not null);
+
+    /// <summary>
+    /// Parameters in inspector order: by section (<c>[Display(GroupName)]</c>, <c>[Category]</c>; sections in the order of
+    /// their first parameter, ungrouped last), then <c>[Display(Order)]</c>, then the reader's order (required first, by name).
+    /// </summary>
+    private IReadOnlyList<ParameterDescriptor> Parameters
+    {
+        get
+        {
+            var shown = Editable.Where(IsShown).Select((p, i) => (p, i)).ToList();
+            var groupRank = shown.Where(x => x.p.Group is not null)
+                .GroupBy(x => x.p.Group!, StringComparer.Ordinal)
+                .Select(g => (g.Key, Rank: g.Min(x => (x.p.Order ?? int.MaxValue, x.i))))
+                .OrderBy(g => g.Rank)
+                .Select((g, n) => (g.Key, n))
+                .ToDictionary(g => g.Key, g => g.n, StringComparer.Ordinal);
+            return shown
+                .OrderBy(x => x.p.Group is { } g ? groupRank[g] : int.MaxValue)
+                .ThenBy(x => x.p.Order ?? int.MaxValue)
+                .ThenBy(x => x.i)
+                .Select(x => x.p)
+                .ToList();
+        }
+    }
+
+    private IEnumerable<FixtureDefinition> FixturesFor(ParameterDescriptor p) =>
+        Scenario.Fixtures.Where(f => p.Type.IsAssignableFrom(f.ValueType));
+
+    private string SourceOf(ParameterDescriptor p)
+    {
+        if (Overrides.TryGetValue(p.Name, out var o))
+            return o.Kind switch { ArgKind.Unset => "Default", ArgKind.Fixture => "Fixture", _ => "Override" };
+        if (p.Kind == ParameterKind.EventCallback && Scenario.FindParameter(p.Name) is null) return "Logged";
+        return Scenario.FindParameter(p.Name) is not null ? "Scenario" : "Default";
+    }
+
+    private bool IsNull(ParameterDescriptor p) =>
+        Overrides.TryGetValue(p.Name, out var o) ? o.Kind == ArgKind.Null :
+        Scenario.FindParameter(p.Name) is { Kind: ParameterValueKind.Literal, Value: null };
+
+    /// <summary>Current value as editor text (null when the value is null or not representable).</summary>
+    private string? CurrentText(ParameterDescriptor p)
+    {
+        if (_drafts.TryGetValue(p.Name, out var draft))
+            return draft;
+        if (Overrides.TryGetValue(p.Name, out var o))
+        {
+            return o.Kind switch
+            {
+                ArgKind.Value when o.Value is { } v => v.ValueKind == JsonValueKind.String ? v.GetString() : v.GetRawText(),
+                ArgKind.Unset => p.HasDefaultValue ? TextOf(p.DefaultValue) : null,
+                _ => null,
+            };
+        }
+
+        return Scenario.FindParameter(p.Name) switch
+        {
+            { Kind: ParameterValueKind.Literal } a => TextOf(a.Value),
+            { Kind: ParameterValueKind.Text } a => a.Value as string,
+            null when p.HasDefaultValue => TextOf(p.DefaultValue),
+            _ => null,
+        };
+    }
+
+    private static string? TextOf(object? value) =>
+        value is not null && ParameterValueConverter.TrySerialize(value, out var json)
+            ? json.ValueKind == JsonValueKind.String ? json.GetString() : json.GetRawText()
+            : null;
+
+    private RenderFragment RenderEditor(ParameterDescriptor p, string id) => __builder =>
+    {
+        var text = CurrentText(p);
+        var describedBy = _errors.ContainsKey(p.Name) || ArgErrors.ContainsKey(p.Name) ? $"{id}-error" : null;
+        var scenarioValue = Scenario.FindParameter(p.Name);
+        var fixtures = FixturesFor(p).ToList();
+        // Named fixtures come first for complex types; JSON stays available below them.
+        var editor = p.Editor is EditorKind.Unsupported or EditorKind.Json && fixtures.Count > 0 ? EditorKind.Fixture : p.Editor;
+        var nullType = Nullable.GetUnderlyingType(p.Type);
+        var isNull = IsNull(p);
+
+        switch (editor)
+        {
+            case EditorKind.Boolean when nullType is null && !isNull:
+                <input id="@id" type="checkbox" checked="@(text == "true")" aria-describedby="@describedBy"
+                       @onchange="e => SetJson(p, JsonSerializer.SerializeToElement(e.Value is true))" />
+                break;
+            case EditorKind.Boolean:
+                <select id="@id" aria-describedby="@describedBy" @onchange="e => OnSelect(p, e.Value as string)">
+                    <option value="$null" selected="@isNull">null</option>
+                    <option value="true" selected="@(!isNull && text == "true")">true</option>
+                    <option value="false" selected="@(!isNull && text == "false")">false</option>
+                </select>
+                break;
+            case EditorKind.Enum:
+                <select id="@id" aria-describedby="@describedBy" @onchange="e => OnSelect(p, e.Value as string)">
+                    @if (p.IsNullable) { <option value="$null" selected="@isNull">null</option> }
+                    @if (text is null && !isNull) { <option value="" selected>(component default)</option> }
+                    @foreach (var name in p.EnumValues)
+                    {
+                        <option value="@name" selected="@(!isNull && name == text)">@name</option>
+                    }
+                </select>
+                break;
+            case EditorKind.FlagsEnum:
+                var selected = (text ?? "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).ToHashSet();
+                <fieldset class="wb-flags" id="@id" aria-describedby="@describedBy">
+                    <legend class="wb-visually-hidden">@p.Name</legend>
+                    @foreach (var name in p.EnumValues)
+                    {
+                        <label><input type="checkbox" checked="@selected.Contains(name)" @onchange="e => ToggleFlag(p, selected, name, e.Value is true)" /> @name</label>
+                    }
+                </fieldset>
+                break;
+            case EditorKind.MultilineText:
+                <textarea id="@id" rows="2" aria-describedby="@describedBy" placeholder="@(isNull ? "null" : scenarioValue?.Kind == ParameterValueKind.Factory ? scenarioValue.Display : "")"
+                          @onchange="e => OnText(p, e.Value as string)">@text</textarea>
+                break;
+            case EditorKind.Text:
+            case EditorKind.Guid:
+            case EditorKind.TimeSpan:
+                <input id="@id" type="text" value="@text" placeholder="@(isNull ? "null" : PlaceholderFor(p))" aria-describedby="@describedBy"
+                       maxlength="@p.MaxLength" @onchange="e => OnText(p, e.Value as string)" />
+                break;
+            case EditorKind.Color:
+                <span class="wb-color-editor">
+                    <input type="color" value="@(IsHexColor(text) ? text : "#000000")" aria-label="@($"{p.DisplayName ?? p.Name} color picker")"
+                           @onchange="e => OnText(p, e.Value as string)" />
+                    <input id="@id" type="text" value="@text" placeholder="@(isNull ? "null" : "#rrggbb or any CSS color")" aria-describedby="@describedBy"
+                           @onchange="e => OnText(p, e.Value as string)" />
+                </span>
+                break;
+            case EditorKind.Integer:
+            case EditorKind.Decimal:
+                @if (p is { Minimum: { } min, Maximum: { } max } && max > min)
+                {
+                    // [Range]: a slider next to the number. Values out of range are still accepted in the text box (to preview them).
+                    var step = editor == EditorKind.Integer ? 1 : RangeStep(min, max);
+                    <span class="wb-range-editor">
+                        <input type="range" min="@Invariant(min)" max="@Invariant(max)" step="@Invariant(step)" value="@(text ?? Invariant(min))"
+                               aria-label="@($"{p.DisplayName ?? p.Name}, {Invariant(min)} to {Invariant(max)}")" disabled="@isNull"
+                               @onchange="e => OnText(p, e.Value as string)" />
+                        <input id="@id" type="text" inputmode="@(editor == EditorKind.Integer ? "numeric" : "decimal")" value="@text" placeholder="@(isNull ? "null" : "")"
+                               aria-describedby="@describedBy" @onchange="e => OnText(p, e.Value as string)" />
+                    </span>
+                }
+                else
+                {
+                    <input id="@id" type="text" inputmode="@(editor == EditorKind.Integer ? "numeric" : "decimal")" value="@text" placeholder="@(isNull ? "null" : "")"
+                           aria-describedby="@describedBy" @onchange="e => OnText(p, e.Value as string)" />
+                }
+                break;
+            case EditorKind.Date:
+                <input id="@id" type="date" value="@text" aria-describedby="@describedBy" @onchange="e => OnText(p, e.Value as string)" />
+                break;
+            case EditorKind.Time:
+                <input id="@id" type="time" step="1" value="@text" aria-describedby="@describedBy" @onchange="e => OnText(p, e.Value as string)" />
+                break;
+            case EditorKind.DateTime when (Nullable.GetUnderlyingType(p.Type) ?? p.Type) == typeof(DateTimeOffset):
+                // The picker has no offset: keep the value's offset (shown next to it) instead of the server's time zone.
+                var offset = OffsetOf(text);
+                <span class="wb-datetime-editor">
+                    <input id="@id" type="datetime-local" step="1" value="@ToLocalInput(text)" aria-describedby="@describedBy"
+                           @onchange="e => OnText(p, WithOffset(e.Value as string, offset))" />
+                    <span class="wb-muted wb-small" title="UTC offset of the value; type a full value with another offset in the URL or the Code tab">UTC@(offset)</span>
+                </span>
+                break;
+            case EditorKind.DateTime:
+                <input id="@id" type="datetime-local" step="1" value="@ToLocalInput(text)" aria-describedby="@describedBy" @onchange="e => OnText(p, e.Value as string)" />
+                break;
+            case EditorKind.Fixture:
+                var current = Overrides.GetValueOrDefault(p.Name) is { Kind: ArgKind.Fixture } f ? f.Fixture : scenarioValue?.FixtureName;
+                <select id="@id" aria-describedby="@describedBy" @onchange="e => OnFixture(p, e.Value as string)">
+                    @if (scenarioValue is not null && scenarioValue.FixtureName is null) { <option value="$scenario" selected="@(current is null)">Scenario value (@(scenarioValue.Display ?? "value"))</option> }
+                    @if (scenarioValue is null) { <option value="$unset" selected="@(current is null)">(not supplied)</option> }
+                    @if (p.IsNullable) { <option value="$null" selected="@isNull">null</option> }
+                    @foreach (var fixture in fixtures)
+                    {
+                        <option value="@fixture.Name" selected="@(current == fixture.Name)" title="@fixture.Description">@fixture.Name</option>
+                    }
+                </select>
+                @if (p.Editor == EditorKind.Json)
+                {
+                    var prettyFixture = PrettyJson(text);
+                    <details class="wb-json-details" open="@(Overrides.GetValueOrDefault(p.Name)?.Kind == ArgKind.Value)">
+                        <summary>Edit as JSON</summary>
+                        <textarea class="wb-json-editor" rows="@JsonRows(prettyFixture)" spellcheck="false" aria-label="@($"{p.DisplayName ?? p.Name} as JSON")"
+                                  placeholder="@JsonPlaceholder(p)" @onchange="e => OnText(p, e.Value as string)">@prettyFixture</textarea>
+                    </details>
+                }
+                break;
+            case EditorKind.Json:
+                var pretty = PrettyJson(text);
+                <textarea id="@id" class="wb-json-editor" rows="@JsonRows(pretty)" spellcheck="false" aria-describedby="@describedBy"
+                          placeholder="@(isNull ? "null" : JsonPlaceholder(p))" @onchange="e => OnText(p, e.Value as string)">@pretty</textarea>
+                break;
+            case EditorKind.Callback:
+                <span class="wb-muted">@(scenarioValue is not null ? "Handled by the scenario" : $"Logged to Actions ({CallbackCounts.GetValueOrDefault(p.Name)} call(s))")</span>
+                break;
+            case EditorKind.Custom when Catalogs.Options.ParameterEditors.TryGetValue(Nullable.GetUnderlyingType(p.Type) ?? p.Type, out var editorType):
+                <DynamicComponent Type="editorType" Parameters="CustomEditorParameters(p)" />
+                break;
+            default:
+                <span class="wb-muted wb-small">@(scenarioValue is not null ? $"Scenario value: {scenarioValue.Display ?? Naming.FormatValue(scenarioValue.Value)}. " : "")@p.UnsupportedReason</span>
+                break;
+        }
+    };
+
+    private static string PlaceholderFor(ParameterDescriptor p) => p.Editor switch
+    {
+        EditorKind.Guid => "00000000-0000-0000-0000-000000000000",
+        EditorKind.TimeSpan => "d.hh:mm:ss",
+        _ => "",
+    };
+
+    /// <summary>Indented JSON for the text area (the value as it is when it is not valid JSON, for example a draft).</summary>
+    private static string? PrettyJson(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return text;
+        try
+        {
+            using var doc = JsonDocument.Parse(text);
+            return JsonSerializer.Serialize(doc.RootElement, s_indented);
+        }
+        catch (JsonException)
+        {
+            return text;
+        }
+    }
+
+    private static readonly JsonSerializerOptions s_indented = new() { WriteIndented = true };
+
+    private static int JsonRows(string? text) => Math.Clamp((text ?? "").Count(c => c == '\n') + 2, 3, 12);
+
+    private static string JsonPlaceholder(ParameterDescriptor p) => "JSON for " + p.TypeName;
+
+    private static string Invariant(double value) => value.ToString("0.############", CultureInfo.InvariantCulture);
+
+    /// <summary>About a hundred steps across the range, rounded to a power of ten (0.01 for 0–1, 1 for 0–100).</summary>
+    private static double RangeStep(double min, double max) => Math.Pow(10, Math.Floor(Math.Log10((max - min) / 100)));
+
+    private static bool IsHexColor(string? text) =>
+        text is { Length: 7 } && text[0] == '#' && text.Skip(1).All(Uri.IsHexDigit);
+
+    /// <summary>The UTC offset of an ISO date and time, such as <c>+02:00</c> (<c>+00:00</c> when there is none).</summary>
+    private static string OffsetOf(string? iso) =>
+        iso is not null && DateTimeOffset.TryParse(iso, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var dto)
+            ? (dto.Offset < TimeSpan.Zero ? "-" : "+") + dto.Offset.ToString(@"hh\:mm", CultureInfo.InvariantCulture)
+            : "+00:00";
+
+    private static string? WithOffset(string? local, string offset) =>
+        string.IsNullOrEmpty(local) ? local : (local.Length == 16 ? local + ":00" : local) + offset;
+
+    private static string? ToLocalInput(string? iso) =>
+        iso is not null && DateTimeOffset.TryParse(iso, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dto) ? dto.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture) : iso;
+
+    private Task OnSelect(ParameterDescriptor p, string? value)
+    {
+        if (value == "$null") return Set(p.Name, ArgOverride.Null);
+        if (string.IsNullOrEmpty(value)) return Remove(p.Name);
+        return OnText(p, value);
+    }
+
+    private Task OnFixture(ParameterDescriptor p, string? value) => value switch
+    {
+        "$scenario" => Remove(p.Name),
+        "$unset" => Remove(p.Name),
+        "$null" => Set(p.Name, ArgOverride.Null),
+        null or "" => Remove(p.Name),
+        _ => Set(p.Name, ArgOverride.FromFixture(value)),
+    };
+
+    private Task ToggleFlag(ParameterDescriptor p, HashSet<string> selected, string name, bool on)
+    {
+        if (on) selected.Add(name); else selected.Remove(name);
+        var value = selected.Count == 0 ? "0" : string.Join(", ", p.EnumValues.Where(selected.Contains));
+        return OnText(p, value);
+    }
+
+    private Task OnText(ParameterDescriptor p, string? text)
+    {
+        text ??= "";
+        _drafts.Remove(p.Name);
+        _errors.Remove(p.Name);
+
+        if (p.Kind is ParameterKind.ChildContent or ParameterKind.RenderFragment || p.Type == typeof(string))
+            return SetJson(p, JsonSerializer.SerializeToElement(text));
+
+        var element = JsonSerializer.SerializeToElement(text);
+        if (!ParameterValueConverter.TryConvert(element, p.Type, out var value, out var error))
+        {
+            _drafts[p.Name] = text;
+            _errors[p.Name] = error ?? "Invalid value.";
+            return Task.CompletedTask;
+        }
+
+        return ParameterValueConverter.TrySerialize(value, out var json) ? SetJson(p, json) : Task.CompletedTask;
+    }
+
+    private Task SetJson(ParameterDescriptor p, JsonElement value)
+    {
+        _errors.Remove(p.Name);
+        return Set(p.Name, ArgOverride.FromValue(value));
+    }
+
+    private Task Set(string name, ArgOverride value)
+    {
+        var copy = new Dictionary<string, ArgOverride>(Overrides, StringComparer.Ordinal) { [name] = value };
+        return OverridesChanged.InvokeAsync(copy);
+    }
+
+    private Task Remove(string name)
+    {
+        _drafts.Remove(name);
+        _errors.Remove(name);
+        var copy = new Dictionary<string, ArgOverride>(Overrides, StringComparer.Ordinal);
+        copy.Remove(name);
+        return OverridesChanged.InvokeAsync(copy);
+    }
+
+    private Task ResetAll()
+    {
+        _drafts.Clear();
+        _errors.Clear();
+        return OverridesChanged.InvokeAsync(new Dictionary<string, ArgOverride>(StringComparer.Ordinal));
+    }
+
+    // ---- Custom editors ----
+
+    private static readonly MethodInfo s_callback = typeof(ParameterInspector).GetMethod(nameof(CreateCallback), BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+    private Dictionary<string, object?> CustomEditorParameters(ParameterDescriptor p)
+    {
+        var valueType = p.Type;
+        object? value = null;
+        if (Overrides.TryGetValue(p.Name, out var o) && o is { Kind: ArgKind.Value, Value: { } json })
+        {
+            try { value = json.Deserialize(valueType, WorkbenchJson.Options); }
+            catch (JsonException) { }
+        }
+        else if (Scenario.FindParameter(p.Name) is { Kind: ParameterValueKind.Literal } assignment)
+        {
+            value = assignment.Value;
+        }
+        else if (p.HasDefaultValue)
+        {
+            value = p.DefaultValue;
+        }
+
+        return new Dictionary<string, object?>
+        {
+            ["Parameter"] = p,
+            ["Value"] = value,
+            ["ValueChanged"] = s_callback.MakeGenericMethod(valueType).Invoke(this, [p]),
+        };
+    }
+
+    private EventCallback<T?> CreateCallback<T>(ParameterDescriptor p) =>
+        EventCallback.Factory.Create<T?>(this, value => SetJson(p, JsonSerializer.SerializeToElement(value, typeof(T), WorkbenchJson.Options)));
+}

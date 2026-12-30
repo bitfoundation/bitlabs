@@ -1,0 +1,31 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/BlazorWorkbench.Core/BlazorWorkbench.Core.csproj" />
+    <Project Path="src/BlazorWorkbench.Components/BlazorWorkbench.Components.csproj" />
+    <Project Path="src/BlazorWorkbench.Hosting/BlazorWorkbench.Hosting.csproj" />
+    <Project Path="src/BlazorWorkbench.Testing/BlazorWorkbench.Testing.csproj" />
+    <Project Path="src/BlazorWorkbench.Cli/BlazorWorkbench.Cli.csproj" />
+    <Project Path="src/BlazorWorkbench.Testing.Bunit/BlazorWorkbench.Testing.Bunit.csproj" />
+    <Project Path="src/BlazorWorkbench.WebAssembly/BlazorWorkbench.WebAssembly.csproj" />
+    <Project Path="src/BlazorWorkbench.Hybrid/BlazorWorkbench.Hybrid.csproj" />
+    <Project Path="src/BlazorWorkbench.Maui.Essentials/BlazorWorkbench.Maui.Essentials.csproj" />
+    <Project Path="src/BlazorWorkbench.Maui/BlazorWorkbench.Maui.csproj" />
+    <Project Path="src/BlazorWorkbench.Templates/BlazorWorkbench.Templates.csproj" />
+  </Folder>
+  <Folder Name="/demo/">
+    <Project Path="demo/BlazorWorkbench.Demo.Components/BlazorWorkbench.Demo.Components.csproj" />
+    <Project Path="demo/BlazorWorkbench.Demo/BlazorWorkbench.Demo.csproj" />
+    <Project Path="demo/BlazorWorkbench.Demo.Wasm/BlazorWorkbench.Demo.Wasm.csproj" />
+    <Project Path="demo/BlazorWorkbench.Demo.Maui/BlazorWorkbench.Demo.Maui.csproj" />
+    <Project Path="demo/BlazorWorkbench.Demo.Wasm.Client/BlazorWorkbench.Demo.Wasm.Client.csproj" />
+    <Project Path="demo/BlazorWorkbench.Demo.Components.Tests/BlazorWorkbench.Demo.Components.Tests.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/BlazorWorkbench.Core.Tests/BlazorWorkbench.Core.Tests.csproj" />
+    <Project Path="tests/BlazorWorkbench.Components.Tests/BlazorWorkbench.Components.Tests.csproj" />
+    <Project Path="tests/BlazorWorkbench.Hybrid.Tests/BlazorWorkbench.Hybrid.Tests.csproj" />
+    <Project Path="tests/BlazorWorkbench.Testing.Tests/BlazorWorkbench.Testing.Tests.csproj" />
+    <Project Path="tests/BlazorWorkbench.Cli.Tests/BlazorWorkbench.Cli.Tests.csproj" />
+    <Project Path="tests/BlazorWorkbench.E2E.Tests/BlazorWorkbench.E2E.Tests.csproj" />
+  </Folder>
+</Solution>

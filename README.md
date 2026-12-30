@@ -14,6 +14,7 @@ Projects here are experimental: APIs, file formats, and features may change with
 | [BlazorNativeSdk](BlazorNativeSdk/README.md) | .NET 10, Blazor, .NET MAUI, WPF, Android, iOS, Windows | One API for device, desktop and lifecycle features in every Blazor host (WebAssembly, Server, MAUI Blazor Hybrid on Android, iOS, Mac Catalyst and Windows, and WPF): camera, barcode, files, secure storage, share, biometrics, clipboard, permissions, notifications, deep links, background work, resumable transfers, windows, tray, hotkeys, menus, IPC and single instance. Each platform is a separate adapter package, and every call returns an honest result that says when a host can't do something. |
 | [BlazorProfiler](BlazorProfiler/README.md) | .NET 10, Blazor | A Blazor-specific performance profiler that collects, correlates, and explains performance problems across interactions, component rendering, HTTP, JS interop, runtime/GC, circuits, and browser-perceived latency. Ships a dashboard, 53 diagnostic rules, an MCP endpoint for coding agents, and a CLI for CI gating. |
 | [BlazorTestPlatform](BlazorTestPlatform/README.md) | .NET 10/11, Blazor, bUnit, Playwright | A quality platform for Blazor component libraries and apps: write a component story once and run it as a bUnit test, a real-browser interaction test, a visual snapshot, an accessibility audit, a render-performance check and a cross-hosting regression test, then browse it in a component workbench and review the results in a self-hosted test hub or the `btp` CLI. |
+| [BlazorWorkbench](BlazorWorkbench/README.md) | .NET 10, Blazor, .NET MAUI, bUnit, Playwright | A component engineering and quality platform for Blazor: preview, configure, document and test Razor components in isolation with strongly typed C# scenarios that simulate services, HTTP, users, culture, time and JavaScript interop. One scenario serves as a live preview, a bUnit render test, a Playwright interaction test, an accessibility scan, a responsive check and a visual regression check, in Interactive Server, WebAssembly and MAUI Blazor Hybrid, through the `workbench` CLI, which also serves the catalog to coding agents over MCP. |
 | [Bsync](Bsync/README.md) | .NET 10, Blazor, ASP.NET Core, SQLite, IndexedDB, PostgreSQL, SQL Server, MAUI | Local-first document replication for .NET and Blazor: local writes that never wait for the network, change tracking, retry-safe push, checkpointed pull and pluggable conflict resolution, with durable SQLite and IndexedDB replicas, PostgreSQL, SQL Server and Entity Framework Core authorities, ASP.NET Core endpoints, encrypted attachments and offline orchestration. |
 | [DotNetQuery](DotNetQuery/README.md) | .NET 8/10, Blazor, WPF, WinUI, Avalonia, MAUI, Uno | Server-state management for .NET, the idiomatic counterpart to TanStack Query: fetching, caching, deduplication, invalidation, retries, optimistic mutations, pagination, prerender hydration, persistence, offline queues, real-time sync, and DevTools, with first-class Blazor support and XAML adapters. |
 
@@ -91,6 +92,22 @@ Requires the .NET 11 SDK (see [`global.json`](BlazorTestPlatform/global.json)) a
 suites need Playwright browsers. Start with [getting started](BlazorTestPlatform/docs/getting-started.md); the guides
 are in [`BlazorTestPlatform/docs`](BlazorTestPlatform/docs).
 CI runs on every change under `BlazorTestPlatform/` through the [BlazorTestPlatform workflow](.github/workflows/blazortestplatform.yml).
+
+### BlazorWorkbench
+
+```
+cd BlazorWorkbench
+dotnet build BlazorWorkbench.slnx
+dotnet test BlazorWorkbench.slnx
+dotnet run --project demo/BlazorWorkbench.Demo
+```
+
+Requires the .NET 10 SDK or later (see [`global.json`](BlazorWorkbench/global.json)); the MAUI projects need Windows and the
+`maui-windows` workload (elsewhere use `BlazorWorkbench.Web.slnf`), and the browser suite needs Playwright browsers
+(`dotnet run --project src/BlazorWorkbench.Cli -- install-browsers`). Start with
+[getting started](BlazorWorkbench/docs/getting-started.md); the guides are in [`BlazorWorkbench/docs`](BlazorWorkbench/docs).
+CI runs on every change under `BlazorWorkbench/` through the [BlazorWorkbench workflow](.github/workflows/blazorworkbench.yml);
+packages are released by the [release workflow](.github/workflows/blazorworkbench-release.yml).
 
 ### Bsync
 

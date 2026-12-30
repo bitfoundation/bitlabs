@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk.BlazorWebAssembly">
+  <PropertyGroup>
+    <Description>WebAssembly client of the demo Workbench host. Reuses the scenarios of the Interactive Server demo.</Description>
+    <!-- Discovery uses reflection over components and scenarios; trimming would remove them. -->
+    <PublishTrimmed>false</PublishTrimmed>
+    <NoDefaultLaunchSettingsFile>true</NoDefaultLaunchSettingsFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\BlazorWorkbench.WebAssembly\BlazorWorkbench.WebAssembly.csproj" />
+    <ProjectReference Include="..\..\src\BlazorWorkbench.Maui.Essentials\BlazorWorkbench.Maui.Essentials.csproj" />
+    <ProjectReference Include="..\BlazorWorkbench.Demo.Components\BlazorWorkbench.Demo.Components.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- One set of scenario sources for both hosting models. -->
+    <Compile Include="..\BlazorWorkbench.Demo\DemoCatalog.cs" Link="DemoCatalog.cs" />
+    <Compile Include="..\BlazorWorkbench.Demo\DemoTour.cs" Link="DemoTour.cs" />
+    <Compile Include="..\BlazorWorkbench.Demo\DemoPages.cs" Link="DemoPages.cs" />
+    <Compile Include="..\BlazorWorkbench.Demo\Scenarios\*.cs" Link="Scenarios\%(Filename)%(Extension)" />
+    <Compile Include="..\BlazorWorkbench.Demo\Fakes\*.cs" Link="Fakes\%(Filename)%(Extension)" />
+    <Compile Include="..\BlazorWorkbench.Demo\Providers\*.cs" Link="Providers\%(Filename)%(Extension)" />
+    <RazorComponent Include="..\BlazorWorkbench.Demo\Editors\HexColorEditor.razor" Link="Editors\HexColorEditor.razor" />
+    <RazorComponent Include="..\BlazorWorkbench.Demo\Extensions\StylesPanel.razor" Link="Extensions\StylesPanel.razor" />
+  </ItemGroup>
+</Project>

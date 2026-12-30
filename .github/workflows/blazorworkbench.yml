@@ -1,0 +1,153 @@
+name: BlazorWorkbench
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'BlazorWorkbench/**'
+      - '.github/workflows/blazorworkbench.yml'
+  pull_request:
+    paths:
+      - 'BlazorWorkbench/**'
+      - '.github/workflows/blazorworkbench.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: BlazorWorkbench
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  # CI builds the MAUI library for Windows only; the pack job builds every platform.
+  MAUI_WINDOWS: net10.0-windows10.0.19041.0
+
+jobs:
+  build-and-test:
+    name: Build and test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux builds everything except the .NET MAUI projects (BlazorWorkbench.Web.slnf).
+          - os: ubuntu-latest
+            solution: BlazorWorkbench.Web.slnf
+          - os: windows-latest
+            solution: BlazorWorkbench.slnx
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # --changed-since needs history
+
+      # Paths of `uses:` steps are relative to the repository root, not to the default working directory.
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: BlazorWorkbench/global.json
+
+      - name: Install the .NET MAUI workload
+        if: runner.os == 'Windows'
+        run: dotnet workload install maui-windows
+
+      - name: Open the WebView2 DevTools port of the hybrid demo
+        # The runner is elevated, and WebView2 Runtime 150+ ignores WEBVIEW2_* variables for elevated apps; the HKLM policy
+        # still applies. See docs/hybrid.md#elevated-processes-and-ci-runners.
+        if: runner.os == 'Windows'
+        run: |
+          reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v BlazorWorkbench.Demo.Maui.exe /t REG_SZ /d "--remote-debugging-port=9333" /f
+          "BLAZOR_WORKBENCH_CDP_PORT=9333" >> $env:GITHUB_ENV
+
+      - name: Restore
+        run: dotnet restore ${{ matrix.solution }} -p:WorkbenchMauiTargets=${{ env.MAUI_WINDOWS }}
+
+      - name: Build
+        run: dotnet build ${{ matrix.solution }} --no-restore -c Debug -p:WorkbenchMauiTargets=${{ env.MAUI_WINDOWS }}
+
+      - name: Install Playwright browser
+        run: dotnet run --project src/BlazorWorkbench.Cli --no-build -- install-browsers ${{ runner.os == 'Linux' && '--with-deps' || '' }}
+
+      - name: Unit, component and end-to-end tests
+        run: dotnet test ${{ matrix.solution }} --no-build --logger "trx;LogFilePrefix=tests" --results-directory artifacts/test-results
+
+      - name: Validate demo scenarios
+        run: dotnet run --project src/BlazorWorkbench.Cli --no-build -- validate --no-build --warnings-as-errors
+
+      - name: Workbench tests, Interactive Server (render, interactions, accessibility)
+        run: dotnet run --project src/BlazorWorkbench.Cli --no-build -- test --no-build --a11y --retries 1 -o artifacts/workbench
+
+      - name: Workbench tests, Interactive WebAssembly
+        # --no-budgets: every WebAssembly preview starts the .NET runtime, which takes 3-5 s on hosted runners; the
+        # Interactive Server step checks the budgets. See docs/testing.md#performance-measurements.
+        run: dotnet run --project src/BlazorWorkbench.Cli --no-build -- test --no-build --a11y --no-budgets --retries 1 -p demo/BlazorWorkbench.Demo.Wasm/BlazorWorkbench.Demo.Wasm.csproj -o artifacts/workbench-wasm
+
+      - name: Workbench tests, .NET MAUI Blazor Hybrid (WebView2)
+        if: runner.os == 'Windows'
+        run: dotnet run --project src/BlazorWorkbench.Cli --no-build -- test --no-build --a11y --retries 1 -p demo/BlazorWorkbench.Demo.Maui/BlazorWorkbench.Demo.Maui.csproj -o artifacts/workbench-hybrid
+
+      - name: Dependency vulnerability check
+        shell: bash
+        run: |
+          dotnet list ${{ matrix.solution }} package --vulnerable --include-transitive | tee artifacts/vulnerabilities.txt
+          ! grep -q "has the following vulnerable packages" artifacts/vulnerabilities.txt
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: blazorworkbench-reports-${{ matrix.os }}
+          path: |
+            BlazorWorkbench/artifacts/workbench
+            BlazorWorkbench/artifacts/workbench-wasm
+            BlazorWorkbench/artifacts/workbench-hybrid
+            BlazorWorkbench/artifacts/test-results
+            BlazorWorkbench/artifacts/e2e
+          retention-days: 14
+
+  template:
+    name: Template smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: BlazorWorkbench/global.json
+      - name: Pack
+        run: dotnet pack BlazorWorkbench.Web.slnf -c Release -o artifacts/packages
+      - name: Create, build and test a host from the template
+        shell: bash
+        run: |
+          mkdir -p /tmp/template && cd /tmp/template
+          cat > nuget.config <<EOF
+          <configuration><packageSources><clear />
+            <add key="workbench-packages" value="$GITHUB_WORKSPACE/BlazorWorkbench/artifacts/packages" />
+            <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+          </packageSources></configuration>
+          EOF
+          cp "$GITHUB_WORKSPACE/BlazorWorkbench/global.json" .
+          dotnet new install "$GITHUB_WORKSPACE/BlazorWorkbench/artifacts/packages/BlazorWorkbench.Templates.0.1.0.nupkg"
+          dotnet new blazorworkbench -n Acme.Workbench
+          cd Acme.Workbench
+          dotnet build
+          dotnet tool install --tool-path ../tools BlazorWorkbench.Cli --version 0.1.0 --add-source "$GITHUB_WORKSPACE/BlazorWorkbench/artifacts/packages"
+          ../tools/workbench install-browsers --with-deps
+          ../tools/workbench test --no-build --a11y
+
+  pack:
+    # Windows: BlazorWorkbench.Maui targets Android, iOS, Mac Catalyst and Windows.
+    name: Pack
+    runs-on: windows-latest
+    needs: [build-and-test]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: BlazorWorkbench/global.json
+      - run: dotnet workload install maui
+      - run: dotnet pack BlazorWorkbench.slnx -c Release -o artifacts/packages
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blazorworkbench-packages
+          path: BlazorWorkbench/artifacts/packages
