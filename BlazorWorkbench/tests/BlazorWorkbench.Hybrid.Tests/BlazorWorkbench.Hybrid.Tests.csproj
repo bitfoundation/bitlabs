@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk.Razor">
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\BlazorWorkbench.Hybrid\BlazorWorkbench.Hybrid.csproj" />
+    <ProjectReference Include="..\..\src\BlazorWorkbench.Maui.Essentials\BlazorWorkbench.Maui.Essentials.csproj" />
+    <ProjectReference Include="..\..\src\BlazorWorkbench.Testing.Bunit\BlazorWorkbench.Testing.Bunit.csproj" />
+    <ProjectReference Include="..\..\demo\BlazorWorkbench.Demo.Components\BlazorWorkbench.Demo.Components.csproj" />
+  </ItemGroup>
+</Project>

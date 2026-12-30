@@ -1,0 +1,123 @@
+@inject WorkbenchHostOptions Options
+@inject IWebHostEnvironment Environment
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex" />
+    @* The request's path base (UsePathBase, a reverse proxy) keeps every relative URL of the shell and previews working. *@
+    <base href="@BaseHref" />
+    @if (!IsPreview)
+    {
+        @* Before Blazor starts: the Workbench theme the user chose (or the system's), so a dark shell never flashes light. *@
+        <script>
+            (function () {
+                var t = null;
+                try { t = localStorage.getItem('blazor-workbench:shell-theme'); } catch (e) { }
+                if (t !== 'dark' && t !== 'light') t = window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+                document.documentElement.setAttribute('data-wb-theme', t);
+            })();
+        </script>
+    }
+    @if (IsPreview)
+    {
+        @* Read by the preview script before Blazor starts: browser storage isolation and the scenario's storage seed. *@
+        <script type="application/json" id="workbench-preview-config">@((MarkupString)PreviewConfig)</script>
+        @* Loaded first so console, error and network capture starts before Blazor. *@
+        <script src="_content/BlazorWorkbench.Components/workbench-preview.js"></script>
+        <link rel="stylesheet" href="_content/BlazorWorkbench.Components/workbench-preview.css" />
+        @foreach (var href in PreviewStylesheets)
+        {
+            <link rel="stylesheet" href="@href" />
+        }
+    }
+    else
+    {
+        <link rel="stylesheet" href="_content/BlazorWorkbench.Components/workbench.css" />
+        @foreach (var href in Options.ShellStylesheets)
+        {
+            <link rel="stylesheet" href="@href" />
+        }
+    }
+    <HeadOutlet @rendermode="RenderMode" />
+</head>
+<body>
+    <BlazorWorkbench.Components.Shell.WorkbenchRoutes @rendermode="RenderMode" ServerBaseUri="@ServerBaseUri" />
+    <div id="blazor-error-ui" data-nosnippet hidden>
+        An unhandled error has occurred. <a href="" class="reload">Reload</a>
+    </div>
+    <script src="_framework/blazor.web.js"></script>
+    @if (IsPreview)
+    {
+        @foreach (var src in Options.PreviewScripts)
+        {
+            <script src="@src"></script>
+        }
+    }
+</body>
+</html>
+
+@code {
+    private static readonly IComponentRenderMode ServerMode = new InteractiveServerRenderMode(prerender: false);
+    private static readonly IComponentRenderMode WebAssemblyMode = new InteractiveWebAssemblyRenderMode(prerender: false);
+
+    private IComponentRenderMode RenderMode => Options.Interactivity == WorkbenchInteractivity.WebAssembly ? WebAssemblyMode : ServerMode;
+
+    [CascadingParameter] private HttpContext? HttpContext { get; set; }
+
+    // A path base such as "//evil.example" (a trusted X-Forwarded-Prefix gone wrong) would move every relative URL to
+    // another origin: only plain paths are used.
+    private string BaseHref => HttpContext?.Request.PathBase.Value is { Length: > 0 } pathBase && pathBase.StartsWith('/') &&
+                               !pathBase.StartsWith("//", StringComparison.Ordinal) && !pathBase.Contains('\\')
+        ? pathBase.TrimEnd('/') + "/"
+        : "/";
+
+    /// <summary>
+    /// The address under which this server reaches itself (localhost, the port the request arrived on, the path base), for
+    /// server-side fetches of relative catalog references. Unlike NavigationManager.BaseUri in a circuit, a client cannot choose it.
+    /// </summary>
+    private string? ServerBaseUri => HttpContext?.Connection.LocalPort is > 0 and var port
+        ? $"{HttpContext.Request.Scheme}://localhost:{port}{BaseHref}"
+        : null;
+
+    private bool IsPreview => HttpContext?.Request.Path.StartsWithSegments("/_workbench/preview") == true ||
+                              HttpContext?.Request.Path.StartsWithSegments("/_workbench/tokens") == true;
+
+    [Inject] private BlazorWorkbench.Components.Runtime.WorkbenchCatalogAccessor Catalogs { get; set; } = default!;
+
+    /// <summary>
+    /// JSON for the preview script: whether to clear browser storage and the entries the scenario writes. Encoded with the
+    /// default JavaScript encoder, which escapes &lt;, &gt; and &amp;, so values cannot close the script element.
+    /// </summary>
+    private string PreviewConfig
+    {
+        get
+        {
+            var path = HttpContext?.Request.Path.Value ?? "";
+            const string prefix = "/_workbench/preview/";
+            var id = path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ? Uri.UnescapeDataString(path[prefix.Length..].TrimEnd('/')) : null;
+            var scenario = id is null ? null : Catalogs.Catalog.FindScenario(id);
+            var config = new
+            {
+                isolateStorage = scenario is not null && Options.IsolateBrowserStorage,
+                storage = (scenario?.Environment.Storage ?? []).Select(e => new { area = e.Area.ToString().ToLowerInvariant(), key = e.Key, value = e.Value }),
+            };
+            return System.Text.Json.JsonSerializer.Serialize(config, new System.Text.Json.JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.Default });
+        }
+    }
+
+    private IEnumerable<string> PreviewStylesheets
+    {
+        get
+        {
+            var entry = System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name;
+            var bundle = entry is null ? null : $"{entry}.styles.css";
+            if (bundle is not null && Environment.WebRootFileProvider.GetFileInfo(bundle).Exists)
+                yield return bundle;
+            foreach (var href in Options.PreviewStylesheets)
+                yield return href;
+        }
+    }
+}

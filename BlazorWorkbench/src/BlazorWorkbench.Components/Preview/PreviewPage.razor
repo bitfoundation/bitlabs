@@ -1,0 +1,116 @@
+@page "/_workbench/preview/{ScenarioId}"
+@inject WorkbenchCatalogAccessor Catalogs
+@inject NavigationManager Navigation
+
+<PageTitle>@(_scenario?.Name ?? "Scenario not found") · Preview</PageTitle>
+
+@if (_scenario is null)
+{
+    <div class="wb-preview-error" role="alert" data-workbench-error="true">
+        <strong>Scenario '@ScenarioId' was not found.</strong>
+        @if (_suggestions.Count > 0)
+        {
+            <p>Did you mean: @string.Join(", ", _suggestions)?</p>
+        }
+    </div>
+}
+else if (_argsError is not null)
+{
+    <div class="wb-preview-error" role="alert" data-workbench-error="true">
+        <strong>Invalid arguments in the URL.</strong>
+        <p>@_argsError</p>
+    </div>
+}
+else
+{
+    <ScenarioHost Scenario="_scenario" InitialArgs="_args" Activation="_activation" EnableBridge="true" />
+}
+
+@code {
+    private ScenarioDefinition? _scenario;
+    private IReadOnlyDictionary<string, ArgOverride>? _args;
+    private ActivationOptions? _activation;
+    private string? _argsError;
+    private List<string> _suggestions = [];
+
+    [Parameter] public string ScenarioId { get; set; } = "";
+    [SupplyParameterFromQuery(Name = "args")] public string? Args { get; set; }
+    [SupplyParameterFromQuery(Name = "culture")] public string? Culture { get; set; }
+    [SupplyParameterFromQuery(Name = "theme")] public string? Theme { get; set; }
+    [SupplyParameterFromQuery(Name = "dir")] public string? Dir { get; set; }
+    [SupplyParameterFromQuery(Name = "user")] public string? User { get; set; }
+    [SupplyParameterFromQuery(Name = "network")] public string? Network { get; set; }
+
+    protected override void OnInitialized()
+    {
+        var catalog = Catalogs.Catalog;
+        _scenario = catalog.FindScenario(ScenarioId);
+        if (_scenario is null)
+        {
+            _suggestions = catalog.Scenarios
+                .Where(s => s.Id.Contains(ScenarioId.Split("--")[0], StringComparison.OrdinalIgnoreCase))
+                .Take(5).Select(s => s.Id).ToList();
+            return;
+        }
+
+        try
+        {
+            _args = ArgsCodec.Decode(Args);
+        }
+        catch (Exception ex) when (ex is JsonException or FormatException)
+        {
+            _argsError = ex.Message;
+        }
+
+        string? culture = null;
+        if (!string.IsNullOrWhiteSpace(Culture))
+        {
+            try { culture = CultureInfo.GetCultureInfo(Culture, predefinedOnly: true).Name; }
+            catch (CultureNotFoundException) { _argsError = $"Unknown culture '{Culture}'."; }
+        }
+
+        TextDirection? direction = Dir?.ToLowerInvariant() switch
+        {
+            "rtl" => TextDirection.Rtl,
+            "ltr" => TextDirection.Ltr,
+            _ => null,
+        };
+        var options = catalog.Options;
+        if (!string.IsNullOrWhiteSpace(User) && !string.Equals(User, "anonymous", StringComparison.OrdinalIgnoreCase) && options.FindUser(User) is null)
+            _argsError = $"Unknown user '{User}'. Defined users: {(options.Users.Count == 0 ? "none" : string.Join(", ", options.Users.Select(u => u.Id)))}, anonymous.";
+        if (!string.IsNullOrWhiteSpace(Network) && options.FindNetworkProfile(Network) is null)
+            _argsError = $"Unknown network profile '{Network}'. Defined profiles: {string.Join(", ", options.NetworkProfiles.Select(n => n.Id))}.";
+
+        var globals = ReadGlobals(options);
+        _activation = new ActivationOptions(culture, string.IsNullOrWhiteSpace(Theme) ? null : Theme, direction,
+            string.IsNullOrWhiteSpace(User) ? null : User, string.IsNullOrWhiteSpace(Network) ? null : Network, globals);
+    }
+
+    /// <summary>Toolbar globals from the query (<c>?g.density=compact</c>); unknown globals or values are reported.</summary>
+    private Dictionary<string, string>? ReadGlobals(WorkbenchOptions options)
+    {
+        var uri = Navigation.Uri;
+        var q = uri.IndexOf('?');
+        if (q < 0)
+            return null;
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var part in uri[(q + 1)..].Split('#')[0].Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var eq = part.IndexOf('=');
+            var key = Uri.UnescapeDataString(eq < 0 ? part : part[..eq]);
+            if (!key.StartsWith("g.", StringComparison.Ordinal))
+                continue;
+            var id = key[2..];
+            var value = eq < 0 ? "" : Uri.UnescapeDataString(part[(eq + 1)..].Replace('+', ' '));
+            var global = options.Globals.FirstOrDefault(g => g.Id == id);
+            if (global is null)
+                _argsError = $"Unknown toolbar global '{id}'. Defined globals: {(options.Globals.Count == 0 ? "none" : string.Join(", ", options.Globals.Select(g => g.Id)))}.";
+            else if (!global.Values.Contains(value, StringComparer.Ordinal))
+                _argsError = $"'{value}' is not a value of the toolbar global '{id}'. Values: {string.Join(", ", global.Values)}.";
+            else
+                result[id] = value;
+        }
+
+        return result.Count > 0 ? result : null;
+    }
+}

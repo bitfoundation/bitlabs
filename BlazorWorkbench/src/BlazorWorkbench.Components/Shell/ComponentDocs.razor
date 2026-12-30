@@ -1,0 +1,118 @@
+<article class="wb-docs">
+    <header>
+        <div class="wb-crumbs">@Component.Title.Replace("/", " / ")</div>
+        <h1 class="wb-title">@Component.Metadata.Name</h1>
+        <p class="wb-muted">@if (Component.Status is { } status) { <StatusBadge Status="status" /> <text> · </text> }<code>@Component.Metadata.FullName</code> · @Component.Metadata.AssemblyName@(Component.Metadata.BaseType is { } b ? $" · inherits {b}" : "")</p>
+        @if (Component.Tags.Count > 0)
+        {
+            <p>@foreach (var tag in Component.Tags) { <span class="wb-badge">@tag</span> }</p>
+        }
+    </header>
+
+    @if (Component.DeprecationMessage is { } deprecation)
+    {
+        <div class="wb-callout wb-callout-warning" role="note"><strong>Deprecated.</strong> @deprecation</div>
+    }
+
+    @if ((Component.Description ?? Component.Metadata.Summary) is { } summary)
+    {
+        <p class="wb-lead">@summary</p>
+    }
+    @if (Component.Metadata.Remarks is { } remarks)
+    {
+        <p>@remarks</p>
+    }
+    @if (Component.Documentation is { } markdown)
+    {
+        <MarkdownView Markdown="@markdown" Catalog="Catalog" PreviewTheme="@PreviewTheme" />
+    }
+
+    @if (Component.Designs.Count > 0)
+    {
+        <h2 class="wb-h2" id="design">Design</h2>
+        <ul class="wb-design-list">
+            @foreach (var design in Component.Designs)
+            {
+                <li><span class="wb-badge">@design.Kind</span> <a href="@design.Url" target="_blank" rel="noopener noreferrer">@design.DisplayTitle</a></li>
+            }
+        </ul>
+    }
+
+    <h2 class="wb-h2" id="parameters">Parameters</h2>
+    <ParameterTable Component="Component" />
+
+    @if (Component.Metadata.Injections.Count > 0)
+    {
+        <h2 class="wb-h2" id="dependencies">Dependencies</h2>
+        <ul>
+            @foreach (var i in Component.Metadata.Injections)
+            {
+                <li><code>@i.ServiceTypeName</code> <span class="wb-muted">(@i.PropertyName)</span></li>
+            }
+        </ul>
+    }
+
+    @if (Component.Uses.Count > 0 || Component.UsedBy.Count > 0)
+    {
+        <h2 class="wb-h2" id="relationships">Relationships</h2>
+        <dl class="wb-dl">
+            @if (Component.Uses.Count > 0)
+            {
+                <dt>Renders</dt>
+                <dd>@foreach (var id in Component.Uses) { @ComponentLink(id) }</dd>
+            }
+            @if (Component.UsedBy.Count > 0)
+            {
+                <dt>Rendered by</dt>
+                <dd>@foreach (var id in Component.UsedBy) { @ComponentLink(id) }</dd>
+            }
+        </dl>
+        <p class="wb-muted wb-small">Read from the compiled render code. A change to this component can affect the components that render it.</p>
+    }
+
+    <h2 class="wb-h2" id="scenarios">Scenarios</h2>
+    <div class="wb-doc-scenarios">
+        @foreach (var (scenario, index) in Component.Scenarios.Select((s, i) => (s, i)))
+        {
+            <section class="wb-doc-scenario">
+                <h3 class="wb-h3"><a href="@($"scenario/{scenario.Id}")">@scenario.Name</a></h3>
+                @if (scenario.Description is { } description) { <p class="wb-muted">@description</p> }
+                @if (scenario.Notes is { } notes) { <MarkdownView Markdown="@notes" Catalog="Catalog" PreviewTheme="@PreviewTheme" CssClass="wb-notes" /> }
+                <ScenarioFactList Facts="ScenarioFacts.Describe(scenario, Catalog.Options)" ScenarioId="@scenario.Id" IdPrefix="@($"wb-doc-facts-{index}")" />
+                @if (index < MaxLivePreviews)
+                {
+                    <iframe class="wb-doc-frame" loading="lazy" title="Preview of @scenario.Name" src="@PreviewSource(scenario)"></iframe>
+                }
+                <details class="wb-show-code">
+                    <summary>Show code</summary>
+                    <pre class="wb-pre"><code>@RazorSnippetGenerator.Generate(scenario, Component.Metadata)</code></pre>
+                </details>
+            </section>
+        }
+    </div>
+
+    @if (Component.Metadata.Source is { } source)
+    {
+        <p class="wb-muted wb-small">Source: <code>@System.IO.Path.GetFileName(source.Path)</code></p>
+    }
+</article>
+
+@code {
+    private const int MaxLivePreviews = 6;
+
+    [Parameter, EditorRequired] public ComponentEntry Component { get; set; } = default!;
+    [Parameter, EditorRequired] public WorkbenchCatalog Catalog { get; set; } = default!;
+
+    /// <summary>Theme for scenarios that do not declare one (the shell passes the theme matching its own).</summary>
+    [Parameter] public string? PreviewTheme { get; set; }
+
+    private RenderFragment ComponentLink(string id) => __builder =>
+    {
+        var other = Catalog.FindComponent(id);
+        <a class="wb-chip-link" href="@($"docs/{id}")">@(other?.Title.Replace("/", " / ") ?? id)</a>
+    };
+
+    private string PreviewSource(ScenarioDefinition scenario) =>
+        $"_workbench/preview/{Uri.EscapeDataString(scenario.Id)}" +
+        (scenario.Environment.Theme is null && !string.IsNullOrEmpty(PreviewTheme) ? $"?theme={Uri.EscapeDataString(PreviewTheme)}" : "");
+}

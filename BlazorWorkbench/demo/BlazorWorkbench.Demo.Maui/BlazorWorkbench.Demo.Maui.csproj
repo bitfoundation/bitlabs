@@ -1,0 +1,70 @@
+<Project Sdk="Microsoft.NET.Sdk.Razor">
+  <PropertyGroup>
+    <Description>.NET MAUI Blazor Hybrid Workbench host for the demo component library. Reuses the scenarios of the Interactive Server demo.</Description>
+    <!-- Multi-targeted: clear the single target framework from Directory.Build.props. -->
+    <TargetFramework></TargetFramework>
+    <TargetFrameworks Condition="$([MSBuild]::IsOSPlatform('windows'))">net10.0-windows10.0.19041.0</TargetFrameworks>
+    <!-- Android is opt-in (needs the Android SDK): dotnet build -f net10.0-android -p:DemoMauiAndroid=true -->
+    <TargetFrameworks Condition="'$(DemoMauiAndroid)' == 'true'">$(TargetFrameworks);net10.0-android</TargetFrameworks>
+
+    <OutputType>Exe</OutputType>
+    <RootNamespace>BlazorWorkbench.Demo.Maui</RootNamespace>
+    <UseMaui>true</UseMaui>
+    <SingleProject>true</SingleProject>
+    <!-- Disable MAUI CSS handling so Blazor can handle it. -->
+    <EnableDefaultCssItems>false</EnableDefaultCssItems>
+
+    <ApplicationTitle>Blazor Workbench Demo</ApplicationTitle>
+    <ApplicationId>dev.blazorworkbench.demo</ApplicationId>
+    <ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
+    <ApplicationVersion>1</ApplicationVersion>
+    <!-- Unpackaged on Windows, so 'dotnet run' and 'workbench test' can start the app directly. -->
+    <WindowsPackageType>None</WindowsPackageType>
+    <NoDefaultLaunchSettingsFile>true</NoDefaultLaunchSettingsFile>
+    <!--
+      CsWinRT1032 (newer Windows App SDK analyzers) flags collection expressions that target read-only interfaces, such as
+      IReadOnlyList<T> x = [...], because WinRT marshalling cannot pick a concrete type under trimming or AOT. The shared
+      scenarios use them for component parameters, never across WinRT boundaries, and the app is neither trimmed nor AOT
+      compiled, so the analysis does not apply.
+    -->
+    <NoWarn>$(NoWarn);CsWinRT1032</NoWarn>
+
+    <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android'">24.0</SupportedOSPlatformVersion>
+    <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">10.0.17763.0</SupportedOSPlatformVersion>
+    <TargetPlatformMinVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">10.0.17763.0</TargetPlatformMinVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <MauiIcon Include="Resources\AppIcon\appicon.svg" ForegroundFile="Resources\AppIcon\appiconfg.svg" Color="#3F37C9" />
+    <MauiSplashScreen Include="Resources\Splash\splash.svg" Color="#3F37C9" BaseSize="128,128" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The shared scenarios refer to demo components named Button, Toolbar and Size, which clash with MAUI types. -->
+    <Using Remove="Microsoft.Maui.Controls" />
+    <Using Remove="Microsoft.Maui.Graphics" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Maui.Controls" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebView.Maui" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\BlazorWorkbench.Maui\BlazorWorkbench.Maui.csproj" />
+    <ProjectReference Include="..\..\src\BlazorWorkbench.Maui.Essentials\BlazorWorkbench.Maui.Essentials.csproj" />
+    <ProjectReference Include="..\BlazorWorkbench.Demo.Components\BlazorWorkbench.Demo.Components.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- One set of scenario sources for every hosting model. -->
+    <Compile Include="..\BlazorWorkbench.Demo\DemoCatalog.cs" Link="DemoCatalog.cs" />
+    <Compile Include="..\BlazorWorkbench.Demo\DemoTour.cs" Link="DemoTour.cs" />
+    <Compile Include="..\BlazorWorkbench.Demo\DemoPages.cs" Link="DemoPages.cs" />
+    <Compile Include="..\BlazorWorkbench.Demo\Scenarios\*.cs" Link="Scenarios\%(Filename)%(Extension)" />
+    <Compile Include="..\BlazorWorkbench.Demo\Fakes\*.cs" Link="Fakes\%(Filename)%(Extension)" />
+    <Compile Include="..\BlazorWorkbench.Demo\Providers\*.cs" Link="Providers\%(Filename)%(Extension)" />
+    <RazorComponent Include="..\BlazorWorkbench.Demo\Editors\HexColorEditor.razor" Link="Editors\HexColorEditor.razor" />
+    <RazorComponent Include="..\BlazorWorkbench.Demo\Extensions\StylesPanel.razor" Link="Extensions\StylesPanel.razor" />
+  </ItemGroup>
+</Project>

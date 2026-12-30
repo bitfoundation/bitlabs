@@ -1,0 +1,22 @@
+## .NET
+bin/
+obj/
+*.user
+*.suo
+*.userprefs
+.vs/
+.vscode/*
+!.vscode/extensions.json
+*.binlog
+TestResults/
+
+## Workbench outputs (run artifacts and the demo's visual baselines are not committed)
+artifacts/
+.workbench/
+demo/BlazorWorkbench.Demo/baselines/
+
+## Node / misc
+node_modules/
+*.log
+.DS_Store
+Thumbs.db
