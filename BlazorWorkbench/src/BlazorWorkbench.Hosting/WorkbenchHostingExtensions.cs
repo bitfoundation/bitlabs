@@ -431,13 +431,14 @@ internal sealed class FileVisualResultsProvider(WorkbenchHostOptions options) : 
                 // Without run results, show the approved baselines of every platform and hosting model.
                 foreach (var platform in Directory.EnumerateDirectories(baselines).Order(StringComparer.Ordinal))
                 {
-                    var folder = Path.Combine(platform, scenarioId);
-                    if (!Directory.Exists(folder))
+                    // The id comes from the request: match it against the existing folders and never build a path from it.
+                    var folder = Directory.EnumerateDirectories(platform).FirstOrDefault(d => string.Equals(Path.GetFileName(d), scenarioId, PathSafety.Comparison));
+                    if (folder is null)
                         continue;
                     foreach (var file in Directory.EnumerateFiles(folder, "*.png").Order(StringComparer.Ordinal))
                     {
                         results.Add(new VisualComparisonView($"{Path.GetFileName(platform)} · {Path.GetFileNameWithoutExtension(file)}", "Baseline",
-                            Url("baselines", $"{Path.GetFileName(platform)}/{scenarioId}/{Path.GetFileName(file)}"), null, null, null, "Approved baseline (no test run results).", null));
+                            Url("baselines", $"{Path.GetFileName(platform)}/{Path.GetFileName(folder)}/{Path.GetFileName(file)}"), null, null, null, "Approved baseline (no test run results).", null));
                     }
                 }
             }

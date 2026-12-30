@@ -20,7 +20,33 @@ public sealed class HybridFixture : IAsyncLifetime
 #else
         Host = await WorkbenchHost.StartAsync(project, noBuild: true, configuration: "Release");
 #endif
+        await WaitForFirstDocumentAsync(Host);
     }
+
+    /// <summary>
+    /// Waits until the app's first document (the scenario list) has rendered. The host is healthy before that, and navigating
+    /// while BlazorWebView still attaches the first document renders it into the next one, which breaks that document's
+    /// event handlers ("Event 1 is already tracked"): clicks do nothing.
+    /// </summary>
+    private static async Task WaitForFirstDocumentAsync(WorkbenchHost host)
+    {
+        using var playwright = await Playwright.CreateAsync();
+        await using var browser = await playwright.Chromium.ConnectOverCDPAsync(host.Info.DevToolsEndpoint!.ToString());
+        IPage? page;
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        while ((page = AppPage(browser)) is null)
+        {
+            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(30), "The app's WebView never navigated to its page: " +
+                string.Join(", ", browser.Contexts.SelectMany(c => c.Pages).Select(p => p.Url)));
+            await Task.Delay(200, TestContext.Current.CancellationToken);
+        }
+
+        await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Device/Share card" })).ToBeVisibleAsync(new() { Timeout = 60_000 });
+    }
+
+    /// <summary>The WebView's page, or null while the WebView has not navigated to the app yet.</summary>
+    public static IPage? AppPage(IBrowser browser) =>
+        browser.Contexts.SelectMany(c => c.Pages).FirstOrDefault(p => p.Url.StartsWith("https://0.0.0.1/", StringComparison.Ordinal));
 
     public async ValueTask DisposeAsync()
     {
@@ -87,21 +113,15 @@ public class HybridTests(HybridFixture hybrid) : IClassFixture<HybridFixture>, I
         var host = Host;
         using var playwright = await Playwright.CreateAsync();
         await using var browser = await playwright.Chromium.ConnectOverCDPAsync(host.Info.DevToolsEndpoint!.ToString());
-        // When this test runs first, the app may still be loading its first document: wait for the WebView's page.
-        IPage? page = null;
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        while ((page = browser.Contexts.SelectMany(c => c.Pages).FirstOrDefault(p => p.Url.StartsWith("https://0.0.0.1/", StringComparison.Ordinal))) is null)
-        {
-            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(30), "The app's WebView never navigated to its page: " +
-                string.Join(", ", browser.Contexts.SelectMany(c => c.Pages).Select(p => p.Url)));
-            await Task.Delay(200, TestContext.Current.CancellationToken);
-        }
+        var page = HybridFixture.AppPage(browser);
+        Assert.NotNull(page);
 
         await page.GotoAsync(new Uri(host.Info.AppOrigin!, "_workbench/scenarios").ToString());
         await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Device/Share card" })).ToBeVisibleAsync();
         await page.GetByRole(AriaRole.Link, new() { Name = "Sharing unavailable" }).ClickAsync();
 
-        await page.WaitForURLAsync("**/_workbench/preview/device-share-card--sharing-unavailable");
+        // Not WaitForURLAsync: it also waits for the load event, and misses it when it fires while the wait starts.
+        await Expect(page).ToHaveURLAsync(new Uri(host.Info.AppOrigin!, "_workbench/preview/device-share-card--sharing-unavailable").ToString());
         await page.WaitForFunctionAsync("() => document.documentElement.getAttribute('data-workbench-state') === 'ready'");
         await page.GetByRole(AriaRole.Button, new() { Name = "Share" }).ClickAsync();
         await Expect(page.GetByRole(AriaRole.Status)).ToHaveTextAsync("Sharing is not available on this device.");

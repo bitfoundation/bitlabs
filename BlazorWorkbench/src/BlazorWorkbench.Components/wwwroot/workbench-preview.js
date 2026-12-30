@@ -335,7 +335,7 @@
     return el.getClientRects().length > 0;
   }
 
-  function cssEscape(v) { return window.CSS && CSS.escape ? CSS.escape(v) : v.replace(/"/g, '\\"'); }
+  function cssEscape(v) { return CSS.escape(v); }
 
   function all(selector) { return Array.from(document.body.querySelectorAll(selector)).filter((e) => !isToolNode(e)); }
 
@@ -1096,7 +1096,7 @@
       return matches ? ALWAYS : NEVER;
     });
     if (emulation.media.includes('print')) {
-      result = result.split(',').map((q) => q.replace(/\bonly\s+/i, '').replace(/\bprint\b/gi, ALWAYS).replace(/\bscreen\b/gi, NEVER)).join(',');
+      result = result.split(',').map((q) => q.replace(/\b(?:only\s+)?print\b/gi, ALWAYS).replace(/\b(?:only\s+)?screen\b/gi, NEVER)).join(',');
     }
     return result;
   }
