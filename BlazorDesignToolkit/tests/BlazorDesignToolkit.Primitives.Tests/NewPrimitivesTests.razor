@@ -192,11 +192,13 @@
     }
 
     [Theory]
-    [InlineData("th-TH")]  // Thai Buddhist calendar by default
-    [InlineData("ar-SA")]  // Um Al-Qura (Hijri) calendar by default
+    [InlineData("th-TH")]  // Thai Buddhist calendar
+    [InlineData("ar-SA")]  // Um Al-Qura (Hijri) calendar
     public void Date_picker_shows_gregorian_dates_for_cultures_with_another_default_calendar(string name)
     {
-        var culture = CultureInfo.GetCultureInfo(name);
+        // The default calendar depends on the ICU version (newer ones use the Gregorian calendar for ar-SA), so it is set here.
+        var culture = (CultureInfo)CultureInfo.GetCultureInfo(name).Clone();
+        culture.DateTimeFormat.Calendar = culture.OptionalCalendars.First(c => c is not GregorianCalendar);
         var gregorian = CalendarMath.WithGregorianCalendar(culture);
         Assert.IsType<GregorianCalendar>(gregorian.DateTimeFormat.Calendar);
         var date = new DateTime(2026, 11, 7);

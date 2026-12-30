@@ -30,6 +30,7 @@ while the version is `0.x`, minor versions may contain breaking changes.
 - Demo: with wide fonts (such as DejaVu Sans on Linux) the Commands button wrapped below the brand on phones, and at 200%
   text size the navigation left too little room for the token field of the guided tour.
 - Browser tests: the inspector test pressed Escape before the inspector had started picking.
+- Component tests: the date picker's calendar test relied on the default calendar of `ar-SA`, which is Gregorian on Ubuntu 26.04.
 
 ## 0.1.0-preview.1 (unreleased)
 
