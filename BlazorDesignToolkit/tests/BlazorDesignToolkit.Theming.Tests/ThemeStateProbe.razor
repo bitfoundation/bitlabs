@@ -1,0 +1,6 @@
+@* Shows the theme that ThemeProvider cascades. *@
+<output>@State.ThemeId</output>
+
+@code {
+    [CascadingParameter] private ThemeState State { get; set; } = default!;
+}

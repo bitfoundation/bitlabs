@@ -10,6 +10,7 @@ Projects here are experimental: APIs, file formats, and features may change with
 | Project | Stack | Description |
 |---|---|---|
 | [BlazorAccessibilityToolkit](BlazorAccessibilityToolkit/README.md) | .NET 10, Blazor, bUnit, Playwright, Roslyn | An accessibility engineering toolkit for Razor components and Blazor apps: audits components and pages (axe-core, optionally IBM Equal Access), drives them with a real keyboard, checks focus, names, roles, states, live regions and WAI-ARIA patterns, checks `.razor` files at compile time with 38 analyzer rules and code fixes, and turns the results into CI-ready reports and gates through the `blazor-a11y` CLI, which also serves the toolkit to coding agents over MCP. |
+| [BlazorDesignToolkit](BlazorDesignToolkit/README.md) | .NET 10, Blazor, bUnit, Playwright | An interoperable design-token and theming platform for Blazor apps with accessible, unstyled UI primitives: reads, validates and exports DTCG 2025.10 tokens, checks WCAG 2.2 contrast in every theme combination, switches brand, mode, contrast and density at runtime from one generated stylesheet, exports to Tailwind CSS, Bootstrap and Fluent 2, and gates design systems in CI through the `bdt` CLI. |
 | [BlazorNativeSdk](BlazorNativeSdk/README.md) | .NET 10, Blazor, .NET MAUI, WPF, Android, iOS, Windows | One API for device, desktop and lifecycle features in every Blazor host (WebAssembly, Server, MAUI Blazor Hybrid on Android, iOS, Mac Catalyst and Windows, and WPF): camera, barcode, files, secure storage, share, biometrics, clipboard, permissions, notifications, deep links, background work, resumable transfers, windows, tray, hotkeys, menus, IPC and single instance. Each platform is a separate adapter package, and every call returns an honest result that says when a host can't do something. |
 | [BlazorProfiler](BlazorProfiler/README.md) | .NET 10, Blazor | A Blazor-specific performance profiler that collects, correlates, and explains performance problems across interactions, component rendering, HTTP, JS interop, runtime/GC, circuits, and browser-perceived latency. Ships a dashboard, 53 diagnostic rules, an MCP endpoint for coding agents, and a CLI for CI gating. |
 | [BlazorTestPlatform](BlazorTestPlatform/README.md) | .NET 10/11, Blazor, bUnit, Playwright | A quality platform for Blazor component libraries and apps: write a component story once and run it as a bUnit test, a real-browser interaction test, a visual snapshot, an accessibility audit, a render-performance check and a cross-hosting regression test, then browse it in a component workbench and review the results in a self-hosted test hub or the `btp` CLI. |
@@ -31,6 +32,22 @@ Requires the .NET 10 SDK (see [`global.json`](BlazorAccessibilityToolkit/global.
 browsers, and the Blazor Hybrid tests run on Windows only (WebView2). Start with
 [getting started](BlazorAccessibilityToolkit/docs/getting-started.md); the guides are in [`BlazorAccessibilityToolkit/docs`](BlazorAccessibilityToolkit/docs).
 CI runs on every change under `BlazorAccessibilityToolkit/` through the [BlazorAccessibilityToolkit workflow](.github/workflows/blazoraccessibilitytoolkit.yml).
+
+### BlazorDesignToolkit
+
+```
+cd BlazorDesignToolkit
+dotnet build BlazorDesignToolkit.slnx
+dotnet test tests/BlazorDesignToolkit.Tokens.Tests
+dotnet run --project demo/Server
+```
+
+Requires the .NET 10 SDK (see [`global.json`](BlazorDesignToolkit/global.json)); the browser suite needs Playwright
+browsers, and the integration tests that compile with the real Tailwind CSS and Bootstrap need Node.js
+(`npm ci --prefix tests/integration-tools`). Start with
+[getting started](BlazorDesignToolkit/docs/getting-started.md); the guides are in [`BlazorDesignToolkit/docs`](BlazorDesignToolkit/docs).
+CI runs on every change under `BlazorDesignToolkit/` through the [BlazorDesignToolkit workflow](.github/workflows/blazordesigntoolkit.yml);
+packages are released by the [release workflow](.github/workflows/blazordesigntoolkit-release.yml).
 
 ### BlazorNativeSdk
 

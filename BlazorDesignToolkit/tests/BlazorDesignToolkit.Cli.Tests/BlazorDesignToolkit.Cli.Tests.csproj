@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\BlazorDesignToolkit.Cli\BlazorDesignToolkit.Cli.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\..\demo\tokens\**\*" LinkBase="demo\tokens" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\demo\bdt.config.json" Link="demo\bdt.config.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\demo\generated\**\*" LinkBase="demo\generated" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

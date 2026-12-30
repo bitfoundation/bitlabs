@@ -1,0 +1,97 @@
+name: BlazorDesignToolkit
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'BlazorDesignToolkit/**'
+      - '.github/workflows/blazordesigntoolkit.yml'
+  pull_request:
+    paths:
+      - 'BlazorDesignToolkit/**'
+      - '.github/workflows/blazordesigntoolkit.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: BlazorDesignToolkit
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Paths of `uses:` steps are relative to the repository root, not to the default working directory.
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: BlazorDesignToolkit/global.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install pinned integration compilers (Tailwind, Sass, Bootstrap)
+        run: npm ci --prefix tests/integration-tools --no-audit --no-fund
+      - run: dotnet restore BlazorDesignToolkit.slnx
+      - run: dotnet build BlazorDesignToolkit.slnx -c Release --no-restore
+      - name: Unit, component, CLI and integration tests
+        run: |
+          for project in Tokens Theming Primitives Integrations Cli; do
+            dotnet test tests/BlazorDesignToolkit.$project.Tests -c Release --no-build \
+              --logger "trx;LogFileName=$project.trx" --results-directory TestResults
+          done
+      - name: Design token quality gates (validation, contrast, outputs up to date, coverage)
+        run: dotnet run --project src/BlazorDesignToolkit.Cli -c Release --no-build -- check --config demo/bdt.config.json --format github --report reports/bdt-check.json
+      - run: dotnet pack BlazorDesignToolkit.slnx -c Release --no-build -o artifacts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: blazordesigntoolkit-results
+          path: |
+            BlazorDesignToolkit/TestResults
+            BlazorDesignToolkit/reports
+            BlazorDesignToolkit/artifacts/*.nupkg
+
+  benchmarks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: BlazorDesignToolkit/global.json
+      - name: Benchmark regression gate (allocations within 10 %, time within 4x of benchmarks/baseline.json)
+        run: dotnet run -c Release --project benchmarks/BlazorDesignToolkit.Benchmarks -- --gate benchmarks/baseline.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: blazordesigntoolkit-benchmark-results
+          path: BlazorDesignToolkit/BenchmarkDotNet.Artifacts/results
+
+  browser-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: BlazorDesignToolkit/global.json
+      - run: dotnet build tests/BlazorDesignToolkit.BrowserTests -c Release
+      - name: Install Playwright browser
+        run: pwsh tests/BlazorDesignToolkit.BrowserTests/bin/Release/net10.0/playwright.ps1 install --with-deps ${{ matrix.browser }}
+      - name: Keyboard, focus, theming and axe-core accessibility tests
+        env:
+          BDT_BROWSER: ${{ matrix.browser }}
+        run: dotnet test tests/BlazorDesignToolkit.BrowserTests -c Release --no-build --logger "trx;LogFileName=browser-${{ matrix.browser }}.trx" --results-directory TestResults
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: blazordesigntoolkit-browser-results-${{ matrix.browser }}
+          path: BlazorDesignToolkit/TestResults
