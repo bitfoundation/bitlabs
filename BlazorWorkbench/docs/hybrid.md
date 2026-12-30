@@ -148,7 +148,7 @@ How a run works:
 
 1. The CLI picks two free loopback ports and starts the app with `dotnet run`. The environment variables `BLAZOR_WORKBENCH_AUTOMATION_URL`, `BLAZOR_WORKBENCH_CDP_PORT`, `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<port>` and `WEBVIEW2_USER_DATA_FOLDER` (a private temporary folder) are set for it. When `BLAZOR_WORKBENCH_CDP_PORT` is already set, the CLI uses that port instead of a free one (see [Elevated processes and CI runners](#elevated-processes-and-ci-runners)).
 2. The app serves the read-only automation API (`/_workbench/api/health`, `catalog`, `validate`, `scenarios/{id}`) on the first port. Health reports `hostingModel: "Hybrid"`, the app origin (`https://0.0.0.1/`) and the DevTools endpoint, and returns 503 until the WebView exists.
-3. The runner connects Playwright to the WebView (`ConnectOverCDP`) and loads each preview at `https://0.0.0.1/_workbench/preview/{id}`. Before each load it sets the viewport, device scale factor, color scheme, reduced motion, locale and time zone of the variant through a DevTools session.
+3. The runner connects Playwright to the WebView (`ConnectOverCDP`), waits until the app's first page has rendered, and loads each preview at `https://0.0.0.1/_workbench/preview/{id}`. Before each load it sets the viewport, device scale factor, color scheme, reduced motion, locale and time zone of the variant through a DevTools session.
 4. When the run ends, the CLI stops the app and deletes the temporary WebView data.
 
 Differences from web hosts:
@@ -207,6 +207,7 @@ See [ADR 0009](adr/0009-blazor-hybrid.md) for the design decisions.
 | --- | --- |
 | `The Blazor Hybrid host exposes no WebView DevTools endpoint` | Start the app with `workbench test` (it sets the variables), or set `BLAZOR_WORKBENCH_CDP_PORT` and `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` yourself. Automated runs need Windows. |
 | `Could not connect to the WebView` | If the run is elevated (for example on a GitHub-hosted runner), WebView2 ignored the `WEBVIEW2_*` variables: see [Elevated processes and CI runners](#elevated-processes-and-ci-runners). Otherwise another process already uses the port, or the WebView joined another instance's browser process. Close other instances of the app and use a private `WEBVIEW2_USER_DATA_FOLDER`. |
+| `The app's first page ... did not render` | The app started, but its scenario list stayed empty for 60 seconds. Start the app without the CLI and check that the list opens. |
 | `dotnet run` asks for a target framework | Pass `--framework` or set `"framework"` in `workbench.json`. |
 | A component name clashes with a MAUI type (`Button`, `Size`, `Toolbar`) | Remove the MAUI global usings in the app project: `<Using Remove="Microsoft.Maui.Controls" />`. |
 | `Conflicting assets with the same target path '_framework/blazor.modules.json'` | A class library references `Microsoft.AspNetCore.Components.WebView.Maui` with its build assets. Reference it with `ExcludeAssets="build;buildTransitive"` in libraries; only the app needs them. |

@@ -53,6 +53,11 @@ internal sealed class HybridWebView
         }
     }
 
+    /// <summary>
+    /// Finds the app's page and waits until its current document has rendered. The host is healthy before that, and navigating
+    /// while BlazorWebView still attaches the first document renders it into the next one, which breaks that document's event
+    /// handlers ("Event 1 is already tracked"): clicks do nothing.
+    /// </summary>
     public static async Task<HybridWebView> OpenAsync(IBrowser browser, Uri appOrigin, CancellationToken cancellationToken)
     {
         var origin = appOrigin.GetLeftPart(UriPartial.Authority);
@@ -62,6 +67,7 @@ internal sealed class HybridWebView
             var page = browser.Contexts.SelectMany(c => c.Pages).FirstOrDefault(p => p.Url.StartsWith(origin, StringComparison.OrdinalIgnoreCase));
             if (page is not null)
             {
+                await WaitForRenderAsync(page, TimeSpan.FromSeconds(60), cancellationToken).ConfigureAwait(false);
                 var cdp = await page.Context.NewCDPSessionAsync(page).ConfigureAwait(false);
                 var view = new HybridWebView(page, cdp);
                 await view.SendAsync("Emulation.setTimezoneOverride", new() { ["timezoneId"] = "UTC" }).ConfigureAwait(false);
@@ -71,6 +77,20 @@ internal sealed class HybridWebView
             if (DateTime.UtcNow > deadline)
                 throw new WorkbenchInfrastructureException($"The WebView has no page at {origin}. Is the app a Blazor Workbench host (UseBlazorWorkbenchApp)?");
             await Task.Delay(250, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    // Every hybrid host uses the host page of WorkbenchHybridHost.BuildHostPage, which renders into #app.
+    internal static async Task WaitForRenderAsync(IPage page, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await page.WaitForFunctionAsync("() => (document.getElementById('app')?.childElementCount ?? 0) > 0", null,
+                new PageWaitForFunctionOptions { Timeout = (float)timeout.TotalMilliseconds }).WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException ex)
+        {
+            throw new WorkbenchInfrastructureException($"The app's first page ({page.Url}) did not render within {timeout.TotalSeconds:0} s. Start the app and check that its scenario list opens.", ex);
         }
     }
 

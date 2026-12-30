@@ -11,5 +11,6 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="BlazorWorkbench.Testing.Tests" />
+    <InternalsVisibleTo Include="BlazorWorkbench.E2E.Tests" />
   </ItemGroup>
 </Project>

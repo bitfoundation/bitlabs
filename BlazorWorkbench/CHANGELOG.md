@@ -12,6 +12,7 @@ All notable changes are documented here. The project follows [Semantic Versionin
 - **Security**: the `Microsoft.AspNetCore.Components.*` packages move to 10.0.16. Earlier versions depend on a `Microsoft.Extensions.Validation` with a high-severity advisory (GHSA-rqwp-67g9-2w53), which failed the restore because warnings are errors.
 - Fix: the demo's *Checkout / Ready to pay* scenario asserts dollar amounts but did not set a culture, so its test failed on Linux CI, where .NET defaults to the invariant culture. It now sets `en-US`.
 - Fix: the hybrid end-to-end tests could navigate the WebView while it was still attaching the app's first document, which left the next document without event handlers (a click did nothing, and the test timed out). They now wait until the first document has rendered.
+- Fix: `workbench test` and `workbench publish` wait the same way before they open the first preview of a Blazor Hybrid app, and report an app whose first page never renders.
 - **Security**: without test run results, the Visual panel's API (`/_workbench/api/visual/{id}`) built a folder path from the scenario id in the request, so a crafted id could list the names of PNG files in other folders (the files themselves were not served). The id is now only matched against the existing baseline folders.
 - Whether a project is a package, a test or a demo is decided by its path relative to the `BlazorWorkbench` folder, so a clone under a path that contains `src` no longer turns tests and demos into packages.
 
